@@ -687,8 +687,7 @@ class CNCVerseSource(
         return result
     }
 
-    private fun isDecoyVideoUrl(url: String): Boolean =
-        url.contains("in=unknown::db") || url.contains("/files/220884/")
+    private fun isDecoyVideoUrl(url: String): Boolean = url.contains("in=unknown::db") || url.contains("/files/220884/")
 
     /**
      * Primary playback via CNC Verse's NewTV API (`/checknewtv.php` -> `/newtv/otp.php` ->
