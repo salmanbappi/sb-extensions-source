@@ -28,6 +28,7 @@ interface HostResolver {
         baseHeaders: Headers,
         proxy: AnimexProxy,
         json: Json,
+        watchPath: String = "",
     ): List<Video>
 }
 
@@ -54,6 +55,7 @@ abstract class BaseAnmxResolver : HostResolver {
         baseHeaders: Headers,
         proxy: AnimexProxy,
         json: Json,
+        watchPath: String,
     ): List<Video> {
         val sourcesRequest = GET("https://pp.animex.one/rest/api/sources?id=$slug&epNum=$epNum&type=$type&providerId=$id", baseHeaders)
         val sourcesData = try {

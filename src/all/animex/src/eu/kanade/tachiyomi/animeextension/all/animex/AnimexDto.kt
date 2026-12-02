@@ -109,6 +109,7 @@ data class RestEpisode(
     val number: Float? = null,
     val titles: EpisodeTitles? = null,
     val img: String? = null,
+    val description: String? = null,
     val isFiller: Boolean? = null,
     val hasSub: Boolean? = null,
     val hasDub: Boolean? = null,

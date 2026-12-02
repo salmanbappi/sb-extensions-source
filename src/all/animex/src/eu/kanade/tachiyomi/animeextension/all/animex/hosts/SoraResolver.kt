@@ -32,6 +32,7 @@ object SoraResolver : BaseAnmxResolver() {
         baseHeaders: Headers,
         proxy: AnimexProxy,
         json: Json,
+        watchPath: String,
     ): List<Video> {
         // Enforce a strict short timeout for Sora since its CDN host frequently hangs
         val soraClient = client.newBuilder()
@@ -41,7 +42,7 @@ object SoraResolver : BaseAnmxResolver() {
             .build()
 
         return try {
-            super.getVideos(slug, epNum, type, subStyle, soraClient, baseHeaders, proxy, json)
+            super.getVideos(slug, epNum, type, subStyle, soraClient, baseHeaders, proxy, json, watchPath)
         } catch (_: Exception) {
             emptyList()
         }

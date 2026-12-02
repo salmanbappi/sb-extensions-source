@@ -13,6 +13,7 @@ import eu.kanade.tachiyomi.animeextension.all.animex.hosts.NeroResolver
 import eu.kanade.tachiyomi.animeextension.all.animex.hosts.SoraResolver
 import eu.kanade.tachiyomi.animeextension.all.animex.hosts.VidcloudHostResolver
 import eu.kanade.tachiyomi.animeextension.all.animex.hosts.YukiResolver
+import eu.kanade.tachiyomi.animeextension.all.animex.hosts.ZenResolver
 import eu.kanade.tachiyomi.animeextension.all.animex.hosts.ZunaResolver
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -65,6 +66,7 @@ class Animex : Source() {
         ZunaResolver,
         LoliResolver,
         SoraResolver,
+        ZenResolver,
         VidcloudHostResolver,
         KotoHostResolver,
     ).associateBy { it.id.lowercase() }
@@ -433,6 +435,8 @@ class Animex : Source() {
                 val numStr = if (num % 1f == 0f) num.toInt().toString() else num.toString()
                 name = "Episode $numStr${episode.titles?.en?.let { ": $it" } ?: ""}"
                 episode_number = num
+                preview_url = episode.img?.takeIf { it.isNotBlank() }
+                summary = episode.description?.takeIf { it.isNotBlank() }
                 url = if (anilistId.isNotEmpty()) {
                     "/watch/$titleSlug-$anilistId-episode-$numStr?id=$slug"
                 } else {
@@ -506,6 +510,10 @@ class Animex : Source() {
         } catch (_: Exception) {}
 
         // Add external web hosters if not disabled
+        if ("zen" !in disabledServers) {
+            val holder = serverMap.getOrPut("zen") { ServerHolder("zen", "ZEN") }
+            holder.hasSub = true
+        }
         if ("vidcloud" !in disabledServers) {
             val holder = serverMap.getOrPut("vidcloud") { ServerHolder("vidcloud", "ZORO (VIDCLOUD)") }
             holder.hasSub = true
@@ -514,11 +522,12 @@ class Animex : Source() {
         if ("koto" !in disabledServers) {
             val holder = serverMap.getOrPut("koto") { ServerHolder("koto", "KOTO") }
             holder.hasSub = true
+            holder.hasDub = true
         }
 
         // Fallback default hosters if upstream servers API failed completely
         if (serverMap.isEmpty()) {
-            listOf("nero", "yuki", "zuna", "loli").forEach { pid ->
+            listOf("nero", "yuki", "zuna").forEach { pid ->
                 val holder = serverMap.getOrPut(pid) { ServerHolder(pid, pid.uppercase()) }
                 holder.hasSub = true
                 if (pid in listOf("nero", "yuki")) holder.hasDub = true
@@ -586,6 +595,7 @@ class Animex : Source() {
             }
 
         val resolver = resolvers[providerId] ?: NeroResolver
+        val watchPath = uri.encodedPath ?: ""
 
         // Concurrently fetch Sub and Dub streams together
         val videoDeferreds = types.map { type ->
@@ -600,6 +610,7 @@ class Animex : Source() {
                         baseHeaders = headers,
                         proxy = proxy,
                         json = json,
+                        watchPath = watchPath,
                     )
                 } catch (_: Exception) {
                     emptyList()
@@ -633,8 +644,8 @@ class Animex : Source() {
         ListPreference(screen.context).apply {
             key = "pref_preferred_server"
             title = "Preferred Server"
-            entries = arrayOf("Nero", "Yuki", "Zuna", "Loli", "Zoro (Vidcloud)", "Koto", "Sora")
-            entryValues = arrayOf("nero", "yuki", "zuna", "loli", "vidcloud", "koto", "sora")
+            entries = arrayOf("Nero", "Yuki", "Zuna", "Loli", "Zen", "Zoro (Vidcloud)", "Koto", "Sora")
+            entryValues = arrayOf("nero", "yuki", "zuna", "loli", "zen", "vidcloud", "koto", "sora")
             setDefaultValue("nero")
             summary = "%s"
         }.also { screen.addPreference(it) }
@@ -660,8 +671,8 @@ class Animex : Source() {
         MultiSelectListPreference(screen.context).apply {
             key = "pref_disabled_servers"
             title = "Disable Servers"
-            entries = arrayOf("Nero", "Yuki", "Zuna", "Loli", "Zoro (Vidcloud)", "Koto", "Sora")
-            entryValues = arrayOf("nero", "yuki", "zuna", "loli", "vidcloud", "koto", "sora")
+            entries = arrayOf("Nero", "Yuki", "Zuna", "Loli", "Zen", "Zoro (Vidcloud)", "Koto", "Sora")
+            entryValues = arrayOf("nero", "yuki", "zuna", "loli", "zen", "vidcloud", "koto", "sora")
             setDefaultValue(emptySet<String>())
         }.also { screen.addPreference(it) }
     }
