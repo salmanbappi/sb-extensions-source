@@ -29,10 +29,15 @@ data class AnimeItemDto(
     val genres: List<String>? = null,
     val synopsis: String? = null,
     val studios: List<String>? = null,
+    val anilistId: JsonPrimitive? = null,
 ) {
     fun toSAnime(baseUrl: String): SAnime = SAnime.create().apply {
         val src = source?.lowercase() ?: "settlar"
-        val sid = id?.content ?: ""
+        val sid = if (src == "anilist") {
+            anilistId?.content?.takeIf { it.isNotBlank() } ?: id?.content ?: ""
+        } else {
+            id?.content ?: ""
+        }
         url = if (src == "anilist") "/ani/$sid" else "/anime/$sid"
         title = this@AnimeItemDto.title ?: ""
         thumbnail_url = poster?.let { UrlUtils.fixUrl(it, baseUrl) }
@@ -74,7 +79,11 @@ data class AnimeDetailDto(
 ) {
     fun toSAnime(baseUrl: String): SAnime = SAnime.create().apply {
         val src = source?.lowercase() ?: "settlar"
-        val sid = id?.content ?: ""
+        val sid = if (src == "anilist") {
+            anilistId?.content?.takeIf { it.isNotBlank() } ?: id?.content ?: ""
+        } else {
+            id?.content ?: ""
+        }
         url = if (src == "anilist") "/ani/$sid" else "/anime/$sid"
         title = this@AnimeDetailDto.title ?: ""
         thumbnail_url = poster?.let { UrlUtils.fixUrl(it, baseUrl) }
