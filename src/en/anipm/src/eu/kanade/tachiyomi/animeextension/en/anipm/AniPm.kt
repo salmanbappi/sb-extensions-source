@@ -29,7 +29,7 @@ class AniPm : Source() {
 
     override val name = "Ani.pm"
 
-    override val baseUrl = "https://ani.pm"
+    override val baseUrl = "https://anipm.pk"
 
     override val lang = "en"
 
