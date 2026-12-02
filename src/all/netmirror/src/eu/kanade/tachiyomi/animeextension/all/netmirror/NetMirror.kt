@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.animeextension.all.netmirror
 import android.app.Application
 import android.content.SharedPreferences
 import android.os.SystemClock
+import android.util.Base64
 import android.util.Log
 import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.animesource.AnimeSourceFactory
@@ -30,6 +31,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "NetMirror"
@@ -37,6 +39,12 @@ private const val DEFAULT_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 12; RMX2117 Build/SP1A.210812.016; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/147.0.7727.55 Mobile Safari/537.36 /OS.Gatu v3.0"
 private const val APP_REQUESTED_WITH = "app.netmirror.netmirrornew"
 private const val BASE_URL = "https://net52.cc"
+private const val NEWTV_OTP_USER_AGENT =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0 /OS.Gatu v1.0"
+private const val NEWTV_PLAYER_USER_AGENT =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0 /OS.GatuNewTV v1.0"
+private const val NEWTV_REQUESTED_WITH = "NetmirrorNewTV v1.0"
+private const val NEWTV_DEFAULT_API_BASE = "https://tv.imgcdn.kim"
 
 class NetMirror : AnimeSourceFactory {
     override fun createSources(): List<AnimeSource> = listOf(
@@ -490,14 +498,17 @@ class CNCVerseSource(
     override suspend fun getVideoList(episode: SEpisode): List<Video> = try {
         val request = videoListRequest(episode)
         val response = withContext(Dispatchers.IO) { client.newCall(request).execute() }
-        videoListParse(response)
+        videoListParse(response).ifEmpty {
+            withContext(Dispatchers.IO) { fetchNewTvVideos(episode.url) }
+        }
     } catch (e: Throwable) {
         Log.e(TAG, "getVideoList error for episode ${episode.url}", e)
-        emptyList()
+        withContext(Dispatchers.IO) { fetchNewTvVideos(episode.url) }
     }
 
     override fun videoListParse(response: Response): List<Video> {
         val requestUrl = response.request.url.toString()
+        val episodeId = response.request.url.queryParameter("id").orEmpty()
         val rawBody = response.body.string()
         Log.i(
             TAG,
@@ -523,13 +534,18 @@ class CNCVerseSource(
         }
 
         if (playlist == null) {
+            val newTvVideos = if (episodeId.isNotEmpty()) fetchNewTvVideos(episodeId) else emptyList()
+            if (newTvVideos.isNotEmpty()) return newTvVideos
+
             val reason = if (rawBody.contains("in=unknown::db")) "invalid session token" else "non-JSON body"
             displayToast("NetMirror: no playlist (HTTP ${response.code}, len=${rawBody.length}, $reason)")
             return emptyList()
         }
 
         Log.i(TAG, "playlist parsed: ${playlist.length()} items")
-        return buildVideos(playlist)
+        return buildVideos(playlist).ifEmpty {
+            if (episodeId.isNotEmpty()) fetchNewTvVideos(episodeId) else emptyList()
+        }
     }
 
     private fun parsePlaylist(body: String): JSONArray? = try {
@@ -673,6 +689,87 @@ class CNCVerseSource(
         return result
     }
 
+    /**
+     * Fallback playback via CNC Verse's NewTV API (`/checknewtv.php` -> `/newtv/otp.php` ->
+     * `/newtv/player.php`) when `/mobile/playlist.php` fails or returns no playable sources.
+     */
+    private fun fetchNewTvVideos(episodeId: String): List<Video> {
+        if (episodeId.isBlank()) return emptyList()
+        return try {
+            val apiBase = resolveNewTvApiBase()
+            var token = getNewTvUserToken(apiBase, forceRefresh = false)
+            if (token.isEmpty()) return emptyList()
+
+            val newTvOtt = if (ott == "dp") "hs" else ott
+            var videoLink = queryNewTvPlayer(apiBase, episodeId, newTvOtt, token)
+            if (videoLink.isEmpty()) {
+                token = getNewTvUserToken(apiBase, forceRefresh = true)
+                if (token.isNotEmpty()) {
+                    videoLink = queryNewTvPlayer(apiBase, episodeId, newTvOtt, token)
+                }
+            }
+            if (videoLink.isEmpty()) return emptyList()
+
+            val newTvHeaders = Headers.Builder()
+                .set("Accept", "*/*")
+                .set("Referer", apiBase)
+                .set("User-Agent", NEWTV_PLAYER_USER_AGENT)
+                .set("X-Requested-With", NEWTV_REQUESTED_WITH)
+                .build()
+
+            val playlistUtils = PlaylistUtils(network.client, newTvHeaders)
+            val extracted = try {
+                playlistUtils.extractFromHls(
+                    playlistUrl = videoLink,
+                    referer = apiBase,
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "NewTV HLS extraction failed for $videoLink", e)
+                emptyList()
+            }
+
+            val videos = extracted.ifEmpty {
+                listOf(
+                    Video(
+                        videoUrl = videoLink,
+                        videoTitle = "NewTV",
+                        headers = newTvHeaders,
+                    ),
+                )
+            }
+            videos.sortVideos()
+        } catch (e: Exception) {
+            Log.e(TAG, "NewTV fallback failed for episode $episodeId", e)
+            emptyList()
+        }
+    }
+
+    private fun queryNewTvPlayer(
+        apiBase: String,
+        episodeId: String,
+        ottValue: String,
+        token: String,
+    ): String {
+        val request = Request.Builder()
+            .url("$apiBase/newtv/player.php?id=$episodeId")
+            .header("Accept", "application/json, text/plain, */*")
+            .header("Cache-Control", "no-cache, no-store, must-revalidate")
+            .header("Pragma", "no-cache")
+            .header("Expires", "0")
+            .header("Ott", ottValue)
+            .header("Usertoken", token)
+            .header("User-Agent", NEWTV_PLAYER_USER_AGENT)
+            .header("X-Requested-With", NEWTV_REQUESTED_WITH)
+            .build()
+
+        return newTvClient.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) return@use ""
+            val body = resp.body.string()
+            val obj = runCatching { JSONObject(body) }.getOrNull() ?: return@use ""
+            obj.optString("video_link").replace("\\", "").trim()
+        }
+    }
+
     override fun videoUrlParse(response: Response): String = throw UnsupportedOperationException()
 
     // ============================== Preferences ===========================
@@ -708,16 +805,216 @@ class CNCVerseSource(
         private val ADDHASH_REGEX = Regex("""data-addhash="([^"]+)"""")
         private val QURY_REGEX = Regex("""(?:var\s+)?Qury\s*=\s*["']([^"']+)["']""")
         private val VSITE_REGEX = Regex("""(?:var\s+)?Vsite2\s*=\s*["']([^"']+)["']""")
+        private val MSITE_REGEX = Regex("""var\s+Msite\s*=\s*([^;]+);""")
+        private val MSITE_VSITE_REGEX = Regex("""\s*\+?\s*Vsite2\s*\+?\s*""")
         private val QUALITY_PARAM_REGEX = Regex("""[?&]q=([^&]+)""")
         private val RESOLUTION_REGEX = Regex("""(\d{3,4})p""")
         private val IN_PARAM_REGEX = Regex("""[?&]in=[^&]*""")
+
+        private val NEWTV_DOMAINS_B64 = listOf(
+            "aHR0cHM6Ly9tb2JpZGV0ZWN0cy54eXo=",
+            "aHR0cHM6Ly9tb2JpbGVkZXRlY3RzLmNvbQ==",
+            "aHR0cHM6Ly9tb2JpbGVkZXRlY3QuYXBw",
+            "aHR0cHM6Ly9tb2JpZGV0ZWN0LmFydA==",
+            "aHR0cHM6Ly9tb2JpZGV0ZWN0LmNj",
+            "aHR0cHM6Ly9tb2JpZGV0ZWN0LmNsaWNr",
+            "aHR0cHM6Ly9tb2JpZGV0ZWN0Lmluaw==",
+            "aHR0cHM6Ly9tb2JpZGV0ZWN0LmxpdmU=",
+            "aHR0cHM6Ly9tb2JpZGV0ZWN0LnBybw==",
+            "aHR0cHM6Ly9tb2JpZGV0ZWN0LnNob3A=",
+            "aHR0cHM6Ly9tb2JpZGV0ZWN0LnNpdGU=",
+            "aHR0cHM6Ly9tb2JpZGV0ZWN0LnNwYWNl",
+            "aHR0cHM6Ly9tb2JpZGV0ZWN0LnN0b3Jl",
+            "aHR0cHM6Ly9tb2JpZGV0ZWN0LnZpcA==",
+            "aHR0cHM6Ly9tb2JpZGV0ZWN0Lndpa2k=",
+            "aHR0cHM6Ly9tb2JpZGV0ZWN0Lnh5eg==",
+            "aHR0cHM6Ly9tb2JpZGV0ZWN0cy5hcnQ=",
+            "aHR0cHM6Ly9tb2JpZGV0ZWN0cy5jYw==",
+            "aHR0cHM6Ly9tb2JpZGV0ZWN0cy5pbmZv",
+            "aHR0cHM6Ly9tb2JpZGV0ZWN0cy5pbms=",
+            "aHR0cHM6Ly9tb2JpZGV0ZWN0cy5saXZl",
+            "aHR0cHM6Ly9tb2JpZGV0ZWN0cy5wcm8=",
+            "aHR0cHM6Ly9tb2JpZGV0ZWN0cy5zdG9yZQ==",
+            "aHR0cHM6Ly9tb2JpZGV0ZWN0cy50b3A=",
+        )
 
         private val sharedPreferences: SharedPreferences by lazy {
             Injekt.get<Application>().getSharedPreferences("cncverse_shared_prefs", 0)
         }
 
+        private val newTvClient: OkHttpClient by lazy {
+            Injekt.get<NetworkHelper>().client.newBuilder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
+                .build()
+        }
+
         private var cookieValue = ""
         private var cookieTimestamp = 0L
+        private var newTvApiBase = ""
+        private var newTvUserToken = ""
+        private var newTvTokenTimestamp = 0L
+
+        private fun saveBypassCookie(cookie: String) {
+            cookieValue = cookie
+            cookieTimestamp = System.currentTimeMillis()
+            sharedPreferences.edit()
+                .putString("nf_cookie", cookie)
+                .putLong("nf_cookie_timestamp", cookieTimestamp)
+                .apply()
+        }
+
+        private fun extractCookieFromHeaders(headers: List<String>): String {
+            for (header in headers) {
+                if (header.contains("t_hash_t=")) {
+                    val value = header.substringAfter("t_hash_t=").substringBefore(";").trim()
+                    if (value.isNotEmpty()) return value
+                }
+            }
+            return ""
+        }
+
+        /**
+         * Primary bypass (matches CNC Verse): posts a synthetic `g-recaptcha-response` UUID to
+         * `/verify.php` with `net22.cc` origin/referer and `followRedirects=false` to obtain a
+         * 72-hour `t_hash_t` cookie in a single request.
+         */
+        private fun acquireVerifyPhpCookie(bypassClient: OkHttpClient): String {
+            val noRedirectClient = bypassClient.newBuilder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
+
+            val formBody = FormBody.Builder()
+                .add("g-recaptcha-response", UUID.randomUUID().toString())
+                .build()
+
+            val verifyUrl = "$BASE_URL/verify.php"
+            val request = Request.Builder()
+                .url(verifyUrl)
+                .post(formBody)
+                .header(
+                    "Accept",
+                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+                )
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .header("Cache-Control", "max-age=0")
+                .header("Connection", "keep-alive")
+                .header("Origin", "https://net22.cc")
+                .header("Referer", "https://net22.cc/verify2")
+                .header("sec-ch-ua", "\"Google Chrome\";v=\"147\", \"Not.A/Brand\";v=\"8\", \"Chromium\";v=\"147\"")
+                .header("sec-ch-ua-mobile", "?0")
+                .header("sec-ch-ua-platform", "\"Windows\"")
+                .header("Sec-Fetch-Dest", "document")
+                .header("Sec-Fetch-Mode", "navigate")
+                .header("Sec-Fetch-Site", "same-origin")
+                .header("Sec-Fetch-User", "?1")
+                .header("Upgrade-Insecure-Requests", "1")
+                .header("User-Agent", DEFAULT_USER_AGENT)
+                .build()
+
+            return noRedirectClient.newCall(request).execute().use { resp ->
+                val fromHeaders = extractCookieFromHeaders(resp.headers.values("Set-Cookie"))
+                if (fromHeaders.isNotEmpty()) return@use fromHeaders
+                noRedirectClient.cookieJar.loadForRequest(request.url)
+                    .firstOrNull { it.name == "t_hash_t" }
+                    ?.value
+                    .orEmpty()
+            }
+        }
+
+        /**
+         * Fallback bypass (CNC Verse Mobile flow): scrapes `data-addhash`, pings the discovered
+         * ad server (`userver.net52.cc`), and polls `/mobile/verify2.php`.
+         */
+        private fun acquireVerify2Cookie(bypassClient: OkHttpClient): String {
+            val homeRequest = Request.Builder()
+                .url("$BASE_URL/mobile/home?app=1")
+                .header("User-Agent", DEFAULT_USER_AGENT)
+                .header("X-Requested-With", APP_REQUESTED_WITH)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .build()
+
+            val homeHtml = bypassClient.newCall(homeRequest).execute().use { it.body.string() }
+            val addhash = ADDHASH_REGEX.find(homeHtml)?.groupValues?.get(1).orEmpty()
+            if (addhash.isEmpty()) {
+                Log.w(TAG, "Failed to scrape data-addhash from mobile/home")
+                return ""
+            }
+            val qury = QURY_REGEX.find(homeHtml)?.groupValues?.get(1) ?: "ffr455"
+            val vsite = VSITE_REGEX.find(homeHtml)?.groupValues?.get(1) ?: "userver"
+            val msiteBase = MSITE_REGEX.find(homeHtml)?.groupValues?.get(1)
+                ?.let { raw -> MSITE_VSITE_REGEX.replace(raw, vsite).replace("\"", "").replace("'", "").trim() }
+                ?.takeIf { it.startsWith("http") }
+                ?: "https://$vsite.net52.cc/"
+            Log.d(TAG, "Scraped addhash=$addhash, qury=$qury, vsite=$vsite")
+
+            try {
+                val pingClient = bypassClient.newBuilder()
+                    .connectTimeout(5, TimeUnit.SECONDS)
+                    .readTimeout(5, TimeUnit.SECONDS)
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .build()
+                val pingUrl = "$msiteBase?$qury=$addhash&a=y&t=${Math.random()}"
+                val pingRequest = Request.Builder()
+                    .url(pingUrl)
+                    .header("User-Agent", DEFAULT_USER_AGENT)
+                    .header("X-Requested-With", APP_REQUESTED_WITH)
+                    .header("Referer", "$BASE_URL/mobile/home?app=1")
+                    .build()
+                pingClient.newCall(pingRequest).execute().close()
+            } catch (e: Exception) {
+                Log.d(TAG, "userver ping note: ${e.message}")
+            }
+
+            val formBody = FormBody.Builder()
+                .addEncoded("verify", addhash)
+                .build()
+
+            val pollClient = bypassClient.newBuilder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
+                .build()
+
+            for (attempt in 1..6) {
+                SystemClock.sleep(if (attempt == 1) 2500L else 3000L)
+
+                val verifyRequest = Request.Builder()
+                    .url("$BASE_URL/mobile/verify2.php")
+                    .post(formBody)
+                    .header("User-Agent", DEFAULT_USER_AGENT)
+                    .header("X-Requested-With", "XMLHttpRequest")
+                    .header("Referer", "$BASE_URL/mobile/home?app=1")
+                    .header("Content-Type", "application/x-www-form-urlencoded")
+                    .build()
+
+                val (bodyStr, setCookieHeaders) = try {
+                    pollClient.newCall(verifyRequest).execute().use { resp ->
+                        resp.body.string() to resp.headers.values("Set-Cookie")
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "verify2 poll error (attempt $attempt): ${e.message}")
+                    "" to emptyList<String>()
+                }
+
+                Log.d(TAG, "verify2 attempt $attempt: $bodyStr")
+
+                if (bodyStr.contains("\"statusup\":\"All Done\"") || bodyStr.contains("All Done")) {
+                    val cookie = extractCookieFromHeaders(setCookieHeaders).ifEmpty {
+                        pollClient.cookieJar.loadForRequest(verifyRequest.url)
+                            .firstOrNull { it.name == "t_hash_t" }
+                            ?.value
+                            .orEmpty()
+                    }
+                    if (cookie.isNotEmpty()) {
+                        Log.i(TAG, "Acquired bypass cookie via verify2.php on attempt $attempt")
+                        return cookie
+                    }
+                }
+            }
+            return ""
+        }
 
         @Synchronized
         private fun getBypassCookie(force: Boolean = false): String {
@@ -743,94 +1040,22 @@ class CNCVerseSource(
                     .followSslRedirects(true)
                     .build()
 
-                // Step 1: Scrape data-addhash, Qury, and Vsite2 from mobile home
-                val homeRequest = Request.Builder()
-                    .url("$BASE_URL/mobile/home?app=1")
-                    .header("User-Agent", DEFAULT_USER_AGENT)
-                    .header("X-Requested-With", APP_REQUESTED_WITH)
-                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                    .build()
-
-                val homeHtml = bypassClient.newCall(homeRequest).execute().use { it.body.string() }
-                val addhash = ADDHASH_REGEX.find(homeHtml)?.groupValues?.get(1).orEmpty()
-                if (addhash.isEmpty()) {
-                    Log.w(TAG, "Failed to scrape data-addhash from mobile/home")
-                    return cookieValue
-                }
-                val qury = QURY_REGEX.find(homeHtml)?.groupValues?.get(1) ?: "ffr455"
-                val vsite = VSITE_REGEX.find(homeHtml)?.groupValues?.get(1) ?: "userver"
-                Log.d(TAG, "Scraped addhash=$addhash, qury=$qury, vsite=$vsite")
-
-                // Step 2: Handshake ping to userver (fire and ignore redirect, quick timeout)
-                try {
-                    val pingClient = OkHttpClient.Builder()
-                        .connectTimeout(5, TimeUnit.SECONDS)
-                        .readTimeout(5, TimeUnit.SECONDS)
-                        .followRedirects(false)
-                        .followSslRedirects(false)
-                        .build()
-                    val pingUrl = "https://$vsite.net52.cc/?$qury=$addhash&a=y&t=${System.currentTimeMillis()}"
-                    val pingRequest = Request.Builder()
-                        .url(pingUrl)
-                        .header("User-Agent", DEFAULT_USER_AGENT)
-                        .header("X-Requested-With", APP_REQUESTED_WITH)
-                        .header("Referer", "$BASE_URL/mobile/home?app=1")
-                        .build()
-                    pingClient.newCall(pingRequest).execute().close()
+                val verifyPhpCookie = try {
+                    acquireVerifyPhpCookie(bypassClient)
                 } catch (e: Exception) {
-                    Log.d(TAG, "userver ping note: ${e.message}")
+                    Log.w(TAG, "verify.php bypass failed, trying verify2.php fallback", e)
+                    ""
+                }
+                if (verifyPhpCookie.isNotEmpty()) {
+                    Log.i(TAG, "Successfully acquired bypass cookie via verify.php")
+                    saveBypassCookie(verifyPhpCookie)
+                    return verifyPhpCookie
                 }
 
-                // Step 3: Poll verify2.php until "All Done"
-                val formBody = FormBody.Builder()
-                    .add("verify", addhash)
-                    .build()
-
-                val pollClient = OkHttpClient.Builder()
-                    .connectTimeout(15, TimeUnit.SECONDS)
-                    .readTimeout(15, TimeUnit.SECONDS)
-                    .build()
-
-                for (attempt in 1..15) {
-                    SystemClock.sleep(if (attempt == 1) 3000L else 4000L)
-
-                    val verifyRequest = Request.Builder()
-                        .url("$BASE_URL/mobile/verify2.php")
-                        .post(formBody)
-                        .header("User-Agent", DEFAULT_USER_AGENT)
-                        .header("X-Requested-With", "XMLHttpRequest")
-                        .header("Referer", "$BASE_URL/mobile/home?app=1")
-                        .header("Content-Type", "application/x-www-form-urlencoded")
-                        .build()
-
-                    val (bodyStr, setCookieHeaders) = try {
-                        pollClient.newCall(verifyRequest).execute().use { resp ->
-                            resp.body.string() to resp.headers.values("Set-Cookie")
-                        }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "verify2 poll error (attempt $attempt): ${e.message}")
-                        "" to emptyList<String>()
-                    }
-
-                    Log.d(TAG, "verify2 attempt $attempt: $bodyStr")
-
-                    if (bodyStr.contains("\"statusup\":\"All Done\"") || bodyStr.contains("All Done")) {
-                        for (header in setCookieHeaders) {
-                            if (header.contains("t_hash_t=")) {
-                                val cookie = header.substringAfter("t_hash_t=").substringBefore(";")
-                                if (cookie.isNotEmpty()) {
-                                    cookieValue = cookie
-                                    cookieTimestamp = System.currentTimeMillis()
-                                    sharedPreferences.edit()
-                                        .putString("nf_cookie", cookie)
-                                        .putLong("nf_cookie_timestamp", cookieTimestamp)
-                                        .apply()
-                                    Log.i(TAG, "Successfully acquired bypass cookie t_hash_t on attempt $attempt")
-                                    return cookie
-                                }
-                            }
-                        }
-                    }
+                val verify2Cookie = acquireVerify2Cookie(bypassClient)
+                if (verify2Cookie.isNotEmpty()) {
+                    saveBypassCookie(verify2Cookie)
+                    return verify2Cookie
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Error acquiring bypass cookie", e)
@@ -847,6 +1072,88 @@ class CNCVerseSource(
                 .remove("nf_cookie")
                 .remove("nf_cookie_timestamp")
                 .apply()
+        }
+
+        @Synchronized
+        private fun resolveNewTvApiBase(): String {
+            if (newTvApiBase.isNotBlank()) return newTvApiBase
+            val now = System.currentTimeMillis()
+            val savedBase = sharedPreferences.getString("newtv_api_base", null)
+            val savedTs = sharedPreferences.getLong("newtv_api_base_ts", 0L)
+            if (!savedBase.isNullOrBlank() && now - savedTs < 43_200_000L) {
+                newTvApiBase = savedBase
+                return savedBase
+            }
+
+            for (domainB64 in NEWTV_DOMAINS_B64) {
+                val domain = decodeBase64(domainB64).trimEnd('/')
+                if (domain.isEmpty()) continue
+                try {
+                    val req = Request.Builder()
+                        .url("$domain/checknewtv.php")
+                        .header("Accept", "application/json, text/plain, */*")
+                        .header("Cache-Control", "no-cache, no-store, must-revalidate")
+                        .header("Pragma", "no-cache")
+                        .header("Expires", "0")
+                        .header("User-Agent", NEWTV_PLAYER_USER_AGENT)
+                        .header("X-Requested-With", NEWTV_REQUESTED_WITH)
+                        .build()
+                    newTvClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use
+                        val tokenHash = JSONObject(resp.body.string()).optString("token_hash")
+                        if (tokenHash.isNotBlank()) {
+                            val resolved = decodeBase64(tokenHash).trimEnd('/')
+                            if (resolved.startsWith("http")) {
+                                newTvApiBase = resolved
+                                sharedPreferences.edit()
+                                    .putString("newtv_api_base", resolved)
+                                    .putLong("newtv_api_base_ts", System.currentTimeMillis())
+                                    .apply()
+                                return resolved
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            return NEWTV_DEFAULT_API_BASE
+        }
+
+        @Synchronized
+        private fun getNewTvUserToken(apiBase: String, forceRefresh: Boolean): String {
+            val now = System.currentTimeMillis()
+            if (!forceRefresh && newTvUserToken.isNotEmpty() && now - newTvTokenTimestamp < 3_600_000L) {
+                return newTvUserToken
+            }
+            return try {
+                val req = Request.Builder()
+                    .url("$apiBase/newtv/otp.php")
+                    .header("accept", "application/json, text/plain, */*")
+                    .header("cache-control", "no-cache, no-store, must-revalidate")
+                    .header("expires", "0")
+                    .header("otp", "111111")
+                    .header("pragma", "no-cache")
+                    .header("user-agent", NEWTV_OTP_USER_AGENT)
+                    .build()
+                newTvClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use ""
+                    val token = JSONObject(resp.body.string()).optString("usertoken")
+                    if (token.isNotEmpty()) {
+                        newTvUserToken = token
+                        newTvTokenTimestamp = System.currentTimeMillis()
+                    }
+                    token
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "NewTV otp.php request failed: ${e.message}")
+                ""
+            }
+        }
+
+        private fun decodeBase64(value: String): String = try {
+            String(Base64.decode(value, Base64.DEFAULT), Charsets.UTF_8)
+        } catch (_: Exception) {
+            ""
         }
     }
 }
