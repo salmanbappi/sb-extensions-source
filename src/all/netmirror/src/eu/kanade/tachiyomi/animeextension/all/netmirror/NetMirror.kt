@@ -495,20 +495,22 @@ class CNCVerseSource(
 
     override fun videoListRequest(episode: SEpisode): Request = GET(videoListUrl(episode), videoListHeaders())
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> = try {
-        val request = videoListRequest(episode)
-        val response = withContext(Dispatchers.IO) { client.newCall(request).execute() }
-        videoListParse(response).ifEmpty {
-            withContext(Dispatchers.IO) { fetchNewTvVideos(episode.url) }
+    override suspend fun getVideoList(episode: SEpisode): List<Video> {
+        val newTvVideos = withContext(Dispatchers.IO) { fetchNewTvVideos(episode.url) }
+        if (newTvVideos.isNotEmpty()) return newTvVideos
+
+        return try {
+            val request = videoListRequest(episode)
+            val response = withContext(Dispatchers.IO) { client.newCall(request).execute() }
+            videoListParse(response)
+        } catch (e: Throwable) {
+            Log.e(TAG, "getVideoList error for episode ${episode.url}", e)
+            emptyList()
         }
-    } catch (e: Throwable) {
-        Log.e(TAG, "getVideoList error for episode ${episode.url}", e)
-        withContext(Dispatchers.IO) { fetchNewTvVideos(episode.url) }
     }
 
     override fun videoListParse(response: Response): List<Video> {
         val requestUrl = response.request.url.toString()
-        val episodeId = response.request.url.queryParameter("id").orEmpty()
         val rawBody = response.body.string()
         Log.i(
             TAG,
@@ -534,18 +536,13 @@ class CNCVerseSource(
         }
 
         if (playlist == null) {
-            val newTvVideos = if (episodeId.isNotEmpty()) fetchNewTvVideos(episodeId) else emptyList()
-            if (newTvVideos.isNotEmpty()) return newTvVideos
-
             val reason = if (rawBody.contains("in=unknown::db")) "invalid session token" else "non-JSON body"
             displayToast("NetMirror: no playlist (HTTP ${response.code}, len=${rawBody.length}, $reason)")
             return emptyList()
         }
 
         Log.i(TAG, "playlist parsed: ${playlist.length()} items")
-        return buildVideos(playlist).ifEmpty {
-            if (episodeId.isNotEmpty()) fetchNewTvVideos(episodeId) else emptyList()
-        }
+        return buildVideos(playlist)
     }
 
     private fun parsePlaylist(body: String): JSONArray? = try {
@@ -670,6 +667,7 @@ class CNCVerseSource(
             }
 
             for (video in expanded) {
+                if (isDecoyVideoUrl(video.videoUrl)) continue
                 if (!seen.add(IN_PARAM_REGEX.replace(video.videoUrl, ""))) continue
                 videos.add(
                     Video(
@@ -689,9 +687,12 @@ class CNCVerseSource(
         return result
     }
 
+    private fun isDecoyVideoUrl(url: String): Boolean =
+        url.contains("in=unknown::db") || url.contains("/files/220884/")
+
     /**
-     * Fallback playback via CNC Verse's NewTV API (`/checknewtv.php` -> `/newtv/otp.php` ->
-     * `/newtv/player.php`) when `/mobile/playlist.php` fails or returns no playable sources.
+     * Primary playback via CNC Verse's NewTV API (`/checknewtv.php` -> `/newtv/otp.php` ->
+     * `/newtv/player.php`), which avoids the 10-minute decoy streams returned by `/mobile/playlist.php`.
      */
     private fun fetchNewTvVideos(episodeId: String): List<Video> {
         if (episodeId.isBlank()) return emptyList()
@@ -701,45 +702,92 @@ class CNCVerseSource(
             if (token.isEmpty()) return emptyList()
 
             val newTvOtt = if (ott == "dp") "hs" else ott
-            var videoLink = queryNewTvPlayer(apiBase, episodeId, newTvOtt, token)
+            var (videoLink, playerReferer) = queryNewTvPlayer(apiBase, episodeId, newTvOtt, token)
             if (videoLink.isEmpty()) {
                 token = getNewTvUserToken(apiBase, forceRefresh = true)
                 if (token.isNotEmpty()) {
-                    videoLink = queryNewTvPlayer(apiBase, episodeId, newTvOtt, token)
+                    val retryResult = queryNewTvPlayer(apiBase, episodeId, newTvOtt, token)
+                    videoLink = retryResult.first
+                    playerReferer = retryResult.second
                 }
             }
-            if (videoLink.isEmpty()) return emptyList()
+            if (videoLink.isEmpty() || isDecoyVideoUrl(videoLink)) return emptyList()
 
+            val effectiveReferer = playerReferer.ifBlank { BASE_URL }
             val newTvHeaders = Headers.Builder()
                 .set("Accept", "*/*")
-                .set("Referer", apiBase)
+                .set("Referer", effectiveReferer)
+                .set("Origin", effectiveReferer.trimEnd('/'))
                 .set("User-Agent", NEWTV_PLAYER_USER_AGENT)
-                .set("X-Requested-With", NEWTV_REQUESTED_WITH)
                 .build()
 
             val playlistUtils = PlaylistUtils(network.client, newTvHeaders)
+            val masterHeadersGen: (Headers, String) -> Headers = { baseHeaders, _ ->
+                baseHeaders.newBuilder()
+                    .set("Accept", "*/*")
+                    .set("Referer", effectiveReferer)
+                    .set("Origin", effectiveReferer.trimEnd('/'))
+                    .set("User-Agent", NEWTV_PLAYER_USER_AGENT)
+                    .set("X-Requested-With", NEWTV_REQUESTED_WITH)
+                    .build()
+            }
+            val videoHeadersGen: (Headers, String, String) -> Headers = { baseHeaders, _, _ ->
+                baseHeaders.newBuilder()
+                    .set("Accept", "*/*")
+                    .set("Referer", effectiveReferer)
+                    .set("Origin", effectiveReferer.trimEnd('/'))
+                    .set("User-Agent", NEWTV_PLAYER_USER_AGENT)
+                    .build()
+            }
+
             val extracted = try {
                 playlistUtils.extractFromHls(
                     playlistUrl = videoLink,
-                    referer = apiBase,
+                    referer = effectiveReferer,
+                    masterHeadersGen = masterHeadersGen,
+                    videoHeadersGen = videoHeadersGen,
                 )
             } catch (e: Exception) {
                 Log.w(TAG, "NewTV HLS extraction failed for $videoLink", e)
                 emptyList()
             }
 
-            val videos = extracted.ifEmpty {
+            val normalized = extracted
+                .filterNot { isDecoyVideoUrl(it.videoUrl) }
+                .map { video ->
+                    val vttSubtitles = video.subtitleTracks
+                        .map { track ->
+                            val normalizedUrl = if (track.url.contains("subscdn.top/subs/") && track.url.endsWith(".m3u8")) {
+                                track.url.removeSuffix(".m3u8") + ".vtt"
+                            } else {
+                                track.url
+                            }
+                            Track(normalizedUrl, track.lang)
+                        }
+                        .distinctBy { it.url }
+
+                    Video(
+                        videoUrl = video.videoUrl,
+                        videoTitle = video.videoTitle,
+                        headers = video.headers,
+                        resolution = RESOLUTION_REGEX.find(video.videoTitle)?.groupValues?.get(1)?.toIntOrNull(),
+                        subtitleTracks = vttSubtitles,
+                        audioTracks = video.audioTracks,
+                    )
+                }
+
+            val videos = normalized.ifEmpty {
                 listOf(
                     Video(
                         videoUrl = videoLink,
-                        videoTitle = "NewTV",
+                        videoTitle = "Auto",
                         headers = newTvHeaders,
                     ),
                 )
             }
             videos.sortVideos()
         } catch (e: Exception) {
-            Log.e(TAG, "NewTV fallback failed for episode $episodeId", e)
+            Log.e(TAG, "NewTV playback failed for episode $episodeId", e)
             emptyList()
         }
     }
@@ -749,7 +797,7 @@ class CNCVerseSource(
         episodeId: String,
         ottValue: String,
         token: String,
-    ): String {
+    ): Pair<String, String> {
         val request = Request.Builder()
             .url("$apiBase/newtv/player.php?id=$episodeId")
             .header("Accept", "application/json, text/plain, */*")
@@ -763,10 +811,12 @@ class CNCVerseSource(
             .build()
 
         return newTvClient.newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) return@use ""
+            if (!resp.isSuccessful) return@use "" to ""
             val body = resp.body.string()
-            val obj = runCatching { JSONObject(body) }.getOrNull() ?: return@use ""
-            obj.optString("video_link").replace("\\", "").trim()
+            val obj = runCatching { JSONObject(body) }.getOrNull() ?: return@use "" to ""
+            val videoLink = obj.optString("video_link").replace("\\", "").trim()
+            val referer = obj.optString("referer").replace("\\", "").trim()
+            videoLink to referer
         }
     }
 
