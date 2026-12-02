@@ -480,8 +480,11 @@ private class VidcloudStreamProxy(private val client: OkHttpClient) {
             val query = pathAndQuery.substringAfter("?", "")
             val params = query.split("&").mapNotNull {
                 val idx = it.indexOf('=')
-                if (idx <= 0) null
-                else URLDecoder.decode(it.substring(0, idx), "UTF-8") to URLDecoder.decode(it.substring(idx + 1), "UTF-8")
+                if (idx <= 0) {
+                    null
+                } else {
+                    URLDecoder.decode(it.substring(0, idx), "UTF-8") to URLDecoder.decode(it.substring(idx + 1), "UTF-8")
+                }
             }.toMap()
 
             val out = s.getOutputStream()
@@ -496,6 +499,7 @@ private class VidcloudStreamProxy(private val client: OkHttpClient) {
                         out.write(bytes)
                     }
                 }
+
                 pathAndQuery.startsWith("/relay") -> {
                     val targetUrl = params["url"] ?: run {
                         out.write("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n".toByteArray())
@@ -522,6 +526,7 @@ private class VidcloudStreamProxy(private val client: OkHttpClient) {
                                 val trimmed = line.trim()
                                 when {
                                     trimmed.isEmpty() -> ""
+
                                     trimmed.startsWith("#") -> {
                                         if (trimmed.contains("URI=\"")) {
                                             Regex("""URI="([^"]+)"""").replace(trimmed) { m ->
@@ -532,6 +537,7 @@ private class VidcloudStreamProxy(private val client: OkHttpClient) {
                                             trimmed
                                         }
                                     }
+
                                     else -> relay(resolveUrl(targetUrl, trimmed), referer)
                                 }
                             }.toByteArray(Charsets.UTF_8)
@@ -543,6 +549,7 @@ private class VidcloudStreamProxy(private val client: OkHttpClient) {
                         }
                     }
                 }
+
                 else -> out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".toByteArray())
             }
             out.flush()
