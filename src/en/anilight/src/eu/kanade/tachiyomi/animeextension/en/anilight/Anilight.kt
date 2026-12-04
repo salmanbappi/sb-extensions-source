@@ -1,5 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.en.anilight
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.preference.ListPreference
 import androidx.preference.MultiSelectListPreference
 import androidx.preference.PreferenceScreen
@@ -10,6 +12,8 @@ import eu.kanade.tachiyomi.animesource.model.FetchType
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.ThumbnailInfo
+import eu.kanade.tachiyomi.animesource.model.TileInfo
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
@@ -17,6 +21,9 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
 import java.net.URLEncoder
 import java.net.UnknownHostException
+import keiyoushi.annotation.AnimiruOnly
+import keiyoushi.network.get
+import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.Source
 import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parseAs
@@ -233,6 +240,7 @@ class Anilight : Source() {
                     ep.embed_url?.dub != null -> "Dub"
                     else -> "Sub"
                 }
+                fillermark = ep.isFiller == true
             }
         }.reversed()
     }
@@ -349,6 +357,32 @@ class Anilight : Source() {
             TYPE_HARD_SUB -> "Hard Sub"
             else -> "Dub"
         }
+    }
+
+    // ============================ Seek Previews ===========================
+
+    @Volatile
+    private var imageTileHeaders = emptyMap<String, Headers>()
+
+    @OptIn(AnimiruOnly::class)
+    override suspend fun getVideoThumbnails(video: Video): ThumbnailInfo? {
+        val internal = video.internalData
+        if (!internal.startsWith(MegaPlayExtractor.THUMBNAILS_PREFIX)) return null
+        val vttUrl = internal.removePrefix(MegaPlayExtractor.THUMBNAILS_PREFIX).toHttpUrlOrNull() ?: return null
+        val vttHeaders = headersBuilder().set("Referer", "${MegaPlayExtractor.MEGAPLAY}/").build()
+        val thumbnails = VideoThumbnails.fromVtt(network.client.get(vttUrl, vttHeaders)) ?: return null
+        imageTileHeaders = thumbnails.headers?.let { tileHeaders ->
+            thumbnails.imageUrls.associateWith { tileHeaders }
+        }.orEmpty()
+        return ThumbnailInfo(
+            tileInfo = thumbnails.tiles.map { TileInfo(it.imageIndex, it.timeMs, it.x, it.y, it.width, it.height) },
+            imageTileUrls = thumbnails.imageUrls,
+        )
+    }
+
+    override suspend fun getImageTile(url: String): Bitmap? {
+        val tileHeaders = imageTileHeaders[url] ?: headers
+        return network.client.get(url, tileHeaders).use { BitmapFactory.decodeStream(it.body.byteStream()) }
     }
 
     // ============================ Video Links =============================
