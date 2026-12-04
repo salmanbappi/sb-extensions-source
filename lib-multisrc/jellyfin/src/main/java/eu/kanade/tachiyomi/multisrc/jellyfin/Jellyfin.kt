@@ -21,7 +21,7 @@ import keiyoushi.utils.addEditTextPreference
 import keiyoushi.utils.addSwitchPreference
 import keiyoushi.utils.delegate
 import keiyoushi.utils.parseAs
-import keiyoushi.utils.toRequestBody
+import extensions.utils.toRequestBody
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
