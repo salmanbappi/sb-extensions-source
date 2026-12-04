@@ -163,7 +163,6 @@ class Miruro : Source() {
         }
     }
 
-
     private enum class ConfigFetchState {
         NOT_FETCHED,
         FETCHING,
@@ -332,7 +331,6 @@ class Miruro : Source() {
                     }
                 }
 
-
                 onSuccess?.let { handler.post(it) }
             } catch (e: Exception) {
                 fetchAttempts++
@@ -447,7 +445,6 @@ class Miruro : Source() {
                     // only the stored preference is refreshed here.
                     if (!isTrialExpired) baseUrl = newDefault
                 }
-
 
                 onSuccess?.let { handler.post(it) }
             } catch (e: Exception) {

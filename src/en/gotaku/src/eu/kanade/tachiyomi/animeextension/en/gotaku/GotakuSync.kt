@@ -162,7 +162,6 @@ class GotakuSync(
         var webView: WebView? = null
 
         try {
-
             val bridge = JsBridge(
                 sessionId = sessionId,
                 currentSessionIdProvider = { sessionId },

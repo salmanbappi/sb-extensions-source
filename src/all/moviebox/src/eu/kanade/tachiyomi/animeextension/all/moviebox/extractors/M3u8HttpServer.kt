@@ -37,7 +37,6 @@ class M3u8HttpServer(
     val port: Int
         get() = super.getListeningPort()
 
-
     @Volatile
     private var isRunning = false
 
@@ -61,7 +60,6 @@ class M3u8HttpServer(
         val uri = session.uri
         val method = session.method
 
-
         val response = when {
             uri.startsWith("/m3u8") -> handleM3u8Request(session)
 
@@ -83,7 +81,6 @@ class M3u8HttpServer(
         val fallbackUserAgent = session.parameters["useragent"]?.first()
         val fallbackCookie = session.parameters["cookie"]?.first()
         val headers = extractHeadersFromSession(session, fallbackReferer, fallbackUserAgent, fallbackCookie)
-
 
         if (url.isNullOrBlank()) {
             return newFixedLengthResponse(Status.BAD_REQUEST, MIME_PLAINTEXT, "Missing url parameter")
@@ -107,7 +104,6 @@ class M3u8HttpServer(
         val fallbackUserAgent = session.parameters["useragent"]?.first()
         val fallbackCookie = session.parameters["cookie"]?.first()
         val headers = extractHeadersFromSession(session, fallbackReferer, fallbackUserAgent, fallbackCookie)
-
 
         if (url.isNullOrBlank()) {
             return newFixedLengthResponse(Status.BAD_REQUEST, MIME_PLAINTEXT, "Missing url parameter")
@@ -231,7 +227,6 @@ class M3u8HttpServer(
     }
 
     private fun fetchSegmentBytes(url: String, headers: Map<String, String>): ByteArray {
-
         val requestBuilder = Request.Builder().url(url)
         headers.forEach { (key, value) ->
             requestBuilder.addHeader(key, value)
@@ -303,7 +298,6 @@ class M3u8HttpServer(
     }
 
     private fun fetchM3u8Content(url: String, headers: Map<String, String> = emptyMap()): String {
-
         val requestBuilder = Request.Builder().url(url)
         headers.forEach { (key, value) ->
             requestBuilder.addHeader(key, value)

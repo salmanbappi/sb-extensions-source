@@ -325,10 +325,15 @@ internal object StreamPipeline {
     private fun String.xmlUnescape() = xmlEntity.replace(this) { m ->
         when (val entity = m.groupValues[1]) {
             "amp" -> "&"
+
             "lt" -> "<"
+
             "gt" -> ">"
+
             "quot" -> "\""
+
             "apos" -> "'"
+
             else -> {
                 val code = if (entity.startsWith("#x")) entity.drop(2).toIntOrNull(16) else entity.drop(1).toIntOrNull()
                 code?.takeIf(Character::isValidCodePoint)?.let { String(Character.toChars(it)) } ?: m.value

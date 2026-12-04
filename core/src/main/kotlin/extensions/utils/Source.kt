@@ -21,7 +21,9 @@ import okhttp3.Response
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 
-abstract class Source : ConfigurableAnimeSource, AnimeHttpSource() {
+abstract class Source :
+    AnimeHttpSource(),
+    ConfigurableAnimeSource {
     protected val context: Application by lazy { Injekt.get() }
 
     protected open val migration: SharedPreferences.() -> Unit = {}
@@ -60,9 +62,7 @@ abstract class Source : ConfigurableAnimeSource, AnimeHttpSource() {
     open fun videoListRequest(episode: SEpisode): Request = throw UnsupportedOperationException()
     open fun videoListParse(response: Response): List<Video> = emptyList()
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
-        return listOf(Hoster(hosterName = "Default", hosterUrl = episode.url))
-    }
+    override suspend fun getHosterList(episode: SEpisode): List<Hoster> = listOf(Hoster(hosterName = "Default", hosterUrl = episode.url))
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
         val episode = SEpisode.create().apply {
@@ -71,14 +71,12 @@ abstract class Source : ConfigurableAnimeSource, AnimeHttpSource() {
         return getVideoList(episode)
     }
 
-    open suspend fun getVideoList(episode: SEpisode): List<Video> {
-        return try {
-            val request = videoListRequest(episode)
-            val response = client.newCall(request).await()
-            videoListParse(response)
-        } catch (_: Throwable) {
-            emptyList()
-        }
+    open suspend fun getVideoList(episode: SEpisode): List<Video> = try {
+        val request = videoListRequest(episode)
+        val response = client.newCall(request).await()
+        videoListParse(response)
+    } catch (_: Throwable) {
+        emptyList()
     }
 
     override suspend fun resolveVideo(video: Video): Video = video
