@@ -3,7 +3,6 @@ package extensions.utils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.awaitSuccess
-import java.util.concurrent.TimeUnit.MINUTES
 import okhttp3.CacheControl
 import okhttp3.FormBody
 import okhttp3.Headers
@@ -13,6 +12,7 @@ import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okio.ByteString
+import java.util.concurrent.TimeUnit.MINUTES
 import eu.kanade.tachiyomi.util.asJsoup as asJsoupInternal
 
 // TODO: Remove with ext lib 16

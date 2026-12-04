@@ -13,7 +13,6 @@ import eu.kanade.tachiyomi.lib.episodemetadatafetcher.EpisodeMetadataFetcher
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
-import java.net.URLEncoder
 import keiyoushi.utils.Source
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSwitchPreference
@@ -24,6 +23,7 @@ import kotlinx.serialization.Serializable
 import okhttp3.FormBody
 import okhttp3.Request
 import okhttp3.Response
+import java.net.URLEncoder
 
 @Serializable
 data class HomeResponseDto(

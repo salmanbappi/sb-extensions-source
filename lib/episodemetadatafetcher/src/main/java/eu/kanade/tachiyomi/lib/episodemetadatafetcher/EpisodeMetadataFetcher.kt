@@ -1,10 +1,6 @@
 package eu.kanade.tachiyomi.lib.episodemetadatafetcher
 
 import android.util.Log
-import java.net.URLEncoder
-import java.text.Normalizer
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
@@ -18,6 +14,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
+import java.text.Normalizer
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 class EpisodeMetadataFetcher(
     private val client: OkHttpClient,

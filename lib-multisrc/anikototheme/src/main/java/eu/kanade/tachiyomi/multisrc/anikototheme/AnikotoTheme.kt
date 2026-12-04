@@ -35,9 +35,6 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimitHost
 import extensions.utils.asJsoup
-import java.net.URLEncoder
-import java.util.Locale
-import java.util.concurrent.TimeUnit
 import keiyoushi.annotation.AnimiruOnly
 import keiyoushi.network.get
 import keiyoushi.source.model.VideoThumbnails
@@ -60,6 +57,12 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import java.net.URLEncoder
+import java.net.URLEncoder
+import java.util.Locale
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeUnit
 
 abstract class AnikotoTheme : Source() {
 

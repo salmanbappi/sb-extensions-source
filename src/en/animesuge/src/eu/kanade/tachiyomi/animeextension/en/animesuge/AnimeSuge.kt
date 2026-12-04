@@ -21,11 +21,11 @@ import eu.kanade.tachiyomi.multisrc.anikototheme.TypeFilter
 import eu.kanade.tachiyomi.multisrc.anikototheme.YearFilter
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
-import java.net.URLEncoder
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.Jsoup
+import java.net.URLEncoder
 
 class AnimeSuge : AnikotoTheme() {
 

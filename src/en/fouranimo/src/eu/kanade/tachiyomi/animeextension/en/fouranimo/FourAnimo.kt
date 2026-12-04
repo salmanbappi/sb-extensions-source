@@ -16,7 +16,6 @@ import eu.kanade.tachiyomi.animesource.model.TileInfo
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
-import java.net.URLEncoder
 import keiyoushi.annotation.AnimiruOnly
 import keiyoushi.network.get
 import keiyoushi.source.model.VideoThumbnails
@@ -38,6 +37,8 @@ import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
+import java.net.URLEncoder
+import java.net.URLEncoder
 
 class FourAnimo : Source() {
 

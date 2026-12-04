@@ -21,12 +21,6 @@ import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
-import java.io.OutputStream
-import java.net.InetAddress
-import java.net.ServerSocket
-import java.net.Socket
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 import keiyoushi.network.get
 import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.Source
@@ -50,6 +44,18 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
+import java.io.OutputStream
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.Socket
+import java.util.concurrent.Executors
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicBoolean
 
 class Anidap :
     Source(),

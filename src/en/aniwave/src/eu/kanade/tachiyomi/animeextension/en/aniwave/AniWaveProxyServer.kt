@@ -1,5 +1,8 @@
 package eu.kanade.tachiyomi.animeextension.en.aniwave
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
@@ -9,9 +12,6 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.concurrent.Executors
 import kotlin.math.min
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.OkHttpClient
-import okhttp3.Request
 
 /**
  * Lightweight, self-contained local loopback HTTP proxy server for AniWave.

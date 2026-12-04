@@ -13,7 +13,6 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.await
-import java.util.concurrent.atomic.AtomicBoolean
 import keiyoushi.utils.Source
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.parallelCatchingFlatMap
@@ -26,6 +25,7 @@ import kotlinx.serialization.encodeToString
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MoviesMod : Source() {
 

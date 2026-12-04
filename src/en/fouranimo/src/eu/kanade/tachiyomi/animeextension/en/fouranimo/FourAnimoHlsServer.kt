@@ -3,13 +3,13 @@ package eu.kanade.tachiyomi.animeextension.en.fouranimo
 import eu.kanade.tachiyomi.animesource.model.Video
 import fi.iki.elonen.NanoHTTPD
 import fi.iki.elonen.NanoHTTPD.Response.Status
-import java.io.ByteArrayInputStream
-import java.io.IOException
-import java.net.URLEncoder
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.ByteArrayInputStream
+import java.io.IOException
+import java.net.URLEncoder
 
 object FourAnimoHlsServer : NanoHTTPD(0) {
 
