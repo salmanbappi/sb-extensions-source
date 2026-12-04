@@ -18,11 +18,11 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
+import extensions.utils.UrlUtils
 import keiyoushi.annotation.AnimiruOnly
 import keiyoushi.network.get
 import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.Source
-import keiyoushi.utils.UrlUtils
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSwitchPreference
 import okhttp3.Headers
@@ -36,10 +36,7 @@ import org.json.JSONObject
 import org.jsoup.nodes.Document
 import org.jsoup.parser.Parser
 import java.net.URLDecoder
-import java.net.URLDecoder
 import java.net.URLEncoder
-import java.net.URLEncoder
-import java.util.Locale
 import java.util.Locale
 import kotlin.time.Duration.Companion.seconds
 

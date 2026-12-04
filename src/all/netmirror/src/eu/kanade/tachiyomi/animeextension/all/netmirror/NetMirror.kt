@@ -21,9 +21,9 @@ import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.NetworkHelper
 import extensions.utils.Source
+import extensions.utils.UrlUtils
 import keiyoushi.network.get
 import keiyoushi.source.model.VideoThumbnails
-import keiyoushi.utils.UrlUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
