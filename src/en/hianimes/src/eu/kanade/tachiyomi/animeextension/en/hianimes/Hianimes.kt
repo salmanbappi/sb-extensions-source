@@ -15,7 +15,7 @@ import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
-import extensions.utils.Source
+import keiyoushi.utils.Source
 import keiyoushi.utils.addListPreference
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray

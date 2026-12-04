@@ -15,8 +15,8 @@ import eu.kanade.tachiyomi.lib.cloudflareinterceptor.CloudflareInterceptor
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
-import extensions.utils.Source
-import extensions.utils.asJsoup
+import keiyoushi.utils.Source
+import keiyoushi.utils.asJsoup
 import keiyoushi.utils.addEditTextPreference
 import keiyoushi.utils.addListPreference
 import kotlinx.serialization.json.Json

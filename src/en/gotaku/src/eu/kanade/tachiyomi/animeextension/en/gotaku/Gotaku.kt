@@ -20,11 +20,11 @@ import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import extensions.utils.Source
-import extensions.utils.addListPreference
-import extensions.utils.addSwitchPreference
-import extensions.utils.getListPreference
-import extensions.utils.parseAs
+import keiyoushi.utils.Source
+import keiyoushi.utils.addListPreference
+import keiyoushi.utils.addSwitchPreference
+import keiyoushi.utils.getListPreference
+import keiyoushi.utils.parseAs
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient

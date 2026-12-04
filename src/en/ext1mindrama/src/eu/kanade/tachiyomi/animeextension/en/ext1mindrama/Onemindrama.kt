@@ -11,8 +11,8 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import extensions.utils.Source
-import extensions.utils.parseAs
+import keiyoushi.utils.Source
+import keiyoushi.utils.parseAs
 import keiyoushi.utils.addListPreference
 import kotlinx.serialization.Serializable
 import okhttp3.Headers

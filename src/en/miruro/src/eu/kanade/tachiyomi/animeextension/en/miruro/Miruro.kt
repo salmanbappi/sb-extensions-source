@@ -23,7 +23,7 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import extensions.utils.Source
+import keiyoushi.utils.Source
 import keiyoushi.utils.LazyMutable
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSwitchPreference
@@ -61,7 +61,7 @@ class Miruro : Source() {
 
     override val supportsLatest = true
 
-    // [preferences] and [handler] are supplied by `extensions.utils.Source`.
+    // [preferences] and [handler] are supplied by `keiyoushi.utils.Source`.
 
     // ────────────────────────────── 5-day trial ──────────────────────────────
     //

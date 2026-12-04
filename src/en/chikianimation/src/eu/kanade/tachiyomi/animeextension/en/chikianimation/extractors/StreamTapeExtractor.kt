@@ -1,5 +1,5 @@
 // ============================================================================
-// Vendored from lib/streamtape-extractor/StreamTapeExtractor.kt via `cli.py vendor`
+// Vendored from lib/streamtapeextractor/StreamTapeExtractor.kt via `cli.py vendor`
 // Original Package: eu.kanade.tachiyomi.lib.streamtapeextractor
 // Managed Vendor Copy — Safe to customize locally without breaking other sources
 // ============================================================================

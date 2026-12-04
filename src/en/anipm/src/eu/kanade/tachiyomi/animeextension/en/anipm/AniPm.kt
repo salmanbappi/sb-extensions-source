@@ -13,10 +13,10 @@ import eu.kanade.tachiyomi.lib.episodemetadatafetcher.EpisodeMetadataFetcher
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import extensions.utils.Source
-import extensions.utils.UrlUtils
-import extensions.utils.addSwitchPreference
-import extensions.utils.parseAs
+import keiyoushi.utils.Source
+import keiyoushi.utils.UrlUtils
+import keiyoushi.utils.addSwitchPreference
+import keiyoushi.utils.parseAs
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
