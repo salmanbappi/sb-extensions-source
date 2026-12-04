@@ -13,8 +13,8 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.await
-import keiyoushi.utils.Source
-import keiyoushi.utils.asJsoup
+import extensions.utils.Source
+import extensions.utils.asJsoup
 import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parallelMapNotNullBlocking
 import kotlinx.coroutines.Dispatchers

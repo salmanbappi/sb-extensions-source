@@ -22,7 +22,6 @@ import keiyoushi.network.get
 import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.Source
 import keiyoushi.utils.addListPreference
-import keiyoushi.utils.asJsoup
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull

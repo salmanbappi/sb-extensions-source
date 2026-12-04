@@ -25,8 +25,6 @@ import keiyoushi.annotation.AnimiruOnly
 import keiyoushi.network.get
 import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.LazyMutable
-import keiyoushi.utils.Source
-import keiyoushi.utils.asJsoup
 import keiyoushi.utils.delegate
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMap

@@ -12,9 +12,9 @@ import eu.kanade.tachiyomi.lib.bloggerextractor.BloggerExtractor
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.network.GET
+import extensions.utils.asJsoup
 import keiyoushi.utils.Source
 import keiyoushi.utils.addListPreference
-import keiyoushi.utils.asJsoup
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.Headers

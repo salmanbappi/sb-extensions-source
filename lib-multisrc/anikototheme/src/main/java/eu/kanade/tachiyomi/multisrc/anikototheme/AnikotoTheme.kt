@@ -850,8 +850,6 @@ abstract class AnikotoTheme : Source() {
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> = hoster.videoList ?: emptyList()
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> = getHosterList(episode).flatMap { it.videoList ?: emptyList() }
-
     override suspend fun resolveVideo(video: Video): Video {
         activeProxyServer?.onQualitySwitch()
         return video

@@ -14,9 +14,9 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
+import extensions.utils.Source
 import extensions.utils.toRequestBody
 import keiyoushi.utils.addEditTextPreference
 import keiyoushi.utils.addSwitchPreference
@@ -382,7 +382,7 @@ abstract class Jellyfin(
     override val name: String,
     override val lang: String = "all",
     override val supportsLatest: Boolean = true,
-) : AnimeHttpSource(),
+) : Source(),
     UnmeteredSource,
     ConfigurableAnimeSource {
 

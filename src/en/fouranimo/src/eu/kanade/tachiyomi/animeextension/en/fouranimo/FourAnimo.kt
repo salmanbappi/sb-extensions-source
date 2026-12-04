@@ -16,13 +16,12 @@ import eu.kanade.tachiyomi.animesource.model.TileInfo
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
+import extensions.utils.Source
 import keiyoushi.annotation.AnimiruOnly
 import keiyoushi.network.get
 import keiyoushi.source.model.VideoThumbnails
-import keiyoushi.utils.Source
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
-import keiyoushi.utils.asJsoup
 import keiyoushi.utils.delegate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -37,7 +36,6 @@ import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
-import java.net.URLEncoder
 import java.net.URLEncoder
 
 class FourAnimo : Source() {

@@ -20,9 +20,9 @@ import eu.kanade.tachiyomi.lib.cloudflareinterceptor.CloudflareInterceptor
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.NetworkHelper
+import extensions.utils.Source
 import keiyoushi.network.get
 import keiyoushi.source.model.VideoThumbnails
-import keiyoushi.utils.Source
 import keiyoushi.utils.UrlUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -41,8 +41,6 @@ import org.json.JSONObject
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.util.UUID
-import java.util.UUID
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeUnit
 
 private const val DEFAULT_USER_AGENT =

@@ -2,7 +2,7 @@ package eu.kanade.tachiyomi.animeextension.en.moviesmod
 
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
-import keiyoushi.utils.asJsoup
+import extensions.utils.asJsoup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
