@@ -5,21 +5,24 @@ plugins {
 }
 
 yuzono {
-    name = "ReAnime"
-    className = "ReAnime"
+    name = "Re:ANIME"
     versionCode = 61
-    contentWarning = ContentWarning.SAFE
+    contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
+    // Domain index: https://reindex.to/
     source {
         lang = "en"
-        baseUrl = "https://flixcloud.cc"
+        baseUrl {
+            mirrors(
+                "https://reanime.cz",
+                "https://reanime.bz",
+                "https://reanime.wtf",
+            )
+        }
     }
 }
 
 dependencies {
     implementation(project(":lib:playlistutils"))
-    implementation(project(":lib:cloudflareinterceptor"))
-    implementation(project(":lib:m3u8server"))
-    implementation("org.nanohttpd:nanohttpd:2.3.1")
 }

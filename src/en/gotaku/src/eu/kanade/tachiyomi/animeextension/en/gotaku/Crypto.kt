@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.animeextension.en.gotaku
 
 import android.util.Base64
 import keiyoushi.utils.decodeHex
+import keiyoushi.utils.parseAs
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -15,6 +16,7 @@ import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import kotlin.collections.toByteArray
 
 /**
  * Four contexts:
@@ -119,12 +121,43 @@ object Crypto {
         return plain.toString(Charsets.UTF_8)
     }
 
+    fun decryptCaption(body: String, nonce: ByteArray): String? {
+        val blob = b64UrlDecode(body) ?: return null
+        if (blob.size < 12 + 16) return null // IV + minimum tag
+
+        val iv = blob.copyOfRange(0, 12)
+        val ct = blob.copyOfRange(12, blob.size)
+
+        val candidateInfos = listOf(
+            "captions-resp|v1",
+            "manifest-resp|v1",
+        )
+
+        for (info in candidateInfos) {
+            val key = hkdfSha256(MANIFEST_SEED, nonce, info.toByteArray(), 32)
+            val plain = gcmDecrypt(SecretKeySpec(key, "AES"), iv, ct) ?: continue
+            val inflated = try {
+                inflate(plain)
+            } catch (_: Exception) {
+                null
+            } ?: plain.toString(Charsets.UTF_8)
+            val vtt = runCatching { inflated.parseAs<CaptionEnvelopeDto>().vtt }.getOrNull() ?: inflated
+            return vtt
+        }
+        return null
+    }
+
     // ============================= Segments ===============================
 
     /**
      * Per-segment CTR counter block: SHA-256 of the URL's id (extension
      * stripped), first 8 bytes + 8 zero bytes (= 64-bit big-endian block
      * counter starting at 0).
+     *
+     * The site's `split("/").drop(2)` is ambiguous — full URL (drops scheme +
+     * host) or path only (drops the first two path segments). Both are
+     * implemented; the proxy's oracle detects which one is live on the first
+     * segment and [SegmentSource] receives the answer via [fullPath].
      */
     fun segmentCounter(url: String, fullPath: Boolean = true): ByteArray {
         val urlId = (
@@ -138,7 +171,10 @@ object Crypto {
         return digest.copyOf(8) + ByteArray(8)
     }
 
-    /** Decrypt bytes assumed to start at keystream position 0 — validation only (proxy oracle). */
+    /** Decrypt bytes assumed to start at keystream position 0 — validation only
+     *  (proxy oracle). Only the first [encryptedLength] bytes are XORed; the tail
+     *  is plaintext on the wire and must be preserved, or TS syncs outside the
+     *  prefix break and a valid counter gets falsely rejected. */
     fun decryptPrefix(data: ByteArray, url: String, key: ByteArray, fullPath: Boolean, encryptedLength: Int): ByteArray? = try {
         val cipher = Cipher.getInstance("AES/CTR/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(segmentCounter(url, fullPath)))
@@ -151,7 +187,10 @@ object Crypto {
         null
     }
 
-    /** MPEG-TS: 0x47 sync at byte 0 AND at every 188-byte packet boundary. fMP4: 'ftyp'/'styp'/'moof' box magic at offset 4. */
+    /** MPEG-TS: 0x47 sync at byte 0 AND at every 188-byte packet boundary in
+     *  the sample. A lone 0x47 is 1/256 on encrypted data — not evidence.
+     *  Callers should pass ≥376 bytes (3 packets) when the body allows.
+     *  fMP4: 'ftyp'/'styp'/'moof' box magic at offset 4. */
     fun looksLikeMedia(b: ByteArray): Boolean {
         if (b.isEmpty()) return false
         if ((b[0].toInt() and 0xFF) == 0x47) {
@@ -177,6 +216,8 @@ object Crypto {
 
     /** RFC 5869 HKDF-SHA256 — Android's javax.crypto has no HKDF, so manual. */
     fun hkdfSha256(ikm: ByteArray, salt: ByteArray, info: ByteArray, length: Int): ByteArray {
+        // WebCrypto/RFC: absent salt == HashLen zero bytes. (HMAC zero-padding
+        // makes an empty key and a 32-zero-byte key identical anyway.)
         val realSalt = if (salt.isEmpty()) ByteArray(32) else salt
         val prk = hmacSha256(realSalt, ikm)
 
@@ -197,12 +238,14 @@ object Crypto {
         return mac.doFinal(data)
     }
 
+    // Java and WebCrypto both append the 16-byte tag to the ciphertext with
+    // 128-bit tags by default — byte-compatible in both directions.
     private fun gcmDecrypt(key: SecretKeySpec, iv: ByteArray, ct: ByteArray): ByteArray? = try {
         Cipher.getInstance("AES/GCM/NoPadding").apply {
             init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
         }.doFinal(ct)
     } catch (_: Exception) {
-        null
+        null // includes AEADBadTagException: wrong key/iv/corrupt body
     }
 
     private fun gcmEncrypt(key: SecretKeySpec, iv: ByteArray, plain: ByteArray): ByteArray? = try {
@@ -213,8 +256,15 @@ object Crypto {
         null
     }
 
+    /** Hard cap on decompressed API payloads. The largest legitimate response
+     *  (episode lists for 1000+ episode shows) is well under 1 MB; anything
+     *  beyond this is a bomb or a bug, and gets rejected like any other
+     *  decrypt failure. */
     private const val MAX_INFLATED_BYTES = 4 * 1024 * 1024
 
+    /** Node's inflateSync = zlib-wrapped stream, which is InflaterInputStream's default.
+     *  Aborts (returns null) once [MAX_INFLATED_BYTES] is exceeded — a small
+     *  GCM-valid payload can still be a decompression bomb. */
     private fun inflate(data: ByteArray): String? = try {
         InflaterInputStream(ByteArrayInputStream(data)).use { input ->
             val out = ByteArrayOutputStream(minOf(data.size * 4, 1 shl 20))
@@ -224,7 +274,7 @@ object Crypto {
                 val n = input.read(buf)
                 if (n == -1) break
                 total += n
-                if (total > MAX_INFLATED_BYTES) return null
+                if (total > MAX_INFLATED_BYTES) return null // bomb guard
                 out.write(buf, 0, n)
             }
             out.toString("UTF-8")
@@ -233,6 +283,8 @@ object Crypto {
         null
     }
 
+    // Node emits unpadded base64url; decode leniently (padding and either
+    // alphabet) since the server's exact output isn't under our control.
     fun b64UrlEncode(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
 
     fun b64UrlDecode(text: String): ByteArray? = try {

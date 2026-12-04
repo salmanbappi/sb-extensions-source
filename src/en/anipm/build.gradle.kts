@@ -5,19 +5,18 @@ plugins {
 }
 
 yuzono {
-    name = "Ani.pm"
-    className = "AniPm"
+    name = "AniPM"
     versionCode = 10
-    contentWarning = ContentWarning.SAFE
+    contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
     source {
         lang = "en"
-        baseUrl = "https://anipm.pk"
+        baseUrl = "https://ani.pm"
     }
 }
 
 dependencies {
+    implementation("com.github.komikku-app.nanohttpd:nanohttpd:gradle-upgrade-SNAPSHOT")
     implementation(project(":lib:playlistutils"))
-    implementation(project(":lib:episodemetadatafetcher"))
 }

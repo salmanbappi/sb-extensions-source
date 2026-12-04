@@ -5,15 +5,23 @@ plugins {
 }
 
 yuzono {
-    name = "Xanime"
-    className = "Xanime"
+    name = "XAnime"
     versionCode = 8
-    contentWarning = ContentWarning.SAFE
+    contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
     source {
         lang = "en"
-        baseUrl = "https://xanime.me"
+        baseUrl {
+            mirrors(
+                "https://xanime.me",
+                "https://xanime.app",
+            )
+        }
+    }
+
+    deeplink {
+        path("/title/.*")
     }
 }
 
