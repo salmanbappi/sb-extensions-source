@@ -15,12 +15,12 @@ import eu.kanade.tachiyomi.lib.streamwishextractor.StreamWishExtractor
 import eu.kanade.tachiyomi.lib.vidaraextractor.VidaraExtractor
 import eu.kanade.tachiyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.network.GET
+import extensions.utils.addBaseUrlPreference
+import extensions.utils.asJsoup
 import keiyoushi.utils.Source
-import keiyoushi.utils.addBaseUrlPreference
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.addSwitchPreference
-import keiyoushi.utils.asJsoup
 import keiyoushi.utils.delegate
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
