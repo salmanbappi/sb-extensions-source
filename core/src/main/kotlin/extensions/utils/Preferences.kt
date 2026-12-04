@@ -522,3 +522,24 @@ fun PreferenceScreen.addSwitchPreference(
         onComplete = onComplete,
     ).also(::addPreference)
 }
+
+fun PreferenceScreen.addBaseUrlPreference(
+    preferences: SharedPreferences,
+    defaultUrl: String,
+    title: String = "Base URL",
+    key: String = "pref_base_url",
+    summary: String? = null,
+    dialogMessage: String? = null,
+    restartRequired: Boolean = true,
+) {
+    val currentUrl = preferences.getString(key, defaultUrl)?.takeIf { it.isNotBlank() } ?: defaultUrl
+    addEditTextPreference(
+        key = key,
+        default = defaultUrl,
+        title = title,
+        summary = summary ?: currentUrl,
+        getSummary = { it.ifBlank { defaultUrl } },
+        dialogMessage = dialogMessage ?: "Default: $defaultUrl",
+        restartRequired = restartRequired,
+    )
+}
