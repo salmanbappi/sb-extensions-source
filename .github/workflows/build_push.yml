@@ -117,6 +117,7 @@ jobs:
         env:
           SKIP_BUILD: ${{ steps.set-env.outputs.SKIP_BUILD }}
           FULL_REBUILD: ${{ inputs.full_rebuild }}
+          BASE_SHA: ${{ steps.last_successful_ci_commit.outputs.base || github.event.before || 'HEAD~1' }}
         run: |
           if [ "$SKIP_BUILD" = "true" ]; then
             echo 'matrix={"chunk":[]}' >> "$GITHUB_OUTPUT"
@@ -125,7 +126,7 @@ jobs:
             empty_tree=$(git hash-object -t tree /dev/null)
             python ./.github/scripts/generate-build-matrices.py "$empty_tree" Release
           else
-            python ./.github/scripts/generate-build-matrices.py "${{ steps.last_successful_ci_commit.outputs.base || github.event.before || 'HEAD~1' }}" Release
+            python ./.github/scripts/generate-build-matrices.py "$BASE_SHA" Release
           fi
 
       - name: Set up Java

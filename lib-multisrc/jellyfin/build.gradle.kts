@@ -9,5 +9,5 @@ yuzono {
 
 dependencies {
     implementation(project(":core"))
-    implementation(libs.commons.text)
+    implementation("org.apache.commons:commons-text:1.12.0")
 }
