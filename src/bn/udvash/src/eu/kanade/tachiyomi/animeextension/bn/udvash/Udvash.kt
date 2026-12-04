@@ -43,9 +43,6 @@ class Udvash : Source() {
 
     override val id: Long = 5181466391484419846L
 
-    override fun headersBuilder(): okhttp3.Headers.Builder = super.headersBuilder()
-        .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36")
-
     override val client: OkHttpClient = network.client.newBuilder()
         .addInterceptor { chain ->
             val originalRequest = chain.request()

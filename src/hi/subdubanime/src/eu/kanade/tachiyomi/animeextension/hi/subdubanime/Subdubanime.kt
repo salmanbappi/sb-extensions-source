@@ -35,7 +35,6 @@ class Subdubanime : Source() {
     }
 
     override fun headersBuilder() = super.headersBuilder()
-        .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         .add("Referer", "$baseUrl/")
 
     // ============================== Catalog Cache ==============================
@@ -339,7 +338,6 @@ class Subdubanime : Source() {
 
         val videoHeaders = headers.newBuilder()
             .set("Referer", "$SERVER_URL/")
-            .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
             .build()
 
         val videoList = qualityList.map { qi ->

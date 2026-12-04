@@ -16,7 +16,6 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
 import keiyoushi.utils.Source
 import kotlinx.serialization.decodeFromString
-import kotlinx.serialization.json.Json
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -51,14 +50,6 @@ class OneTouchTV : Source() {
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
-    override val json: Json by lazy {
-        Json {
-            ignoreUnknownKeys = true
-            isLenient = true
-            coerceInputValues = true
-        }
-    }
-
     private val aesKey = "im72charPasswordofdInitVectorStm".toByteArray(Charsets.UTF_8)
     private val aesIv = "im72charPassword".toByteArray(Charsets.UTF_8)
 
@@ -68,8 +59,7 @@ class OneTouchTV : Source() {
         }
     }
 
-    override fun headersBuilder(): Headers.Builder = Headers.Builder()
-        .add("User-Agent", "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+    override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .add("Referer", "https://onetouchtv.xyz/")
 
     // ============================== Decryption Helper ==============================

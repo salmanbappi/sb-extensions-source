@@ -38,7 +38,6 @@ class AnimeHeaven : Source() {
     }
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .add("User-Agent", DEFAULT_USER_AGENT)
         .add("Referer", "$baseUrl/")
 
     // ============================== Popular ===============================
@@ -310,11 +309,9 @@ class AnimeHeaven : Source() {
         }
 
         val excludedServers = preferences.getStringSet(PREF_EXCLUDE_SERVERS_KEY, emptySet()) ?: emptySet()
-        val videoHeaders = Headers.headersOf(
-            "Referer", "$baseUrl/",
-            "Origin", baseUrl,
-            "User-Agent", DEFAULT_USER_AGENT,
-        )
+        val videoHeaders = headersBuilder()
+            .add("Origin", baseUrl)
+            .build()
 
         // Deduplicate URLs while prioritizing URLs without &error
         val validUrls = sourceUrls.distinct().sortedBy { if (it.contains("&error")) 1 else 0 }
@@ -388,7 +385,6 @@ class AnimeHeaven : Source() {
     private fun String.encodeForQuery(): String = java.net.URLEncoder.encode(this, "UTF-8")
 
     companion object {
-        private const val DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         private const val PREF_SERVER_KEY = "pref_server"
         private const val PREF_SERVER_DEFAULT = "auto"
         private const val PREF_EXCLUDE_SERVERS_KEY = "pref_exclude_servers"

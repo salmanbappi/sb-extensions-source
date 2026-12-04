@@ -58,6 +58,12 @@ class Vidbox :
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
     private val vidsrcExtractor by lazy { VidsrcExtractor(client, headers) }
     private val universalExtractor by lazy { UniversalExtractor(client) }
+    private val vidrockHeaders: Headers by lazy {
+        super.headersBuilder()
+            .set("Referer", "https://vidrock.ru/")
+            .set("Origin", "https://vidrock.ru")
+            .build()
+    }
 
     // ============================== Popular ===============================
     override suspend fun getPopularAnime(page: Int): AnimesPage {
@@ -256,12 +262,6 @@ class Vidbox :
         // 1. Premier All-in-One Multi-Quality Folder
         hosters.add(Hoster(hosterName = "⭐ All Servers (Auto / Multi-Quality)", hosterUrl = "vidrock:ALL:$path"))
 
-        val vidrockHeaders = Headers.Builder()
-            .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-            .add("Referer", "https://vidrock.ru/")
-            .add("Origin", "https://vidrock.ru")
-            .build()
-
         // 2. Query active dynamic servers
         try {
             val apiRes = client.newCall(GET("https://vidrock.ru/api/$path", vidrockHeaders)).execute()
@@ -345,9 +345,8 @@ class Vidbox :
 
         // 1. Multi-Language Subtitles Extraction
         if (id.isNotBlank()) {
-            val subHeaders = Headers.Builder()
-                .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-                .add("Referer", "https://vidrock.ru/")
+            val subHeaders = super.headersBuilder()
+                .set("Referer", "https://vidrock.ru/")
                 .build()
 
             try {
@@ -470,12 +469,6 @@ class Vidbox :
     }
 
     private suspend fun extractAllVidrock(vPath: String, subTracks: List<Track>): List<Video> = coroutineScope {
-        val vidrockHeaders = Headers.Builder()
-            .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-            .add("Referer", "https://vidrock.ru/")
-            .add("Origin", "https://vidrock.ru")
-            .build()
-
         val serverMap: Map<String, VidrockServerDto?> = try {
             val apiRes = client.newCall(GET("https://vidrock.ru/api/$vPath", vidrockHeaders)).execute()
             apiRes.parseAs<Map<String, VidrockServerDto?>>(json)
@@ -537,12 +530,6 @@ class Vidbox :
     }
 
     private fun extractSingleVidrock(serverName: String, vPath: String, subTracks: List<Track>): List<Video> {
-        val vidrockHeaders = Headers.Builder()
-            .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-            .add("Referer", "https://vidrock.ru/")
-            .add("Origin", "https://vidrock.ru")
-            .build()
-
         return try {
             val apiRes = client.newCall(GET("https://vidrock.ru/api/$vPath", vidrockHeaders)).execute()
             val serverMap = apiRes.parseAs<Map<String, VidrockServerDto?>>(json)
@@ -597,9 +584,8 @@ class Vidbox :
     }
 
     private fun extractUniversalWithFallback(embedUrl: String, hosterLabel: String, subTracks: List<Track>): List<Video> {
-        val embedHeaders = Headers.Builder()
-            .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-            .add("Referer", embedUrl)
+        val embedHeaders = super.headersBuilder()
+            .set("Referer", embedUrl)
             .build()
 
         return try {

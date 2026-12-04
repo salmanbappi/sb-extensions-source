@@ -1,7 +1,6 @@
 package eu.kanade.tachiyomi.animeextension.en.aniwave
 
 import android.util.Base64
-import android.util.Log
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -102,7 +101,6 @@ class AniWaveExtractor(private val source: AniWave) {
                 servers
             }
         } catch (e: Exception) {
-            Log.e("AniWaveExtractor", "Mapper API failed: ${e.message}")
             emptyList()
         }
     }
@@ -133,7 +131,6 @@ class AniWaveExtractor(private val source: AniWave) {
 
         if (needsProxy) proxyVideoList(result.videos) else result.videos
     } catch (e: Exception) {
-        Log.e("AniWaveExtractor", "Failed to extract from ${server.serverName}: ${e.message}")
         emptyList()
     }
 
@@ -195,7 +192,6 @@ class AniWaveExtractor(private val source: AniWave) {
             }
         }
 
-        Log.e("AniWaveExtractor", "No extraction strategy matched for ${server.serverName} at $embedUrl")
         return ExtractionResult(emptyList(), false)
     }
 
@@ -281,7 +277,6 @@ class AniWaveExtractor(private val source: AniWave) {
             )
 
             for ((name, url) in candidates) {
-                Log.i("AniWaveExtractor", "fetchSourceData: GET $name (s=${s.ifEmpty { "-" }}): $url")
                 repeat(2) { attempt ->
                     val body = try {
                         source.client.newCall(GET(url, apiHeaders)).awaitSuccess().use { response ->
@@ -289,7 +284,6 @@ class AniWaveExtractor(private val source: AniWave) {
                             response.body.string()
                         }
                     } catch (e: Exception) {
-                        Log.w("AniWaveExtractor", "fetchSourceData: $name s=${s.ifEmpty { "-" }} (attempt ${attempt + 1}) failed: ${e.message}")
                         null
                     } ?: return@repeat
 
@@ -297,7 +291,6 @@ class AniWaveExtractor(private val source: AniWave) {
                         body.parseAs<SourceResponseDto>()
                     } catch (e: Exception) {
                         lastBodyPreview = body.take(200)
-                        Log.w("AniWaveExtractor", "fetchSourceData: $name JSON decode failed: ${e.message}; body=$lastBodyPreview")
                         return@repeat
                     }
 
@@ -308,7 +301,6 @@ class AniWaveExtractor(private val source: AniWave) {
                     }
 
                     lastBodyPreview = body.take(200)
-                    Log.w("AniWaveExtractor", "fetchSourceData: $name s=${s.ifEmpty { "-" }} returned no sources (sources='${data.sources}') body=$lastBodyPreview")
                     if (attempt == 0) {
                         // Transient empty responses (rate limiting / WAF) often pass on retry.
                         kotlinx.coroutines.delay(700L)
@@ -365,7 +357,6 @@ class AniWaveExtractor(private val source: AniWave) {
             val plain = cipher.doFinal(raw).toString(Charsets.UTF_8)
             Json.decodeFromString<EncPayload>(plain).file
         } catch (e: Exception) {
-            Log.w("AniWaveExtractor", "decryptEncPayload: failed (${e.message})")
             ""
         }
     }

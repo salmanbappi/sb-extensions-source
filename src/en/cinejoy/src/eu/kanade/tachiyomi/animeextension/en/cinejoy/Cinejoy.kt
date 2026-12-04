@@ -47,7 +47,6 @@ class Cinejoy : Source() {
     private val hlsServer by lazy { CinejoyHlsServer(client) }
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         .set("Referer", "$baseUrl/")
         .set("Origin", baseUrl)
 

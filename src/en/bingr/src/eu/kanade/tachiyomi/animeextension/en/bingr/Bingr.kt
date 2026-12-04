@@ -55,8 +55,7 @@ class Bingr : Source() {
 
     private val detailsCache = mutableMapOf<String, AnimeItemDto>()
 
-    override fun headersBuilder(): Headers.Builder = Headers.Builder()
-        .add("User-Agent", USER_AGENT)
+    override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .add("Referer", "$baseUrl/")
         .add("Origin", baseUrl)
 
@@ -226,7 +225,6 @@ class Bingr : Source() {
                 val malId = getMalId(animeId, animeTitle)
                 val streamUrl = "$filmuBaseUrl/hianime/megaplay?malId=$malId&ep=$epNum&type=$type"
                 val apiHeaders = Headers.Builder()
-                    .add("User-Agent", USER_AGENT)
                     .add("x-api-key", token)
                     .build()
 
@@ -241,7 +239,6 @@ class Bingr : Source() {
                     val subTracks = stream.subtitles?.mapNotNull { it.toTrack(filmuBaseUrl, token) } ?: emptyList()
 
                     val streamHeaders = Headers.Builder()
-                        .add("User-Agent", USER_AGENT)
                         .add("Referer", referer)
                         .add("Origin", origin)
                         .build()
@@ -281,7 +278,6 @@ class Bingr : Source() {
                     addQueryParameter("season", "1")
                 }.build()
                 val apiHeaders = Headers.Builder()
-                    .add("User-Agent", USER_AGENT)
                     .add("x-api-key", token)
                     .build()
 
@@ -303,7 +299,6 @@ class Bingr : Source() {
                     val subTracks = stream.subtitles?.mapNotNull { it.toTrack(filmuBaseUrl, token) } ?: emptyList()
 
                     val streamHeaders = Headers.Builder()
-                        .add("User-Agent", USER_AGENT)
                         .add("Referer", referer)
                         .add("Origin", origin)
                         .add("x-api-key", token)
@@ -352,7 +347,6 @@ class Bingr : Source() {
                 addQueryParameter("q", queryTitle)
             }.build()
             val searchHeaders = Headers.Builder()
-                .add("User-Agent", USER_AGENT)
                 .add("x-api-key", token)
                 .build()
 
@@ -449,7 +443,6 @@ class Bingr : Source() {
     }
 
     companion object {
-        private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_DEFAULT = "1080"
         private const val PREF_SERVER_KEY = "preferred_server"

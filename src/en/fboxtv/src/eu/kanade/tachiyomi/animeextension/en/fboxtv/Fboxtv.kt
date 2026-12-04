@@ -45,7 +45,6 @@ class Fboxtv : Source() {
     }
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .set("User-Agent", USER_AGENT)
         .set("Referer", "$baseUrl/")
 
     private val ajaxHeaders: Headers by lazy {
@@ -458,21 +457,19 @@ class Fboxtv : Source() {
     }
 
     private val moviesApiHeaders: Headers by lazy {
-        Headers.Builder()
-            .add("User-Agent", USER_AGENT)
-            .add("Referer", "$MOVIESAPI_BASE_URL/")
-            .add("Origin", MOVIESAPI_BASE_URL)
-            .add("x-player-key", MOVIESAPI_PLAYER_KEY)
-            .add("Accept", "application/json, text/plain, */*")
+        super.headersBuilder()
+            .set("Referer", "$MOVIESAPI_BASE_URL/")
+            .set("Origin", MOVIESAPI_BASE_URL)
+            .set("x-player-key", MOVIESAPI_PLAYER_KEY)
+            .set("Accept", "application/json, text/plain, */*")
             .build()
     }
 
     private val vidloveHeaders: Headers by lazy {
-        Headers.Builder()
-            .add("User-Agent", USER_AGENT)
-            .add("Referer", "$VIDLOVE_BASE_URL/")
-            .add("Origin", VIDLOVE_BASE_URL)
-            .add("Accept", "application/json, text/plain, */*")
+        super.headersBuilder()
+            .set("Referer", "$VIDLOVE_BASE_URL/")
+            .set("Origin", VIDLOVE_BASE_URL)
+            .set("Accept", "application/json, text/plain, */*")
             .build()
     }
 
@@ -523,9 +520,6 @@ class Fboxtv : Source() {
     }
 
     companion object {
-        private const val USER_AGENT =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-
         private const val HOSTER_SEPARATOR = "|"
 
         private const val MOVIESAPI_BASE_URL = "https://moviesapi.to"

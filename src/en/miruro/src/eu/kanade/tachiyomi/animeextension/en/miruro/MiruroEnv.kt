@@ -1,6 +1,5 @@
 package eu.kanade.tachiyomi.animeextension.en.miruro
 
-import android.util.Log
 import eu.kanade.tachiyomi.network.GET
 import keiyoushi.utils.decodeHex
 import okhttp3.Headers
@@ -38,8 +37,6 @@ internal class MiruroEnv(
     val proxyKey: ByteArray,
 ) {
     companion object {
-        private const val TAG = "MiruroEnv"
-
         private const val ENV_JS_PATH = "env2.js"
 
         /** Last known-good values — see the class KDoc for why they rotate. */
@@ -84,7 +81,7 @@ internal class MiruroEnv(
                 ?: throw IllegalStateException("env2.js window.env payload is not a string")
             val json = JSONObject(unescaped)
 
-            val env = MiruroEnv(
+            return MiruroEnv(
                 proxyA = json.optString("VITE_PROXY_A").orEmpty().asProxyBase() ?: DEFAULTS.proxyA,
                 proxyB = json.optString("VITE_PROXY_B").orEmpty().asProxyBase() ?: DEFAULTS.proxyB,
                 refererOrigin = json.optString("VITE_REFERER_ORIGIN").orEmpty()
@@ -92,12 +89,6 @@ internal class MiruroEnv(
                 pipeKey = json.optString("VITE_PIPE_OBF_KEY").orEmpty().hexOrNull() ?: DEFAULTS.pipeKey,
                 proxyKey = json.optString("VITE_PROXY_OBF_KEY").orEmpty().hexOrNull() ?: DEFAULTS.proxyKey,
             )
-            Log.i(
-                TAG,
-                "env2.js: proxyA=${env.proxyA} proxyB=${env.proxyB} referer=${env.refererOrigin} " +
-                    "(keys ${if (env.pipeKey.contentEquals(DEFAULTS.pipeKey) && env.proxyKey.contentEquals(DEFAULTS.proxyKey)) "unchanged" else "ROTATED"})",
-            )
-            return env
         }
 
         /** Proxy bases must end in `/` — the frontend normalises them the same way. */

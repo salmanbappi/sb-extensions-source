@@ -54,9 +54,6 @@ class Toonhub4u :
 
     private val m3u8Integration by lazy { M3u8Integration(client) }
 
-    override fun headersBuilder(): Headers.Builder = Headers.Builder()
-        .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:134.0) Gecko/20100101 Firefox/134.0")
-
     override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/home/page/$page/", headers)
 
     override fun popularAnimeParse(response: Response): AnimesPage {

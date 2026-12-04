@@ -331,7 +331,7 @@ class MoviesMod : Source() {
     // ============================= Utilities ==============================
     private val redirectBypasser by lazy { RedirectorBypasser(client, headers) }
 
-    private fun getMediaUrl(epUrl: EpUrl): String? {
+    private suspend fun getMediaUrl(epUrl: EpUrl): String? {
         val url = epUrl.url
         val mediaResponse = if (url.contains("?sid=")) {
             /* redirector bs */

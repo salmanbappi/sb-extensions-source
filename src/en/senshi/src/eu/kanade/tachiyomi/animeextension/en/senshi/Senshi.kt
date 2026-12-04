@@ -19,7 +19,6 @@ import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSwitchPreference
 import keiyoushi.utils.applicationContext
 import keiyoushi.utils.parallelCatchingFlatMap
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -57,17 +56,11 @@ class Senshi :
 
     override val supportsLatest = true
 
-    override val json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-        coerceInputValues = true
-    }
-
     private val streamProxy by lazy { SenshiStreamProxy(client) }
     private val resolver by lazy { SenshiResolver(applicationContext, baseUrl, USER_AGENT) }
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .add("User-Agent", USER_AGENT)
+        .set("User-Agent", USER_AGENT)
         .add("Accept", "application/json, text/plain, */*")
         .add("Accept-Language", "en-US,en;q=0.9")
         .add("Origin", baseUrl)

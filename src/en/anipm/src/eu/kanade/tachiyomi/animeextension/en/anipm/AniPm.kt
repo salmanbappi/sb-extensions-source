@@ -35,9 +35,6 @@ class AniPm : Source() {
 
     override val supportsLatest = true
 
-    override fun headersBuilder() = super.headersBuilder()
-        .add("User-Agent", DEFAULT_USER_AGENT)
-
     override val client: OkHttpClient by lazy {
         network.client.newBuilder()
             .rateLimit(permits = 6, period = 1.seconds)
@@ -377,7 +374,6 @@ class AniPm : Source() {
 
         // 5. Extract videos from HLS master playlist
         val streamHeadersBuilder = headers.newBuilder()
-            .set("User-Agent", DEFAULT_USER_AGENT)
             .set("Referer", "https://embed.settlar.io/")
             .set("Origin", "https://embed.settlar.io")
 
@@ -484,8 +480,6 @@ class AniPm : Source() {
     }
 
     companion object {
-        private const val DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_DEFAULT = "1080"
 

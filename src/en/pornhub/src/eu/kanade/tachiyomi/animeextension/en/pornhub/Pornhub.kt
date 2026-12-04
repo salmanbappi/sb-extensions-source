@@ -503,7 +503,6 @@ class Pornhub : Source() {
                             videoTitle = "${resolution}p (MP4)",
                             headers = headers.newBuilder()
                                 .set("Referer", "$baseUrl/")
-                                .set("User-Agent", headers["User-Agent"] ?: DEFAULT_USER_AGENT)
                                 .build(),
                         )
                     }
@@ -574,7 +573,6 @@ class Pornhub : Source() {
 
         val mp4Headers = headers.newBuilder()
             .set("Referer", "$baseUrl/")
-            .set("User-Agent", headers["User-Agent"] ?: DEFAULT_USER_AGENT)
             .build()
 
         return urls.map { url ->
@@ -768,7 +766,6 @@ class Pornhub : Source() {
     }
 
     companion object {
-        private const val DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         private const val PREF_BASE_URL_DEFAULT = "https://www.pornhub.com"
         private const val IMAGE_BASE_URL = "https://ei.phncdn.com"
         private const val IMAGE_HOST = "ei.phncdn.com"

@@ -58,10 +58,7 @@ class Gogoanime : Source() {
     // Shared Video Extractors
     private val playlistUtils by lazy { PlaylistUtils(client) }
     private val vidmolyExtractor by lazy {
-        val vidmolyHeaders = headers.newBuilder()
-            .set("User-Agent", DEFAULT_USER_AGENT)
-            .build()
-        VidMolyExtractor(client, vidmolyHeaders)
+        VidMolyExtractor(client, headers)
     }
     private val byseExtractor by lazy { ByseExtractor(client, playlistUtils) }
     private val universalExtractor by lazy { UniversalExtractor(client) }
@@ -334,7 +331,6 @@ class Gogoanime : Source() {
             emptyList()
         }
         val videoHeaders = headers.newBuilder()
-            .set("User-Agent", DEFAULT_USER_AGENT)
             .set("Referer", "https://${url.host}/")
             .build()
         return runCatching {
@@ -366,7 +362,6 @@ class Gogoanime : Source() {
      */
     private suspend fun megaPlayVideos(hoster: Hoster, wrapperUrl: String): List<Video> {
         val pageHeaders = headers.newBuilder()
-            .set("User-Agent", DEFAULT_USER_AGENT)
             .set("Referer", "$baseUrl/")
             .build()
 
@@ -417,7 +412,6 @@ class Gogoanime : Source() {
             ?: return emptyList()
 
         val sourcesHeaders = headers.newBuilder()
-            .set("User-Agent", DEFAULT_USER_AGENT)
             .set("Referer", "https://${streamUri.host}/")
             .add("X-Requested-With", "XMLHttpRequest")
             .build()
@@ -438,7 +432,6 @@ class Gogoanime : Source() {
             ?: emptyList()
 
         val videoHeaders = headers.newBuilder()
-            .set("User-Agent", DEFAULT_USER_AGENT)
             .set("Referer", "$streamOrigin/")
             .build()
 
@@ -503,7 +496,6 @@ class Gogoanime : Source() {
     /** Re-reads the literals from `lib/newclient.min.js`, keeping the current pair on failure. */
     private fun refreshMegaPlayKeyMaterial(origin: String = "https://megaplay.buzz") = runCatching {
         val jsHeaders = headers.newBuilder()
-            .set("User-Agent", DEFAULT_USER_AGENT)
             .set("Referer", "$origin/")
             .build()
         val js = client.newCall(GET("$origin/lib/newclient.min.js", jsHeaders)).execute()
@@ -589,9 +581,6 @@ class Gogoanime : Source() {
         private val SERVER_ENTRIES = listOf("HD-1", "HD-2", "Omega", "Moon")
 
         private val DATE_FORMAT = SimpleDateFormat("MMMM d, yyyy", Locale.US)
-
-        private const val DEFAULT_USER_AGENT =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
         private val MEGAPLAY_DEFAULT_KEY: ByteArray =
             "i?LMTAx0Q6,:}50U".toByteArray(Charsets.UTF_8).copyOf(32)

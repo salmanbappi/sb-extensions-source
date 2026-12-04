@@ -13,7 +13,7 @@ yuzono {
 
     source {
         lang = "all"
-        baseUrl = "https://flixcloud.cc"
+        baseUrl = "https://lunarx.to"
     }
 }
 

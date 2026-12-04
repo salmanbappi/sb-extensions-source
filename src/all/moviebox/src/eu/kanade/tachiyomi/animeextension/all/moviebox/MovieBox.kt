@@ -28,7 +28,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -248,7 +247,6 @@ class MovieBox : Source() {
     }
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         .add("Referer", "https://moviebox.ph/")
         .add("Origin", "https://moviebox.ph")
         .add("Accept", "application/json")
@@ -913,8 +911,7 @@ class MovieBox : Source() {
             val url = "https://movie-box.co/wefeed-h5api-bff/detail?subjectId=$sid"
             val req = GET(
                 url,
-                Headers.Builder()
-                    .add("User-Agent", "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Mobile Safari/537.36")
+                super.headersBuilder()
                     .add("Origin", "https://movie-box.co")
                     .add("Accept", "application/json")
                     .build(),
@@ -964,8 +961,7 @@ class MovieBox : Source() {
             val subDomain = "https://movie-box.co"
             val mbUrl = "$subDomain/wefeed-h5api-bff/subject/play?subjectId=$sid&se=$se&ep=$ep&detailPath=$activeDetailPath&streamSignType=1&supportCodecs%5Bhevc%5D=1&supportCodecs%5Bh264%5D=1"
             val token = getCachedToken()
-            val mbHeaders = Headers.Builder()
-                .add("User-Agent", "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Mobile Safari/537.36")
+            val mbHeaders = super.headersBuilder()
                 .add("Origin", subDomain)
                 .add("Referer", "$subDomain/movies/$activeDetailPath?id=$sid&type=/movie/detail&detailSe=&detailEp=&lang=en")
                 .add("Accept", "application/json")

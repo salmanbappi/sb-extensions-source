@@ -50,7 +50,6 @@ class Movies2watch : Source() {
     }
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         .set("Referer", "$baseUrl/")
 
     private val ajaxHeaders: Headers by lazy {
@@ -67,7 +66,7 @@ class Movies2watch : Source() {
     private val vidmolyExtractor by lazy { VidMolyExtractor(client, headers) }
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
     private val byseExtractor by lazy { ByseExtractor(client, playlistUtils) }
-    private val videasyExtractor by lazy { VideasyExtractor(client, playlistUtils, localProxy) }
+    private val videasyExtractor by lazy { VideasyExtractor(client, playlistUtils, localProxy, headers) }
 
     // ============================== Popular ===============================
     override suspend fun getPopularAnime(page: Int): AnimesPage {

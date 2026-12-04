@@ -14,6 +14,6 @@ yuzono {
 
     source {
         lang = "bn"
-        baseUrl = "https://example.com"
+        baseUrl { custom("https://example.com") }
     }
 }

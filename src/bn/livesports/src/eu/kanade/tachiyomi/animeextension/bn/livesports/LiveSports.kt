@@ -1,7 +1,5 @@
 package eu.kanade.tachiyomi.animeextension.bn.livesports
 
-import android.app.Application
-import android.content.SharedPreferences
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -12,7 +10,6 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.utils.Source
-import okhttp3.OkHttpClient
 
 class LiveSports :
     Source(),
@@ -23,15 +20,6 @@ class LiveSports :
     override val lang = "bn"
     override val supportsLatest = false
     override val id: Long = 8246513271928475192L
-
-    override val client: OkHttpClient = network.client.newBuilder()
-        .addInterceptor { chain ->
-            val request = chain.request().newBuilder()
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-                .build()
-            chain.proceed(request)
-        }
-        .build()
 
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         val response = client.newCall(GET(baseUrl)).execute()

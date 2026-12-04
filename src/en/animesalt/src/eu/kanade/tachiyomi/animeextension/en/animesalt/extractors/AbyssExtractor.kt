@@ -39,7 +39,6 @@ class AbyssExtractor(
 
         val baseReferer = referer ?: targetUrl.toHttpUrl().newBuilder().encodedPath("/").build().toString()
         val headers = Headers.Builder().apply {
-            add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
             add("Referer", baseReferer)
             add("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
         }.build()
@@ -281,7 +280,6 @@ class AbyssExtractor(
     ): List<Video> {
         val videoList = mutableListOf<Video>()
         val streamHeaders = Headers.Builder()
-            .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
             .set("Referer", referer)
             .build()
 

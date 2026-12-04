@@ -251,10 +251,9 @@ class Flixer :
         val path = if (isMovie) "movie/$id" else "tv/$id/$season/$ep"
         val hosters = mutableListOf<Hoster>()
 
-        val vidrockHeaders = Headers.Builder()
-            .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-            .add("Referer", "https://vidrock.ru/")
-            .add("Origin", "https://vidrock.ru")
+        val vidrockHeaders = headers.newBuilder()
+            .set("Referer", "https://vidrock.ru/")
+            .set("Origin", "https://vidrock.ru")
             .build()
 
         try {
@@ -333,7 +332,7 @@ class Flixer :
                 } else {
                     "https://vidfast.pro/wyzie?id=$id&season=$season&episode=$ep"
                 }
-                val subReq = GET(wyzieUrl, Headers.headersOf("User-Agent", "Mozilla/5.0", "Referer", "https://vidfast.pro/"))
+                val subReq = GET(wyzieUrl, headers.newBuilder().set("Referer", "https://vidfast.pro/").build())
                 val subRes = client.newCall(subReq).execute()
                 val subList = subRes.parseAs<List<SubtitleDto>>(json)
                 subList.forEach { sub ->
@@ -348,7 +347,7 @@ class Flixer :
             // 2. Fetch Subtitles from SubVdrk
             try {
                 val subPath = if (isMovie) "movie/$id" else "tv/$id/$season/$ep"
-                val subReq = GET("https://sub.vdrk.site/v2/$subPath", Headers.headersOf("User-Agent", "Mozilla/5.0", "Referer", "https://vidrock.ru/"))
+                val subReq = GET("https://sub.vdrk.site/v2/$subPath", headers.newBuilder().set("Referer", "https://vidrock.ru/").build())
                 val subRes = client.newCall(subReq).execute()
                 val subList = subRes.parseAs<List<SubtitleDto>>(json)
                 subList.forEach { sub ->
@@ -370,10 +369,9 @@ class Flixer :
                 val targetServer = parts.getOrNull(0) ?: "Nova"
                 val vPath = parts.getOrNull(1) ?: ""
 
-                val vidrockHeaders = Headers.Builder()
-                    .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-                    .add("Referer", "https://vidrock.ru/")
-                    .add("Origin", "https://vidrock.ru")
+                val vidrockHeaders = headers.newBuilder()
+                    .set("Referer", "https://vidrock.ru/")
+                    .set("Origin", "https://vidrock.ru")
                     .build()
 
                 try {

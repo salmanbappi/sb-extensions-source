@@ -73,7 +73,6 @@ class Watchanimez : Source() {
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .add("Referer", "$baseUrl/")
         .add("Origin", baseUrl)
-        .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 
     override fun getAnimeUrl(anime: SAnime): String {
         val id = anime.url.substringBefore("#").trimStart('/')

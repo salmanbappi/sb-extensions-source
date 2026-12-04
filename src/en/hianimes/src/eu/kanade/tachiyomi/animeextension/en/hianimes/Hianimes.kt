@@ -17,7 +17,6 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import keiyoushi.utils.Source
 import keiyoushi.utils.addListPreference
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
@@ -41,11 +40,6 @@ class Hianimes : Source() {
     override val supportsLatest = true
 
     private val apiUrl = "https://animehot.cc/api"
-
-    override val json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-    }
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
     private val universalExtractor by lazy { UniversalExtractor(client) }

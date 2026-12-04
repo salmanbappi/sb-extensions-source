@@ -13,8 +13,8 @@ import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import keiyoushi.utils.Source
 import keiyoushi.utils.asJsoup
+import keiyoushi.utils.parseAs
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -38,14 +38,9 @@ class Moviewala : Source() {
             .build()
     }
 
-    private val myJson = Json {
-        ignoreUnknownKeys = true
-    }
-
     private val playlistUtils by lazy { PlaylistUtils(noCacheClient, headers) }
 
     override fun headersBuilder() = super.headersBuilder()
-        .set("User-Agent", "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Mobile Safari/537.36")
         .set("Referer", "$baseUrl/")
         .set("Origin", baseUrl)
 
@@ -217,7 +212,7 @@ class Moviewala : Source() {
                 .replace("\\/", "/")
                 .replace("\\u0026", "&")
 
-            val seasons = myJson.decodeFromString<List<PlayerSeasonDto>>(cleanJson)
+            val seasons = cleanJson.parseAs<List<PlayerSeasonDto>>()
             val episodesList = mutableListOf<SEpisode>()
 
             for (season in seasons) {
@@ -292,7 +287,7 @@ class Moviewala : Source() {
             .replace("\\/", "/")
             .replace("\\u0026", "&")
 
-        val seasons = myJson.decodeFromString<List<PlayerSeasonDto>>(cleanJson)
+        val seasons = cleanJson.parseAs<List<PlayerSeasonDto>>()
         val matchingEpisode = seasons.firstOrNull { it.season_number == season.toIntOrNull() }
             ?.episodes?.firstOrNull { it.episode_number == episode.toIntOrNull() }
             ?: throw Exception("Episode S${season}E$episode not found in player page")

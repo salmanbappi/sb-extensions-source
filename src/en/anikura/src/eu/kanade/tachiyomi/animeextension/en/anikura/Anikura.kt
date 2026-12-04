@@ -53,7 +53,6 @@ class Anikura : Source() {
     }
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .add("User-Agent", USER_AGENT)
         .add("Referer", "$MAIN_BASE_URL/")
         .add("Accept-Language", "en-US,en;q=0.9")
 
@@ -610,8 +609,6 @@ class Anikura : Source() {
         private const val TRIAL_START_TIMESTAMP = 1789961660000L
         private const val TRIAL_DURATION_MS = 5L * 24 * 60 * 60 * 1000L // 5 days
         private const val TRIAL_EXPIRATION_TIMESTAMP = TRIAL_START_TIMESTAMP + TRIAL_DURATION_MS
-
-        private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
         private const val PREF_SHOW_THUMBNAILS_KEY = "pref_show_thumbnails"
         private const val PREF_SHOW_THUMBNAILS_TITLE = "Show episode thumbnails"

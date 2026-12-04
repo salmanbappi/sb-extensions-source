@@ -18,8 +18,8 @@ import keiyoushi.utils.get
 import keiyoushi.utils.addBaseUrlPreference
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSwitchPreference
+import keiyoushi.utils.parseAs
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import okhttp3.Headers
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -44,21 +44,7 @@ class Nowhdtime :
     override val supportsLatest = true
     override val id: Long = 673928172938476251L
 
-    private val jsonParser by lazy {
-        Json {
-            ignoreUnknownKeys = true
-            isLenient = true
-        }
-    }
-
-    override val client: OkHttpClient = network.client.newBuilder()
-        .addInterceptor { chain ->
-            val request = chain.request().newBuilder()
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36")
-                .build()
-            chain.proceed(request)
-        }
-        .build()
+    override val client: OkHttpClient = network.client
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = getSearchAnime(page, "", AnimeFilterList())
     override suspend fun getLatestUpdates(page: Int): AnimesPage = getSearchAnime(page, "", AnimeFilterList())
@@ -204,7 +190,7 @@ class Nowhdtime :
             val response = client.newCall(GET("$baseUrl${episode.url.substringBefore("?")}")).execute()
             val html = response.body.string()
             val playersJson = playersRegex.find(html)?.groupValues?.get(1) ?: return emptyList()
-            val players = jsonParser.decodeFromString<List<PlayerDto>>(playersJson)
+            val players = playersJson.parseAs<List<PlayerDto>>()
             players.forEach { player ->
                 val pUrl = player.url ?: return@forEach
                 hosters.add(
@@ -238,7 +224,7 @@ class Nowhdtime :
                 .build()
 
             val postResponse = client.newCall(postRequest).execute()
-            val responseData = jsonParser.decodeFromString<EpisodeDetailsResponse>(postResponse.body.string())
+            val responseData = postResponse.body.string().parseAs<EpisodeDetailsResponse>()
             responseData.players.forEach { player ->
                 val pUrl = player.url ?: return@forEach
                 hosters.add(
@@ -271,8 +257,7 @@ class Nowhdtime :
 
             "vidsrc" in embedUrl || "vidsrcme" in embedUrl -> {
                 try {
-                    val headers = Headers.Builder()
-                        .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36")
+                    val headers = headersBuilder()
                         .add("Referer", "https://nowhdtime.com.bd/")
                         .build()
                     eu.kanade.tachiyomi.lib.vidsrcextractor.VidsrcExtractor(client, headers)
@@ -368,15 +353,11 @@ class Nowhdtime :
             val decoded1 = java.net.URLDecoder.decode(idEncoded, "UTF-8")
             val directUrl = java.net.URLDecoder.decode(decoded1, "UTF-8")
 
-            val videoHeaders = Headers.Builder()
-                .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36")
-                .build()
-
             listOf(
                 Video(
                     videoUrl = directUrl,
                     videoTitle = "$serverName - Direct R2",
-                    headers = videoHeaders,
+                    headers = headers,
                     resolution = 1080,
                 ),
             )
@@ -412,8 +393,7 @@ class Nowhdtime :
                 val response = client.newCall(
                     GET(
                         url,
-                        Headers.Builder()
-                            .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36")
+                        headersBuilder()
                             .add("Referer", "https://vidnest.fun/")
                             .build(),
                     ),
@@ -421,19 +401,18 @@ class Nowhdtime :
 
                 if (response.isSuccessful) {
                     val body = response.body.string()
-                    val responseJson = jsonParser.decodeFromString<EncryptedResponse>(body)
+                    val responseJson = body.parseAs<EncryptedResponse>()
                     val rawEncrypted = responseJson.data ?: return@runCatching
                     val decrypted = decodeCustomBase64(rawEncrypted, "RB0fpH8ZEyVLkv7c2i6MAJ5u3IKFDxlS1NTsnGaqmXYdUrtzjwObCgQP94hoeW+/=")
 
                     when (type) {
                         "movies5f" -> {
-                            val data = jsonParser.decodeFromString<CatflixResponse>(decrypted)
+                            val data = decrypted.parseAs<CatflixResponse>()
                             data.data?.downloads?.forEach { dl ->
                                 val streamUrl = dl.url ?: return@forEach
-                                val headers = Headers.Builder()
+                                val headers = headersBuilder()
                                     .add("Origin", "https://fmoviesunblocked.net")
                                     .add("Referer", "https://fmoviesunblocked.net/")
-                                    .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
                                     .build()
                                 videos.add(
                                     Video(
@@ -446,11 +425,10 @@ class Nowhdtime :
                         }
 
                         "klikxxi" -> {
-                            val data = jsonParser.decodeFromString<OphimResponse>(decrypted)
+                            val data = decrypted.parseAs<OphimResponse>()
                             data.sources.forEach { src ->
                                 val streamUrl = src.url ?: return@forEach
-                                val headers = Headers.Builder()
-                                    .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36")
+                                val headers = headersBuilder()
                                     .add("Referer", "https://vidnest.fun/")
                                     .build()
                                 videos.add(
@@ -464,11 +442,10 @@ class Nowhdtime :
                         }
 
                         "vidlink" -> {
-                            val data = jsonParser.decodeFromString<HexaResponse>(decrypted)
+                            val data = decrypted.parseAs<HexaResponse>()
                             data.data?.stream?.qualities?.forEach { (res, item) ->
                                 val streamUrl = item.url ?: return@forEach
-                                val headers = Headers.Builder()
-                                    .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115.0.0.0 Safari/537.36")
+                                val headers = headersBuilder()
                                     .add("Referer", "https://vidnest.fun/")
                                     .build()
                                 videos.add(

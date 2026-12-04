@@ -41,7 +41,6 @@ class StreamTapeExtractor(private val client: OkHttpClient) {
             videoTitle = quality,
             headers = okhttp3.Headers.Builder()
                 .add("Referer", newUrl)
-                .add("User-Agent", "Mozilla/5.0")
                 .build(),
             subtitleTracks = subtitleList,
         )

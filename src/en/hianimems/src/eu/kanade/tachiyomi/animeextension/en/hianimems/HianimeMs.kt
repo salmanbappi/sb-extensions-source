@@ -16,7 +16,6 @@ import eu.kanade.tachiyomi.network.interceptor.rateLimit
 import keiyoushi.utils.Source
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.addListPreference
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -53,11 +52,6 @@ class HianimeMs : Source() {
             .build()
     }
 
-    override val json = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-    }
-
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
     private val proxyServer by lazy { HianimeMsProxyServer(client) }
     private val secureRandom by lazy { SecureRandom() }
@@ -70,7 +64,6 @@ class HianimeMs : Source() {
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .set("Referer", "$baseUrl/")
-        .set("User-Agent", USER_AGENT)
 
     // ============================== Popular ===============================
     override suspend fun getPopularAnime(page: Int): AnimesPage {
@@ -433,7 +426,7 @@ class HianimeMs : Source() {
         audioTag: String,
         trackList: List<Track>,
     ): List<Video> {
-        val proxiedMasterUrl = proxyServer.relay(masterUrl, streamReferer, USER_AGENT)
+        val proxiedMasterUrl = proxyServer.relay(masterUrl, streamReferer, headers["User-Agent"])
         val localHeaders = headers.newBuilder()
             .set("Referer", streamReferer)
             .build()
@@ -530,9 +523,6 @@ class HianimeMs : Source() {
         const val VIDNEST_ORIGIN = "https://vidnest.fun"
         const val VIDNEST_API = "https://new.vidnest.fun"
         const val VIDNEST_SECRET = "K3p8vQ2mX9rL5wZ0fN7bG1sH4tJ6dC9_y8S3wM1nQ5pL2"
-
-        const val USER_AGENT =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
         val DEFAULT_MEGAPLAY_KEY: ByteArray = "i?LMTAx0Q6,:}50U".toByteArray(Charsets.UTF_8).copyOf(32)
         val DEFAULT_MEGAPLAY_IV: ByteArray = "W0;27ToaUpl_P%'c".toByteArray(Charsets.UTF_8).copyOf(16)

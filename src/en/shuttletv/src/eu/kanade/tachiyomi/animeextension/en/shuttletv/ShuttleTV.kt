@@ -53,12 +53,9 @@ class ShuttleTV : Source() {
 
     private val tmdbApiKey = "ea021b3b0775c8531592713ab727f254"
 
-    private val userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .set("User-Agent", userAgent)
         .set("Referer", "$baseUrl/")
 
     // ============================== Popular ===============================
@@ -450,7 +447,7 @@ class ShuttleTV : Source() {
                     settings.domStorageEnabled = true
                     settings.databaseEnabled = true
                     settings.mediaPlaybackRequiresUserGesture = false
-                    settings.userAgentString = userAgent
+                    settings.userAgentString = headers["User-Agent"]
 
                     webViewClient = object : WebViewClient() {
                         override fun shouldInterceptRequest(
