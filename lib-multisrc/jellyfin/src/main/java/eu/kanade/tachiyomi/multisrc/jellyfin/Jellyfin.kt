@@ -14,10 +14,10 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import extensions.utils.toRequestBody
-import keiyoushi.utils.Source
 import keiyoushi.utils.addEditTextPreference
 import keiyoushi.utils.addSwitchPreference
 import keiyoushi.utils.delegate
@@ -382,7 +382,7 @@ abstract class Jellyfin(
     override val name: String,
     override val lang: String = "all",
     override val supportsLatest: Boolean = true,
-) : Source(),
+) : AnimeHttpSource(),
     UnmeteredSource,
     ConfigurableAnimeSource {
 
@@ -526,13 +526,13 @@ abstract class Jellyfin(
         return items.map { it.toSEpisode(baseUrl, userId, showThumbnails, showSummary, episodeTemplate) }.reversed()
     }
 
-    open fun relatedAnimeListRequest(anime: SAnime): okhttp3.Request {
+    override fun relatedAnimeListRequest(anime: SAnime): okhttp3.Request {
         val url = anime.url.toHttpUrl()
         val itemId = url.pathSegments.last()
         return GET("$baseUrl/Items/$itemId/Similar?UserId=$userId&Limit=12", headers)
     }
 
-    open fun relatedAnimeListParse(response: Response): List<SAnime> {
+    override fun relatedAnimeListParse(response: Response): List<SAnime> {
         val dto = response.parseAs<ItemListDto>(json)
         return dto.items.map { it.toSAnime(baseUrl, userId) }
     }
