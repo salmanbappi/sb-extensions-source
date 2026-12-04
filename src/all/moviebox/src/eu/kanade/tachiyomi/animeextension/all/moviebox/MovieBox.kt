@@ -122,7 +122,9 @@ class MovieBox : Source() {
                     ""
                 }
                 Triple(sid, lang, dp)
-            } else null
+            } else {
+                null
+            }
         }
 
         val excluded = preferences.getStringSet(PREF_AUDIO_EXCLUDE_KEY, emptySet()) ?: emptySet()
@@ -890,14 +892,17 @@ class MovieBox : Source() {
     private fun getLangSuffix(lang: String): String {
         val cleanLang = when {
             lang.contains("original", ignoreCase = true) -> "Original"
+
             lang.contains("sub", ignoreCase = true) -> {
                 val base = lang.replace("(?i)sub(bed)?".toRegex(), "").trim()
                 if (base.isNotBlank()) "$base Sub" else "Sub"
             }
+
             lang.contains("dub", ignoreCase = true) -> {
                 val base = lang.replace("(?i)dub(bed)?".toRegex(), "").trim()
                 if (base.isNotBlank()) "$base Dub" else "Dub"
             }
+
             else -> lang.trim()
         }
         return if (cleanLang.isNotBlank()) " - $cleanLang" else ""
