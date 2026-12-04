@@ -20,9 +20,9 @@ import eu.kanade.tachiyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import extensions.utils.Source
-import extensions.utils.UrlUtils
-import extensions.utils.asJsoup
+import keiyoushi.utils.Source
+import keiyoushi.utils.UrlUtils
+import keiyoushi.utils.asJsoup
 import keiyoushi.utils.addBaseUrlPreference
 import keiyoushi.utils.parallelCatchingFlatMap
 import kotlinx.serialization.json.Json
@@ -65,7 +65,6 @@ class Desidubanime : Source() {
     }
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         .add("Referer", "$baseUrl/")
 
     // Extractors (Working Only)
@@ -394,8 +393,7 @@ class Desidubanime : Source() {
                         .add("currentDomain", "[]")
                         .build()
 
-                    val helperHeaders = Headers.Builder()
-                        .set("User-Agent", headers["User-Agent"] ?: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+                    val helperHeaders = super.headersBuilder()
                         .set("Referer", finalUrl)
                         .set("Origin", host)
                         .set("X-Requested-With", "XMLHttpRequest")

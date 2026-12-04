@@ -2,7 +2,6 @@ package eu.kanade.tachiyomi.animeextension.bn.iccftp
 
 import android.app.Application
 import android.content.SharedPreferences
-import android.util.Log
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
@@ -14,13 +13,12 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.util.asJsoup
-import extensions.utils.Source
-import extensions.utils.addEditTextPreference
-import extensions.utils.delegate
-import extensions.utils.get
-import extensions.utils.parseAs
+import keiyoushi.utils.Source
+import keiyoushi.utils.addEditTextPreference
+import keiyoushi.utils.delegate
+import keiyoushi.utils.get
+import keiyoushi.utils.parseAs
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import okhttp3.Cookie
 import okhttp3.FormBody
 import okhttp3.Headers
@@ -54,7 +52,6 @@ class IccFtp :
     override val supportsLatest = true
     override val id: Long = 84726193058274619L
 
-    override val json = Json { ignoreUnknownKeys = true }
     private var sessionId: String by preferences.delegate("session_id", "")
 
     private val unsafeTrustManager = object : X509TrustManager {
@@ -84,8 +81,6 @@ class IccFtp :
         val request = originalRequest.newBuilder()
             .apply {
                 val cookie = cm.getCookiesHeaders(urlString)
-                removeHeader("User-Agent")
-                addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
                 if (cookie.isNotBlank()) {
                     removeHeader("Cookie")
                     addHeader("Cookie", cookie)
@@ -162,7 +157,6 @@ class IccFtp :
 
             val req = Request.Builder()
                 .url(hostUrl)
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
                 .build()
             return try {
                 val res = client.newBuilder().followRedirects(false).build().newCall(req).execute()

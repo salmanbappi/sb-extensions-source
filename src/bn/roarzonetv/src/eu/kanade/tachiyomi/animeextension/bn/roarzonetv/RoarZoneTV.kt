@@ -9,7 +9,7 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
-import extensions.utils.Source
+import keiyoushi.utils.Source
 import okhttp3.OkHttpClient
 import org.jsoup.Jsoup
 
@@ -26,7 +26,6 @@ class RoarZoneTV :
     override val client: OkHttpClient = network.client.newBuilder()
         .addInterceptor { chain ->
             val request = chain.request().newBuilder()
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
                 .header("Referer", "$baseUrl/")
                 .build()
             chain.proceed(request)

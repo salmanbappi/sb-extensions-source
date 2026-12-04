@@ -2,7 +2,6 @@ package eu.kanade.tachiyomi.animeextension.bn.ftpbd
 
 import android.app.Application
 import android.content.SharedPreferences
-import android.util.Log
 import androidx.preference.EditTextPreference
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
@@ -16,8 +15,8 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
-import extensions.utils.Source
-import extensions.utils.asJsoup
+import keiyoushi.utils.Source
+import keiyoushi.utils.asJsoup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -25,7 +24,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import okhttp3.Cookie
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -65,11 +63,6 @@ class FtpBd(
 
     override val supportsLatest = true
 
-    private val omdbJson = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-    }
-
     private val unsafeTrustManager = object : X509TrustManager {
         override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
         override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
@@ -87,7 +80,7 @@ class FtpBd(
         .hostnameVerifier { _, _ -> true }
         .build()
 
-    private val cm by lazy { CookieManager(unsafeBaseClient) }
+    private val cm by lazy { CookieManager(unsafeBaseClient, headers) }
 
     override val client: OkHttpClient = unsafeBaseClient.newBuilder()
         .dispatcher(
@@ -109,8 +102,6 @@ class FtpBd(
                 val newRequest = request.newBuilder()
                     .apply {
                         val cookie = cm.getCookiesHeaders(url)
-                        removeHeader("User-Agent")
-                        addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
                         if (cookie.isNotBlank()) {
                             removeHeader("Cookie")
                             addHeader("Cookie", cookie)
@@ -123,10 +114,6 @@ class FtpBd(
             }
         }
         .build()
-
-    private fun getGlobalHeaders(): Headers = Headers.Builder().apply {
-        add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-    }.build()
 
     private suspend fun enrichAnimes(animes: List<SAnime>) {
         val source = preferences.getString(PREF_POSTER_SOURCE, "tmdb")
@@ -184,14 +171,13 @@ class FtpBd(
 
             val response = client.newCall(GET(url)).awaitSuccess()
             val body = response.body?.string().orEmpty()
-            val omdb = omdbJson.decodeFromString<OMDbResponse>(body)
+            val omdb = json.decodeFromString<OMDbResponse>(body)
 
             if (omdb.Response == "True" && !omdb.Poster.isNullOrBlank() && omdb.Poster != "N/A") {
                 anime.thumbnail_url = omdb.Poster
                 preferences.edit().putString(cacheKey, omdb.Poster).apply()
             }
-        } catch (e: Exception) {
-            Log.e("FtpBd", "OMDb lookup failed: ${e.message}")
+        } catch (_: Exception) {
         }
     }
 
@@ -211,7 +197,7 @@ class FtpBd(
 
             val response = client.newCall(GET(url)).awaitSuccess()
             val body = response.body?.string().orEmpty()
-            val tmdb = omdbJson.decodeFromString<TMDbResponse>(body)
+            val tmdb = json.decodeFromString<TMDbResponse>(body)
 
             val posterPath = tmdb.results?.firstOrNull()?.poster_path
             if (!posterPath.isNullOrBlank()) {
@@ -219,8 +205,7 @@ class FtpBd(
                 anime.thumbnail_url = posterUrl
                 preferences.edit().putString(cacheKey, posterUrl).apply()
             }
-        } catch (e: Exception) {
-            Log.e("FtpBd", "TMDb lookup failed: ${e.message}")
+        } catch (_: Exception) {
         }
     }
 
@@ -235,7 +220,7 @@ class FtpBd(
         return u.replace(" ", "%20")
     }
 
-    override fun animeDetailsRequest(anime: SAnime): Request = GET(fixUrl(anime.url), getGlobalHeaders())
+    override fun animeDetailsRequest(anime: SAnime): Request = GET(fixUrl(anime.url), headers)
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         ListPreference(screen.context).apply {
@@ -322,14 +307,13 @@ class FtpBd(
                         }
                     }
                 }
-            } catch (e: Exception) {
-                Log.e("FtpBd", "Streaming failed: ${e.message}")
+            } catch (_: Exception) {
             }
             animeList
         }
     }
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/$popularPath", getGlobalHeaders())
+    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/$popularPath", headers)
 
     override fun popularAnimeParse(response: Response): AnimesPage = throw UnsupportedOperationException()
 
@@ -372,7 +356,7 @@ class FtpBd(
                     semaphore.withPermit {
                         try {
                             val pathUrl = if (path.startsWith("http")) path else "$baseUrl/${path.removePrefix("/")}"
-                            val response = client.newCall(GET(pathUrl, getGlobalHeaders())).execute()
+                            val response = client.newCall(GET(pathUrl, headers)).execute()
                             if (!response.isSuccessful) return@withPermit emptyList<SAnime>()
                             val doc = response.asJsoup()
                             parseSearchDocument(doc, query)
@@ -501,7 +485,7 @@ class FtpBd(
             }
             url += "${formattedYear.replace(" ", "%20").replace("&", "%26")}/"
         }
-        return GET(url, getGlobalHeaders())
+        return GET(url, headers)
     }
 
     override fun searchAnimeParse(response: Response): AnimesPage = popularAnimeParse(response)
@@ -546,7 +530,7 @@ class FtpBd(
             }
         }
 
-        val response = client.newCall(GET(currentUrl, getGlobalHeaders())).awaitSuccess()
+        val response = client.newCall(GET(currentUrl, headers)).awaitSuccess()
         val episodes = getDirectoryEpisodes(response.asJsoup())
 
         val serializable = episodes.joinToString("|") { "${it.url}>>${it.name}" }
@@ -586,7 +570,7 @@ class FtpBd(
                 )
             } else if (depth > 0 && href.endsWith("/") && !href.contains("_h5ai")) {
                 try {
-                    val subDoc = client.newCall(GET(href, getGlobalHeaders())).awaitSuccess().asJsoup()
+                    val subDoc = client.newCall(GET(href, headers)).awaitSuccess().asJsoup()
                     parseDirectoryRecursive(subDoc, depth - 1, episodes, visited)
                 } catch (e: Exception) {}
             }
@@ -598,11 +582,10 @@ class FtpBd(
     // ============================ Video Links =============================
     override suspend fun getVideoList(episode: SEpisode): List<Video> {
         val videoUrl = fixUrl(episode.url)
-        val headers = Headers.Builder()
-            .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-            .add("Referer", baseUrl + "/")
+        val videoHeaders = headersBuilder()
+            .add("Referer", "$baseUrl/")
             .build()
-        return listOf(Video(videoUrl = videoUrl, videoTitle = "Direct Video", headers = headers))
+        return listOf(Video(videoUrl = videoUrl, videoTitle = "Direct Video", headers = videoHeaders))
     }
 
     override fun videoListParse(response: Response): List<Video> = throw UnsupportedOperationException()
@@ -622,7 +605,7 @@ class FtpBd(
 
     private val enrichmentSemaphore = Semaphore(10)
 
-    private class CookieManager(private val client: OkHttpClient) {
+    private class CookieManager(private val client: OkHttpClient, private val headers: Headers) {
         private var cookies = mutableMapOf<String, List<Cookie>>()
         private val lock = Any()
 
@@ -648,7 +631,7 @@ class FtpBd(
 
             val req = Request.Builder()
                 .url(hostUrl)
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+                .headers(headers)
                 .build()
             return try {
                 val res = client.newBuilder().followRedirects(false).build().newCall(req).execute()

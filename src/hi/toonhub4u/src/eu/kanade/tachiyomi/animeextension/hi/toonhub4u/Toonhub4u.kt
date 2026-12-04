@@ -23,7 +23,7 @@ import eu.kanade.tachiyomi.lib.streamwishextractor.StreamWishExtractor
 import eu.kanade.tachiyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
-import extensions.utils.Source
+import keiyoushi.utils.Source
 import keiyoushi.utils.parallelCatchingFlatMap
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -53,9 +53,6 @@ class Toonhub4u :
     override val id: Long = 5182749372810482937L
 
     private val m3u8Integration by lazy { M3u8Integration(client) }
-
-    override fun headersBuilder(): Headers.Builder = Headers.Builder()
-        .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:134.0) Gecko/20100101 Firefox/134.0")
 
     override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/home/page/$page/", headers)
 

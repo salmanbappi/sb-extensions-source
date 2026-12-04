@@ -1,6 +1,5 @@
 package eu.kanade.tachiyomi.animeextension.all.lunar
 
-import android.util.Log
 import okhttp3.ConnectionPool
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -239,7 +238,6 @@ class FlixProxyServer(
             } catch (e: java.net.SocketTimeoutException) {
                 attempt++
                 if (attempt >= 3) throw e
-                Log.w("Lunar", "Manifest timeout, retrying... (Attempt $attempt/3)")
             }
         }
 

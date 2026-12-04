@@ -2,7 +2,6 @@ package eu.kanade.tachiyomi.animeextension.bn.nagordola
 
 import android.app.Application
 import android.content.SharedPreferences
-import android.util.Log
 import androidx.preference.EditTextPreference
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
@@ -15,14 +14,14 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.awaitSuccess
-import extensions.utils.Source
+import keiyoushi.utils.Source
+import keiyoushi.utils.parseAs
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
@@ -56,11 +55,6 @@ class Nagordola : Source() {
             },
         )
         .build()
-
-    private val omdbJson = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
-    }
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         androidx.preference.ListPreference(screen.context).apply {
@@ -126,15 +120,13 @@ class Nagordola : Source() {
             val cleanTitle = anime.title.replace(Regex("""\(?\d{4}\)?"""), "").trim()
             val url = "https://www.omdbapi.com/?apikey=$apiKey&t=${java.net.URLEncoder.encode(cleanTitle, "UTF-8")}"
             val response = client.newCall(eu.kanade.tachiyomi.network.GET(url)).awaitSuccess()
-            val body = response.body?.string().orEmpty()
-            val omdb = omdbJson.decodeFromString<OMDbResponse>(body)
+            val omdb = response.parseAs<OMDbResponse>()
 
             if (omdb.Response == "True" && !omdb.Poster.isNullOrBlank() && omdb.Poster != "N/A") {
                 anime.thumbnail_url = omdb.Poster
                 preferences.edit().putString(cacheKey, omdb.Poster).apply()
             }
-        } catch (e: Exception) {
-            Log.e("Nagordola", "OMDb lookup failed: ${e.message}")
+        } catch (_: Exception) {
         }
     }
 
@@ -151,8 +143,7 @@ class Nagordola : Source() {
             val cleanTitle = anime.title.replace(Regex("""\(?\d{4}\)?"""), "").trim()
             val url = "https://api.themoviedb.org/3/search/multi?api_key=$apiKey&query=${java.net.URLEncoder.encode(cleanTitle, "UTF-8")}"
             val response = client.newCall(eu.kanade.tachiyomi.network.GET(url)).awaitSuccess()
-            val body = response.body?.string().orEmpty()
-            val tmdb = omdbJson.decodeFromString<TMDbResponse>(body)
+            val tmdb = response.parseAs<TMDbResponse>()
 
             val posterPath = tmdb.results?.firstOrNull()?.poster_path
             if (!posterPath.isNullOrBlank()) {
@@ -160,8 +151,7 @@ class Nagordola : Source() {
                 anime.thumbnail_url = posterUrl
                 preferences.edit().putString(cacheKey, posterUrl).apply()
             }
-        } catch (e: Exception) {
-            Log.e("Nagordola", "TMDb lookup failed: ${e.message}")
+        } catch (_: Exception) {
         }
     }
 

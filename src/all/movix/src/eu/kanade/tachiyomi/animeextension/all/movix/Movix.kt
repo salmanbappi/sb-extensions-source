@@ -14,7 +14,7 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
-import extensions.utils.Source
+import keiyoushi.utils.Source
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -22,7 +22,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -48,13 +47,6 @@ class Movix : Source() {
 
     private fun getPreferredServer(): String = preferences.getString("pref_preferred_server", "VidLink") ?: "VidLink"
     private fun getPreferredQuality(): String = preferences.getString("pref_preferred_quality", "1080p") ?: "1080p"
-
-    override val json: Json by lazy {
-        Json {
-            ignoreUnknownKeys = true
-            coerceInputValues = true
-        }
-    }
 
     override val client: OkHttpClient = network.client.newBuilder()
         .addInterceptor(MovixInterceptor(network.client.cookieJar))
@@ -83,7 +75,6 @@ class Movix : Source() {
     }
 
     override fun headersBuilder() = super.headersBuilder()
-        .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         .add("Referer", "https://hdmovix.cc/")
 
     private fun absoluteUrl(url: String): String = if (url.startsWith("http")) url else "$baseUrl${if (url.startsWith("/")) "" else "/"}$url"
@@ -629,7 +620,9 @@ class MovixInterceptor(private val cookieJar: CookieJar) : Interceptor {
 
                         val handshakeRequest = Request.Builder()
                             .url("https://hdmovix.cc")
-                            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+                            .apply {
+                                request.header("User-Agent")?.let { header("User-Agent", it) }
+                            }
                             .build()
 
                         try {
