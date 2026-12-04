@@ -18,15 +18,15 @@ import eu.kanade.tachiyomi.lib.vidmolyextractor.VidMolyExtractor
 import eu.kanade.tachiyomi.lib.voeextractor.VoeExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import java.net.URLEncoder
 import keiyoushi.utils.Source
 import keiyoushi.utils.UrlUtils
 import keiyoushi.utils.parseAs
-import kotlin.time.Duration.Companion.seconds
 import kotlinx.serialization.Serializable
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import java.net.URLEncoder
+import kotlin.time.Duration.Companion.seconds
 
 class Watchanimez : Source() {
 

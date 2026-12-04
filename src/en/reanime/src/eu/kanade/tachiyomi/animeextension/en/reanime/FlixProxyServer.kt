@@ -4,8 +4,6 @@ import fi.iki.elonen.NanoHTTPD
 import fi.iki.elonen.NanoHTTPD.IHTTPSession
 import fi.iki.elonen.NanoHTTPD.Response
 import fi.iki.elonen.NanoHTTPD.Response.Status
-import java.net.URLEncoder
-import java.util.concurrent.TimeUnit
 import okhttp3.ConnectionPool
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -15,6 +13,8 @@ import okio.Buffer
 import okio.ForwardingSource
 import okio.Source
 import okio.buffer
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
 
 class FlixProxyServer(
     private val headers: Headers,

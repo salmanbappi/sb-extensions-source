@@ -16,8 +16,6 @@ import eu.kanade.tachiyomi.lib.cloudflareinterceptor.CloudflareInterceptor
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.NetworkHelper
-import java.util.UUID
-import java.util.concurrent.TimeUnit
 import keiyoushi.utils.Source
 import keiyoushi.utils.UrlUtils
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +30,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 private const val DEFAULT_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 12; RMX2117 Build/SP1A.210812.016; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/147.0.7727.55 Mobile Safari/537.36 /OS.Gatu v3.0"

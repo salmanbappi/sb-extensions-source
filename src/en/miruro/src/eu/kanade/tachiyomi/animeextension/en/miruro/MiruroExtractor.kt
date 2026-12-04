@@ -8,13 +8,13 @@ import eu.kanade.tachiyomi.lib.cloudflareinterceptor.CloudflareInterceptor
 import eu.kanade.tachiyomi.lib.megacloudextractor.MegaCloudExtractor
 import eu.kanade.tachiyomi.lib.rapidcloudextractor.RapidCloudExtractor
 import eu.kanade.tachiyomi.lib.universalextractor.UniversalExtractor
-import java.util.concurrent.TimeUnit
-import java.util.zip.GZIPInputStream
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
+import java.util.concurrent.TimeUnit
+import java.util.zip.GZIPInputStream
 
 internal class MiruroExtractor(
     private val client: OkHttpClient,

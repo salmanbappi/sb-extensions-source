@@ -4,10 +4,10 @@ import com.diffplug.spotless.FormatterStep
 import io.github.keiyoushi.gradle.internal.extensions.alias
 import io.github.keiyoushi.gradle.internal.extensions.libs
 import io.github.keiyoushi.gradle.internal.extensions.plugins
-import java.io.Serializable
 import org.gradle.api.Plugin
 import org.gradle.api.Project
 import org.gradle.kotlin.dsl.configure
+import java.io.Serializable
 
 @Suppress("UNUSED")
 class SpotlessPlugin : Plugin<Project> {

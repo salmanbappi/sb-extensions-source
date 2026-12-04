@@ -14,8 +14,8 @@ import keiyoushi.utils.Source
 import keiyoushi.utils.addBaseUrlPreference
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.parseAs
-import kotlin.time.Duration.Companion.seconds
 import okhttp3.OkHttpClient
+import kotlin.time.Duration.Companion.seconds
 
 class Subdubanime : Source() {
 

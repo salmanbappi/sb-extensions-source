@@ -11,8 +11,6 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
-import java.net.URLDecoder
-import java.net.URLEncoder
 import keiyoushi.utils.Source
 import keiyoushi.utils.parallelCatchingFlatMap
 import okhttp3.FormBody
@@ -26,6 +24,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
+import java.net.URLDecoder
+import java.net.URLEncoder
 
 class Fojik :
     Source(),

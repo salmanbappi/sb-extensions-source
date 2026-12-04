@@ -16,9 +16,9 @@ import eu.kanade.tachiyomi.network.interceptor.rateLimit
 import keiyoushi.utils.Source
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.parseAs
-import kotlin.time.Duration.Companion.seconds
 import okhttp3.Headers
 import okhttp3.OkHttpClient
+import kotlin.time.Duration.Companion.seconds
 
 class Watchroo :
     Source(),

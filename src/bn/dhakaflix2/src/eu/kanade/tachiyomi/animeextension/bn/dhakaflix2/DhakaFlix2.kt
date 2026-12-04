@@ -16,8 +16,6 @@ import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.util.asJsoup
-import java.net.URLDecoder
-import java.util.concurrent.TimeUnit
 import keiyoushi.utils.Source
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -40,6 +38,8 @@ import org.json.JSONObject
 import org.jsoup.nodes.Document
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import java.net.URLDecoder
+import java.util.concurrent.TimeUnit
 
 // --- Constants ---
 private const val IMAGE_PROBE_MARKER = "a_AL_.jpg"
