@@ -360,7 +360,7 @@ class AnimePahe :
     override fun latestUpdatesRequest(page: Int) = throw UnsupportedOperationException()
 
     // ======================== Relation/Suggestions ========================
-    val disableRelatedAnimesBySearch = true
+    override val disableRelatedAnimesBySearch = true
 
     override fun relatedAnimeListRequest(anime: SAnime) = animeDetailsRequest(anime)
 

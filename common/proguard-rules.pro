@@ -64,3 +64,7 @@
 # Provided by Aniyomi/Animiru app at runtime alongside androidx.preference
 -dontwarn androidx.collection.**
 -dontwarn androidx.core.**
+
+# Rhino optional desktop Java Beans / compiler model references
+-dontwarn java.beans.**
+-dontwarn javax.lang.model.**

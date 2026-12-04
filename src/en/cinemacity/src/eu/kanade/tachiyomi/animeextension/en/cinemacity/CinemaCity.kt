@@ -39,7 +39,7 @@ class CinemaCity : Source() {
     override val supportsLatest = true
 
     private val defaultUserAgentString by lazy {
-        runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull() ?: DEFAULT_USER_AGENT
+        runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull() ?: CloudflareInterceptor.DEFAULT_USER_AGENT
     }
 
     override val client: OkHttpClient by lazy {
