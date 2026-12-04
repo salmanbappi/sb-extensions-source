@@ -5,8 +5,13 @@ pluginManagement {
     repositories {
         google()
         maven(url = "https://maven-central.storage-download.googleapis.com/maven2")
-        mavenCentral()
-        gradlePluginPortal()
+        maven(url = "https://repo1.maven.org/maven2")
+        maven(url = "https://plugins.gradle.org/m2/") {
+            metadataSources {
+                mavenPom()
+                artifact()
+            }
+        }
         maven(url = "https://www.jitpack.io")
     }
 }
@@ -23,7 +28,7 @@ dependencyResolutionManagement {
     repositories {
         google()
         maven(url = "https://maven-central.storage-download.googleapis.com/maven2")
-        mavenCentral()
+        maven(url = "https://repo1.maven.org/maven2")
         maven(url = "https://www.jitpack.io")
     }
 }

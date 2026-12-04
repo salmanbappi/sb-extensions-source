@@ -172,7 +172,11 @@ jobs:
           sleep $(( (${{ matrix.chunk.number }} - 1) % 2 * 10 ))
           MODULES=$(echo '${{ toJson(matrix.chunk.modules) }}' | jq -r 'join(" ")')
           for attempt in 1 2 3; do
-            ./gradlew $MODULES && exit 0
+            if [ "$attempt" -eq 1 ]; then
+              ./gradlew $MODULES && exit 0
+            else
+              ./gradlew --refresh-dependencies $MODULES && exit 0
+            fi
             [ "$attempt" -lt 3 ] && sleep $((attempt * 15))
           done
           exit 1
