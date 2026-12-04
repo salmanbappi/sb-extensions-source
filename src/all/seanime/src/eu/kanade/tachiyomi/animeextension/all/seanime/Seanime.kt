@@ -15,7 +15,7 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
-import keiyoushi.utils.Source
+import extensions.utils.Source
 import keiyoushi.utils.delegate
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toRequestBody

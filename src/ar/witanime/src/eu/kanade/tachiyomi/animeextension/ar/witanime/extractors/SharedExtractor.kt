@@ -2,7 +2,7 @@ package eu.kanade.tachiyomi.animeextension.ar.witanime.extractors
 
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
-import keiyoushi.utils.asJsoup
+import extensions.utils.asJsoup
 import okhttp3.OkHttpClient
 
 class SharedExtractor(private val client: OkHttpClient) {

@@ -16,7 +16,7 @@ import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
-import keiyoushi.utils.Source
+import extensions.utils.Source
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import okhttp3.CookieJar

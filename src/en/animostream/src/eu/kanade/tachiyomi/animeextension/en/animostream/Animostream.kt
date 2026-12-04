@@ -19,10 +19,10 @@ import eu.kanade.tachiyomi.lib.streamwishextractor.StreamWishExtractor
 import eu.kanade.tachiyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import keiyoushi.utils.Source
-import keiyoushi.utils.addBaseUrlPreference
+import extensions.utils.Source
+import extensions.utils.addBaseUrlPreference
+import extensions.utils.asJsoup
 import keiyoushi.utils.addListPreference
-import keiyoushi.utils.asJsoup
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
