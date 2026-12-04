@@ -49,7 +49,7 @@ class Watchroo :
     private val xPlayerKey = "3a67e8866ae1d2bb9e81fe7f73315a56eb3bdf5e3e755c7554c8be6910aa6b13"
 
     private val moviesApiHeaders: Headers by lazy {
-        network.headers.newBuilder()
+        headers.newBuilder()
             .set("Referer", "$moviesApiBaseUrl/")
             .set("Origin", moviesApiBaseUrl)
             .set("x-player-key", xPlayerKey)
