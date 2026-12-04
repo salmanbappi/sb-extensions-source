@@ -12,6 +12,7 @@ import keiyoushi.utils.Source
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -222,7 +223,7 @@ class Dflix : Source() {
 
     override fun setupPreferenceScreen(screen: androidx.preference.PreferenceScreen) {}
 
-    suspend fun relatedAnimeListParse(response: Response): List<SAnime> {
+    fun relatedAnimeListParse(response: Response): List<SAnime> {
         val document = response.asJsoup()
         val currentUrl = response.request.url.encodedPath
 
@@ -241,7 +242,7 @@ class Dflix : Source() {
         }
 
         // 2. Fetch all cast pages in parallel and aggregate movies they worked on
-        val relatedItems = withContext(Dispatchers.IO) {
+        val relatedItems = runBlocking(Dispatchers.IO) {
             castLinks.map { url ->
                 async {
                     try {

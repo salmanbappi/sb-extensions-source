@@ -50,7 +50,7 @@ class Nowhdtime :
     override suspend fun getLatestUpdates(page: Int): AnimesPage = getSearchAnime(page, "", AnimeFilterList())
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = if (query.isNotBlank()) {
-        val response = client.newCall(GET("$baseUrl/search?search=${URLEncoder.encode(query, "UTF-8")}")).execute()
+        val response = client.newCall(GET("$baseUrl/search?search=${URLEncoder.encode(query, "UTF-8")}", headers)).execute()
         val doc = response.asJsoup()
         val items = parseAnimeList(doc)
         AnimesPage(items, false)
@@ -64,7 +64,7 @@ class Nowhdtime :
             }
         }
         val url = if (page == 1) "$baseUrl/$category" else "$baseUrl/$category?page=$page"
-        val response = client.newCall(GET(url)).execute()
+        val response = client.newCall(GET(url, headers)).execute()
         val doc = response.asJsoup()
         val items = parseAnimeList(doc)
         val hasNextPage = doc.selectFirst("a[href*=\"page=${page + 1}\"]") != null
@@ -85,7 +85,7 @@ class Nowhdtime :
     }
 
     override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val response = client.newCall(GET("$baseUrl${anime.url}")).execute()
+        val response = client.newCall(GET("$baseUrl${anime.url}", headers)).execute()
         val doc = response.asJsoup()
         return anime.apply {
             val infoSpans = doc.select("div.mb-4.flex.items-center.flex-wrap.gap-2.text-sm > span")
@@ -131,7 +131,7 @@ class Nowhdtime :
     }
 
     override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val response = client.newCall(GET("$baseUrl${anime.url}")).execute()
+        val response = client.newCall(GET("$baseUrl${anime.url}", headers)).execute()
         val doc = response.asJsoup()
         val isMovie = anime.url.contains("/movie/")
         val showThumbnails = preferences.getBoolean(PREF_SHOW_THUMBNAILS_KEY, true)
@@ -187,7 +187,7 @@ class Nowhdtime :
         val hosters = mutableListOf<Hoster>()
 
         if (isMovie) {
-            val response = client.newCall(GET("$baseUrl${episode.url.substringBefore("?")}")).execute()
+            val response = client.newCall(GET("$baseUrl${episode.url.substringBefore("?")}", headers)).execute()
             val html = response.body.string()
             val playersJson = playersRegex.find(html)?.groupValues?.get(1) ?: return emptyList()
             val players = playersJson.parseAs<List<PlayerDto>>()
@@ -207,7 +207,7 @@ class Nowhdtime :
             val season = params.substringAfter("season=").substringBefore("&").toIntOrNull() ?: 1
             val epNum = params.substringAfter("episode=").substringBefore("&").toIntOrNull() ?: 1
 
-            val response = client.newCall(GET("$baseUrl$animeUrl")).execute()
+            val response = client.newCall(GET("$baseUrl$animeUrl", headers)).execute()
             val body = response.body.string()
             val csrfToken = csrfRegex.find(body)?.groupValues?.get(1) ?: return emptyList()
             val cookies = response.headers("Set-Cookie")
@@ -274,7 +274,7 @@ class Nowhdtime :
     private fun extractStreamingnow(embedUrl: String): List<Video> {
         val videos = mutableListOf<Video>()
         try {
-            val response = client.newCall(GET(embedUrl)).execute()
+            val response = client.newCall(GET(embedUrl, headers)).execute()
             val finalUrl = response.request.url.toString()
             val html = response.body.string()
 
@@ -304,7 +304,7 @@ class Nowhdtime :
                 val serverName = serverLi.text().trim()
 
                 val playvideoUrl = "https://streamingnow.mov/playvideo.php?video_id=$videoId&server_id=$serverId&token=$token"
-                val playvideoResponse = client.newCall(GET(playvideoUrl)).execute()
+                val playvideoResponse = client.newCall(GET(playvideoUrl, headers)).execute()
                 val playvideoHtml = playvideoResponse.body.string()
                 val playvideoDoc = org.jsoup.Jsoup.parse(playvideoHtml)
 
@@ -321,7 +321,7 @@ class Nowhdtime :
 
                     iframeSrc.isNotBlank() -> {
                         try {
-                            val iframeResponse = client.newCall(GET(iframeSrc)).execute()
+                            val iframeResponse = client.newCall(GET(iframeSrc, headers)).execute()
                             val iframeHtml = iframeResponse.body.string()
                             val m3u8Match = m3u8Regex.find(iframeHtml)?.groupValues?.get(1)
                             if (m3u8Match != null) {
@@ -345,7 +345,7 @@ class Nowhdtime :
 
     private fun extractNeodrive(embedUrl: String, serverName: String): List<Video> {
         return try {
-            val response = client.newCall(GET(embedUrl)).execute()
+            val response = client.newCall(GET(embedUrl, headers)).execute()
             val doc = response.asJsoup()
             val iframe = doc.selectFirst("iframe") ?: return emptyList()
             val iframeSrc = iframe.attr("src")

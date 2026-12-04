@@ -123,7 +123,7 @@ class IccFtp :
     private fun fetchSessionId() {
         if (sessionId.isNotBlank()) return
         try {
-            val response = unsafeBaseClient.newCall(GET(baseUrl)).execute()
+            val response = unsafeBaseClient.newCall(GET(baseUrl, headers)).execute()
             val finalUrl = response.request.url
             response.close()
             val session = finalUrl.queryParameter("session")
@@ -172,7 +172,7 @@ class IccFtp :
     // Popular = Top Slider items (Page 1 only)
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         if (page > 1) return AnimesPage(emptyList(), false)
-        val response = client.newCall(GET("$baseUrl/dashboard.php?category=0")).execute()
+        val response = client.newCall(GET("$baseUrl/dashboard.php?category=0", headers)).execute()
         val doc = response.asJsoup()
         val items = doc.select("div#post-slider-multipost div.item")
         val animeList = items.mapNotNull { item ->
@@ -204,7 +204,7 @@ class IccFtp :
     // Latest = Grid items with working infinite scroll
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
         val request = if (page == 1) {
-            GET("$baseUrl/dashboard.php?category=0")
+            GET("$baseUrl/dashboard.php?category=0", headers)
         } else {
             val body = FormBody.Builder()
                 .add("cpage", page.toString())
@@ -249,7 +249,7 @@ class IccFtp :
 
         // Use dashboard.php for categories
         val request = if (page == 1) {
-            GET("$baseUrl/dashboard.php?category=$category")
+            GET("$baseUrl/dashboard.php?category=$category", headers)
         } else {
             val body = FormBody.Builder()
                 .add("cpage", page.toString())
@@ -312,7 +312,7 @@ class IccFtp :
         } else {
             "${anime.url}?session=$sessionId"
         }
-        val doc = client.newCall(GET("$baseUrl/$url")).execute().asJsoup()
+        val doc = client.newCall(GET("$baseUrl/$url", headers)).execute().asJsoup()
         val table = doc.select(".table > tbody:nth-child(1)")
         return anime.apply {
             description = table.select("tr:contains(Plot) td:last-child").text()
@@ -330,7 +330,7 @@ class IccFtp :
         } else {
             "${anime.url}?session=$sessionId"
         }
-        val doc = client.newCall(GET("$baseUrl/$url")).execute().asJsoup()
+        val doc = client.newCall(GET("$baseUrl/$url", headers)).execute().asJsoup()
         val downloadEpisode = doc.select(".btn-group > ul > li")
 
         if (downloadEpisode.isEmpty()) {

@@ -22,7 +22,7 @@ class LiveSports :
     override val id: Long = 8246513271928475192L
 
     override suspend fun getPopularAnime(page: Int): AnimesPage {
-        val response = client.newCall(GET(baseUrl)).execute()
+        val response = client.newCall(GET(baseUrl, headers)).execute()
         val doc = response.asJsoup()
         val channelElements = doc.select("div.channel-item")
         val animeList = channelElements.map { element ->

@@ -33,7 +33,7 @@ class RoarZoneTV :
         .build()
 
     private suspend fun fetchChannels(): List<SAnime> {
-        val response = client.newCall(GET(baseUrl)).execute()
+        val response = client.newCall(GET(baseUrl, headers)).execute()
         val document = Jsoup.parse(response.body?.string() ?: "")
 
         return document.select(".channel-card").map { element ->
@@ -90,7 +90,7 @@ class RoarZoneTV :
 
     override suspend fun getVideoList(episode: SEpisode): List<Video> {
         val playerUrl = "$baseUrl/player.php?stream=${episode.url}"
-        val response = client.newCall(GET(playerUrl)).execute()
+        val response = client.newCall(GET(playerUrl, headers)).execute()
         val html = response.body?.string() ?: ""
 
         // Extract m3u8 from the Plyr/Hls script
