@@ -28,6 +28,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.Jsoup
 
@@ -178,6 +179,33 @@ class Animotvslash : Source() {
             description = buildDescription(synopsis, scoreVal, scorePosition, statusText, studios)
             initialized = true
         }
+    }
+
+    // ============================== Related ==============================
+
+    override fun relatedAnimeListRequest(anime: SAnime): Request = GET("$baseUrl${anime.url}", headers)
+
+    override fun relatedAnimeListParse(response: Response): List<SAnime> {
+        val doc = response.asJsoup()
+        val currentPath = response.request.url.encodedPath.trimEnd('/')
+        return doc.select("div.ts-related-sidebar ul.ts-related-list li, div#ts-rec-side ul.ts-related-list li")
+            .mapNotNull { element ->
+                val link = element.selectFirst("a") ?: return@mapNotNull null
+                val href = link.attr("href").ifBlank { return@mapNotNull null }
+                val titleStr = element.selectFirst("span.ts-rel-title")?.text()?.trim()
+                    ?: link.attr("title").ifBlank { link.text().trim() }
+                if (titleStr.isBlank()) return@mapNotNull null
+
+                SAnime.create().apply {
+                    title = titleStr
+                    setUrlWithoutDomain(href)
+                    thumbnail_url = element.selectFirst("img")?.let {
+                        it.attr("abs:src").ifBlank { it.attr("src") }
+                    }
+                }
+            }
+            .filter { it.url.trimEnd('/') != currentPath }
+            .distinctBy { it.url }
     }
 
     private fun buildDescription(

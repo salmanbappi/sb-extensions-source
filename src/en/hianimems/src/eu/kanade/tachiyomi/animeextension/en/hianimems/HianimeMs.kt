@@ -1,5 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.en.hianimems
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -8,6 +10,8 @@ import eu.kanade.tachiyomi.animesource.model.FetchType
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.ThumbnailInfo
+import eu.kanade.tachiyomi.animesource.model.TileInfo
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
@@ -21,6 +25,9 @@ import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import keiyoushi.annotation.AnimiruOnly
+import keiyoushi.network.get
+import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.Source
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.asJsoup
@@ -32,9 +39,12 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
 
 class HianimeMs : Source() {
 
@@ -93,22 +103,24 @@ class HianimeMs : Source() {
 
     private fun parseAnimeListPage(response: Response): AnimesPage {
         val doc = response.asJsoup()
-        val animes = doc.select("article.hk-tile").mapNotNull { element ->
-            val link = element.selectFirst("h3.hk-tile__name a") ?: return@mapNotNull null
-            val href = link.attr("href").takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val img = element.selectFirst("div.hk-tile__art img")
-
-            SAnime.create().apply {
-                title = link.selectFirst("span.hk-dual")?.attr("data-en")
-                    ?.takeIf { it.isNotBlank() }
-                    ?: link.text().trim()
-                setUrlWithoutDomain(href)
-                thumbnail_url = img?.attr("src")?.takeIf { it.isNotBlank() } ?: img?.attr("data-src")
-                fetch_type = FetchType.Episodes
-            }
-        }
+        val animes = doc.select("article.hk-tile").mapNotNull(::parseTile)
         val hasNext = doc.selectFirst("ul.pagination li.page-item a[aria-label=Next]") != null
         return AnimesPage(animes, hasNext)
+    }
+
+    private fun parseTile(element: Element): SAnime? {
+        val link = element.selectFirst("h3.hk-tile__name a") ?: return null
+        val href = link.attr("href").takeIf { it.isNotBlank() } ?: return null
+        val img = element.selectFirst("div.hk-tile__art img")
+
+        return SAnime.create().apply {
+            title = link.selectFirst("span.hk-dual")?.attr("data-en")
+                ?.takeIf { it.isNotBlank() }
+                ?: link.text().trim()
+            setUrlWithoutDomain(href)
+            thumbnail_url = img?.attr("src")?.takeIf { it.isNotBlank() } ?: img?.attr("data-src")
+            fetch_type = FetchType.Episodes
+        }
     }
 
     // =========================== Anime Details ============================
@@ -133,6 +145,40 @@ class HianimeMs : Source() {
             }
             initialized = true
         }
+    }
+
+    // =========================== Related Anime ============================
+    override fun relatedAnimeListRequest(anime: SAnime): Request = GET("$baseUrl${anime.url}", headers)
+
+    override fun relatedAnimeListParse(response: Response): List<SAnime> {
+        val doc = response.asJsoup()
+        val seen = mutableSetOf<String>()
+        val related = mutableListOf<SAnime>()
+
+        doc.select("section.hk-seasons a.hk-season:not(.is-on)").forEach { element ->
+            val href = element.attr("href").takeIf { it.isNotBlank() } ?: return@forEach
+            val img = element.selectFirst("img")
+            val anime = SAnime.create().apply {
+                title = element.selectFirst("span.hk-season__t")?.text()?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: element.attr("title").trim()
+                setUrlWithoutDomain(href)
+                thumbnail_url = img?.attr("src")?.takeIf { it.isNotBlank() } ?: img?.attr("data-src")
+                fetch_type = FetchType.Episodes
+            }
+            if (anime.title.isNotBlank() && seen.add(anime.url)) {
+                related.add(anime)
+            }
+        }
+
+        doc.select("section[aria-labelledby=hk-recs-h] article.hk-tile").forEach { element ->
+            val anime = parseTile(element) ?: return@forEach
+            if (seen.add(anime.url)) {
+                related.add(anime)
+            }
+        }
+
+        return related
     }
 
     // ============================== Episodes ==============================
@@ -160,6 +206,7 @@ class HianimeMs : Source() {
                     }
 
                     val isFiller = element.hasClass("hk-ep--filler")
+                    fillermark = isFiller
                     val hasDub = element.selectFirst("span.hk-ep__dub") != null
                     scanlator = when {
                         isFiller && hasDub -> "Filler • Sub / Dub"
@@ -343,6 +390,7 @@ class HianimeMs : Source() {
                 }
 
                 val trackList = parseTracks(sourcesJson)
+                val thumbnailUrl = parseThumbnailsUrl(sourcesJson)
                 videoList.addAll(
                     extractProxiedHls(
                         masterUrl = signedMasterUrl,
@@ -350,6 +398,7 @@ class HianimeMs : Source() {
                         labelPrefix = "MegaPlay",
                         audioTag = lang.uppercase(),
                         trackList = trackList,
+                        thumbnailUrl = thumbnailUrl,
                     ),
                 )
             }
@@ -391,6 +440,7 @@ class HianimeMs : Source() {
                         ?.takeIf { it.startsWith("http") }
                         ?: "$MEGAPLAY_ORIGIN/"
                     val trackList = parseTracks(dataObj)
+                    val thumbnailUrl = parseThumbnailsUrl(dataObj)
 
                     extractProxiedHls(
                         masterUrl = masterUrl,
@@ -398,6 +448,7 @@ class HianimeMs : Source() {
                         labelPrefix = "VidNest",
                         audioTag = lang.uppercase(),
                         trackList = trackList,
+                        thumbnailUrl = thumbnailUrl,
                     )
                 }.getOrNull()
 
@@ -419,19 +470,27 @@ class HianimeMs : Source() {
         Track(trackFile, trackLabel)
     }.orEmpty()
 
+    private fun parseThumbnailsUrl(root: JsonObject): String? = root["tracks"]?.jsonArray?.firstNotNullOfOrNull { trackElem ->
+        val tObj = trackElem.jsonObject
+        val kind = tObj["kind"]?.jsonPrimitive?.contentOrNull
+        if (!kind.equals("thumbnails", ignoreCase = true)) return@firstNotNullOfOrNull null
+        tObj["file"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+    }
+
     private fun extractProxiedHls(
         masterUrl: String,
         streamReferer: String,
         labelPrefix: String,
         audioTag: String,
         trackList: List<Track>,
+        thumbnailUrl: String? = null,
     ): List<Video> {
         val proxiedMasterUrl = proxyServer.relay(masterUrl, streamReferer, headers["User-Agent"])
         val localHeaders = headers.newBuilder()
             .set("Referer", streamReferer)
             .build()
 
-        return runCatching {
+        val videos = runCatching {
             playlistUtils.extractFromHls(
                 playlistUrl = proxiedMasterUrl,
                 referer = streamReferer,
@@ -450,6 +509,37 @@ class HianimeMs : Source() {
                 ),
             )
         }
+
+        if (thumbnailUrl.isNullOrBlank()) return videos
+        val internal = "$THUMBNAILS_PREFIX$thumbnailUrl\n$streamReferer"
+        return videos.map { it.copy(internalData = internal) }
+    }
+
+    // ========================== Video Thumbnails ==========================
+    @Volatile
+    private var imageTileHeaders = emptyMap<String, Headers>()
+
+    @OptIn(AnimiruOnly::class)
+    override suspend fun getVideoThumbnails(video: Video): ThumbnailInfo? {
+        val internal = video.internalData
+        if (!internal.startsWith(THUMBNAILS_PREFIX)) return null
+        val payload = internal.removePrefix(THUMBNAILS_PREFIX)
+        val vttUrl = payload.substringBefore('\n').toHttpUrlOrNull() ?: return null
+        val referer = payload.substringAfter('\n', "$MEGAPLAY_ORIGIN/")
+        val vttHeaders = headers.newBuilder().set("Referer", referer).build()
+        val thumbnails = VideoThumbnails.fromVtt(client.get(vttUrl, vttHeaders)) ?: return null
+        imageTileHeaders = thumbnails.headers?.let { tileHeaders ->
+            thumbnails.imageUrls.associateWith { tileHeaders }
+        }.orEmpty()
+        return ThumbnailInfo(
+            tileInfo = thumbnails.tiles.map { TileInfo(it.imageIndex, it.timeMs, it.x, it.y, it.width, it.height) },
+            imageTileUrls = thumbnails.imageUrls,
+        )
+    }
+
+    override suspend fun getImageTile(url: String): Bitmap? {
+        val tileHeaders = imageTileHeaders[url] ?: headers
+        return client.get(url, tileHeaders).use { BitmapFactory.decodeStream(it.body.byteStream()) }
     }
 
     // ============================ Cryptography Helpers ====================
@@ -541,5 +631,6 @@ class HianimeMs : Source() {
         const val PREF_AUDIO_DEFAULT = "SUB"
         const val PREF_QUALITY_KEY = "preferred_quality"
         const val PREF_QUALITY_DEFAULT = "1080"
+        const val THUMBNAILS_PREFIX = "thumbs:"
     }
 }

@@ -229,6 +229,11 @@ class AniWaveExtractor(private val source: AniWave) {
             ?.map { Track(it.file, it.label) }
             .orEmpty()
 
+        val thumbnailVttUrl = data.tracks
+            ?.firstOrNull { it.kind == "thumbnails" }
+            ?.file
+            .orEmpty()
+
         val titlePrefix = if (includeServerInTitle) {
             val displayName = source.getServerDisplayName(server.serverName)
             val typeSuffix = server.type.takeIf { it.isNotEmpty() }?.let { " - $it" } ?: ""
@@ -251,7 +256,7 @@ class AniWaveExtractor(private val source: AniWave) {
             referer = "https://$host/",
             masterHeaders = vidHeaders,
             videoHeaders = vidHeaders,
-        )
+        ).map { it.withThumbnails(thumbnailVttUrl, "https://$host/") }
 
         val requiresProxy = usedGetSourcesNew || isMegaPlayHost(host)
         return ExtractionResult(videos, requiresProxy)
@@ -392,6 +397,11 @@ class AniWaveExtractor(private val source: AniWave) {
         referer: String = "${source.baseUrl}/",
         includeServerInTitle: Boolean = true,
     ): ExtractionResult {
+        val thumbnailVttUrl = data.tracks
+            ?.firstOrNull { it.kind == "thumbnails" }
+            ?.file
+            .orEmpty()
+
         val titlePrefix = if (includeServerInTitle) {
             val displayName = source.getServerDisplayName(server.serverName)
             val typeSuffix = server.type.takeIf { it.isNotEmpty() }?.let { " - $it" } ?: ""
@@ -440,6 +450,11 @@ class AniWaveExtractor(private val source: AniWave) {
 
         val m3u8 = applyHostMap(rawM3u8, hostMap)
 
+        val thumbnailVttUrl = data.tracks
+            ?.firstOrNull { it.kind == "thumbnails" }
+            ?.file
+            .orEmpty()
+
         val titlePrefix = if (includeServerInTitle) {
             val displayName = source.getServerDisplayName(server.serverName)
             val typeSuffix = server.type.takeIf { it.isNotEmpty() }?.let { " - $it" } ?: ""
@@ -473,9 +488,38 @@ class AniWaveExtractor(private val source: AniWave) {
         Video(
             videoUrl = proxiedUrl,
             videoTitle = video.videoTitle,
+            resolution = video.resolution,
+            bitrate = video.bitrate,
             headers = video.headers,
+            preferred = video.preferred,
             subtitleTracks = video.subtitleTracks,
             audioTracks = video.audioTracks,
+            timestamps = video.timestamps,
+            mpvArgs = video.mpvArgs,
+            ffmpegStreamArgs = video.ffmpegStreamArgs,
+            ffmpegVideoArgs = video.ffmpegVideoArgs,
+            internalData = video.internalData,
+            initialized = video.initialized,
+        )
+    }
+
+    private fun Video.withThumbnails(vttUrl: String, referer: String): Video {
+        if (vttUrl.isBlank()) return this
+        return Video(
+            videoUrl = videoUrl,
+            videoTitle = videoTitle,
+            resolution = resolution,
+            bitrate = bitrate,
+            headers = headers,
+            preferred = preferred,
+            subtitleTracks = subtitleTracks,
+            audioTracks = audioTracks,
+            timestamps = timestamps,
+            mpvArgs = mpvArgs,
+            ffmpegStreamArgs = ffmpegStreamArgs,
+            ffmpegVideoArgs = ffmpegVideoArgs,
+            internalData = "$THUMBNAILS_PREFIX$vttUrl\n$referer",
+            initialized = initialized,
         )
     }
 
@@ -508,6 +552,7 @@ class AniWaveExtractor(private val source: AniWave) {
     }
 
     companion object {
+        const val THUMBNAILS_PREFIX = "thumbnails:"
         private val DATA_ID_REGEX = Regex("""data-id="([^"]+)"""")
         private val IFRAME_SRC_REGEX = Regex("""<iframe[^>]+src="([^"]+)"""")
         private val M3U8_REGEX = Regex("""https?://[^\s"'<>]+\.m3u8[^\s"'<>]*""")

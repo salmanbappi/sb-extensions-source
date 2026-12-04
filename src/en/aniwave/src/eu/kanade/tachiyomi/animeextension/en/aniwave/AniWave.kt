@@ -1,6 +1,8 @@
 package eu.kanade.tachiyomi.animeextension.en.aniwave
 
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.preference.ListPreference
 import androidx.preference.MultiSelectListPreference
@@ -12,6 +14,8 @@ import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.ThumbnailInfo
+import eu.kanade.tachiyomi.animesource.model.TileInfo
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
@@ -24,6 +28,9 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
+import keiyoushi.annotation.AnimiruOnly
+import keiyoushi.network.get
+import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.LazyMutable
 import keiyoushi.utils.Source
 import keiyoushi.utils.asJsoup
@@ -37,6 +44,7 @@ import kotlin.time.Duration.Companion.hours
 import okhttp3.CacheControl
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.MediaType
 import okhttp3.OkHttpClient
@@ -437,7 +445,7 @@ class AniWave : Source() {
 
     // ============================== Related ===============================
 
-    fun relatedAnimeListRequest(anime: SAnime): Request {
+    override fun relatedAnimeListRequest(anime: SAnime): Request {
         val animeUrl = anime.url.substringBefore("#")
         val animeId = anime.url.substringAfter("#", "")
         return if (animeId.isNotEmpty()) {
@@ -448,7 +456,7 @@ class AniWave : Source() {
         }
     }
 
-    fun relatedAnimeListParse(response: Response): List<SAnime> {
+    override fun relatedAnimeListParse(response: Response): List<SAnime> {
         return try {
             val document = response.asJsoup()
             val currentAnimePath = response.request.url.encodedPath
@@ -580,6 +588,7 @@ class AniWave : Source() {
             episode_number = epNum.toFloatOrNull() ?: 0f
             date_upload = DATE_FORMATTER.tryParse(RELEASE_REGEX.find(title)?.groupValues?.get(1))
             scanlator = listOf(sub, softSub, dub).filter(String::isNotBlank).joinToString()
+            fillermark = element.hasClass("filler")
         }
     }
 
@@ -671,6 +680,35 @@ class AniWave : Source() {
     override suspend fun getVideoList(episode: SEpisode): List<Video> {
         val hosters = getHosterList(episode)
         return hosters.flatMap { getVideoList(it) }
+    }
+
+    private var imageTileHeaders = emptyMap<String, Headers>()
+
+    @OptIn(AnimiruOnly::class)
+    override suspend fun getVideoThumbnails(video: Video): ThumbnailInfo? {
+        val internal = video.internalData
+        if (!internal.startsWith(AniWaveExtractor.THUMBNAILS_PREFIX)) return null
+        val payload = internal.removePrefix(AniWaveExtractor.THUMBNAILS_PREFIX)
+        val vttUrlStr = payload.substringBefore('\n')
+        val referer = payload.substringAfter('\n', "$baseUrl/")
+        val vttUrl = vttUrlStr.toHttpUrlOrNull() ?: return null
+        val vttHeaders = headersBuilder()
+            .set("Referer", referer)
+            .set("Origin", referer.trimEnd('/'))
+            .build()
+        val thumbnails = VideoThumbnails.fromVtt(network.client.get(vttUrl, vttHeaders)) ?: return null
+        imageTileHeaders = thumbnails.headers?.let { tileHeaders ->
+            thumbnails.imageUrls.associateWith { tileHeaders }
+        }.orEmpty()
+        return ThumbnailInfo(
+            tileInfo = thumbnails.tiles.map { TileInfo(it.imageIndex, it.timeMs, it.x, it.y, it.width, it.height) },
+            imageTileUrls = thumbnails.imageUrls,
+        )
+    }
+
+    override suspend fun getImageTile(url: String): Bitmap? {
+        val tileHeaders = imageTileHeaders[url] ?: headers
+        return network.client.get(url, tileHeaders).use { BitmapFactory.decodeStream(it.body.byteStream()) }
     }
 
     private fun ensureM3u8ServerRunning() {

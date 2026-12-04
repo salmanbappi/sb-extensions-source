@@ -7,6 +7,7 @@ import androidx.preference.MultiSelectListPreference
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animeextension.en.allanime.extractors.AllAnimeExtractor
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.AnimeRelation
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
@@ -33,6 +34,7 @@ import keiyoushi.utils.toJsonBody
 import keiyoushi.utils.toJsonString
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -145,28 +147,81 @@ class AllAnime : Source() {
 
     override fun searchAnimeParse(response: Response): AnimesPage = parseAnime(response)
 
-    fun relatedAnimeListRequest(anime: SAnime): Request {
-        val genres = anime.genre!!
-            .split(",")
-            .map { it.trim() }
-            .toJsonString()
-        val data = buildJsonObject {
+    override val supportsRelatedAnime = true
+
+    override val supportsRelatedAnimes = true
+
+    override suspend fun getRelatedAnimeList(anime: SAnime): List<AnimeRelation> {
+        val currentId = anime.url.split("<&sep>").firstOrNull().orEmpty()
+        if (currentId.isBlank()) return emptyList()
+
+        val relatedData = buildJsonObject {
             putJsonObject("variables") {
-                putJsonObject("search") {
-                    put("allowAdult", true)
-                    put("allowUnknown", true)
-                    put("genres", genres.parseAs<JsonElement>())
-                }
-                put("limit", PAGE_SIZE)
-                put("page", 1)
-                put("translationType", preferences.subPref)
+                put("_id", currentId)
             }
-            put("query", SEARCH_QUERY)
+            put("query", RELATED_SHOWS_QUERY)
         }
-        return buildPost(data)
+        val relatedShows = client.newCall(buildPost(relatedData)).awaitSuccess()
+            .parseAs<RelatedShowsResult>()
+            .data?.show?.relatedShows
+            .orEmpty()
+            .filter { rel ->
+                val showId = rel.showId
+                !showId.isNullOrBlank() &&
+                    showId != currentId &&
+                    !rel.relation.equals("adaptation", ignoreCase = true)
+            }
+
+        if (relatedShows.isEmpty()) return emptyList()
+
+        val ids = relatedShows.mapNotNull { it.showId }.distinct()
+        val showsData = buildJsonObject {
+            putJsonObject("variables") {
+                put(
+                    "ids",
+                    buildJsonArray {
+                        ids.forEach { add(JsonPrimitive(it)) }
+                    },
+                )
+            }
+            put("query", SHOWS_WITH_IDS_QUERY)
+        }
+        val showMap = client.newCall(buildPost(showsData)).awaitSuccess()
+            .parseAs<ShowsWithIdsResult>()
+            .data?.showsWithIds
+            .orEmpty()
+            .associateBy { it.id }
+
+        val relationOrder = listOf(
+            "sequel",
+            "prequel",
+            "parent",
+            "side story",
+            "spin-off",
+            "alternative version",
+            "summary",
+            "other",
+        )
+
+        return relatedShows
+            .groupBy { it.relation?.lowercase()?.ifBlank { "other" } ?: "other" }
+            .entries
+            .sortedBy { (rel, _) -> relationOrder.indexOf(rel).takeIf { it >= 0 } ?: relationOrder.size }
+            .mapNotNull { (rel, items) ->
+                val animes = items.mapNotNull { it.showId?.let(showMap::get)?.toSAnime() }.distinctBy { it.url }
+                if (animes.isEmpty()) return@mapNotNull null
+                val label = rel.split(" ").joinToString(" ") { word ->
+                    word.replaceFirstChar { ch -> ch.uppercaseChar() }
+                }
+                AnimeRelation(label, animes)
+            }
     }
 
-    fun relatedAnimeListParse(response: Response): List<SAnime> = parseAnime(response).animes
+    override suspend fun fetchRelatedAnimeList(anime: SAnime): List<SAnime> = getRelatedAnimeList(anime).flatMap { it.animes }
+
+    override fun relatedAnimeListRequest(anime: SAnime): Request = throw UnsupportedOperationException()
+
+    override fun relatedAnimeListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
 
     // ============================== Filters ===============================
 
@@ -236,12 +291,23 @@ class AllAnime : Source() {
         } ?: emptyList()
 
         val showId = medias.data?.show?.id ?: ""
+        val fillerEpisodes = medias.data?.episodeInfos
+            ?.mapNotNull { info ->
+                val epNum = info.episodeIdNum ?: return@mapNotNull null
+                val isFiller = info.notes?.substringAfter("<note-split>", "")
+                    ?.startsWith("Filler", ignoreCase = true) == true
+                if (isFiller) epNum else null
+            }
+            ?.toSet()
+            ?: emptySet()
 
         return episodesDetail.map { ep ->
-            val numName = ep.toIntOrNull() ?: (ep.toFloatOrNull() ?: "1")
+            val epNum = ep.toFloatOrNull()
+            val numName = ep.toIntOrNull() ?: (epNum ?: "1")
 
             SEpisode.create().apply {
-                episode_number = ep.toFloatOrNull() ?: 0F
+                episode_number = epNum ?: 0F
+                fillermark = epNum != null && epNum in fillerEpisodes
                 name = "Episode $numName ($subPref)"
                 url = buildJsonObject {
                     putJsonObject("variables") {
@@ -483,21 +549,19 @@ class AllAnime : Source() {
     private fun parseAnime(response: Response): AnimesPage {
         val parsed = response.parseAs<SearchResult>()
 
-        val animeList = (parsed.data?.shows?.edges ?: emptyList()).map { ani ->
-            SAnime.create().apply {
-                title = (
-                    when (preferences.titleStyle) {
-                        "romaji" -> ani.name
-                        "eng" -> ani.englishName
-                        else -> ani.nativeName
-                    } ?: ani.name
-                    ).orEmpty()
-                thumbnail_url = ani.thumbnail?.let(::thumbnailUrl)
-                url = "${ani.id ?: ""}<&sep>${ani.slugTime ?: ""}<&sep>${(ani.name ?: "").slugify()}"
-            }
-        }
+        val animeList = (parsed.data?.shows?.edges ?: emptyList()).map { it.toSAnime() }
 
         return AnimesPage(animeList, animeList.size == PAGE_SIZE)
+    }
+
+    private fun SearchResult.SearchResultData.SearchResultShows.SearchResultEdge.toSAnime(): SAnime = SAnime.create().apply {
+        title = when (preferences.titleStyle) {
+            "romaji" -> name
+            "eng" -> englishName
+            else -> nativeName
+        } ?: name
+        thumbnail_url = thumbnail?.let(::thumbnailUrl)
+        url = "$id<&sep>${slugTime ?: ""}<&sep>${name.slugify()}"
     }
 
     private fun thumbnailUrl(url: String): String = if (url.startsWith("https://")) {

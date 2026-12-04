@@ -96,6 +96,41 @@ val EPISODES_QUERY = buildQuery {
                 _id
                 availableEpisodesDetail
             }
+            episodeInfos(
+                showId: %_id
+                episodeNumStart: 0
+                episodeNumEnd: 10000
+            ) {
+                episodeIdNum
+                notes
+            }
+        }
+    """
+}
+
+val RELATED_SHOWS_QUERY = buildQuery {
+    """
+        query (%_id: String!) {
+            show(
+                _id: %_id
+            ) {
+                relatedShows
+            }
+        }
+    """
+}
+
+val SHOWS_WITH_IDS_QUERY = buildQuery {
+    """
+        query (%ids: [String!]!) {
+            showsWithIds(ids: %ids) {
+                _id
+                name
+                thumbnail
+                englishName
+                nativeName
+                slugTime
+            }
         }
     """
 }

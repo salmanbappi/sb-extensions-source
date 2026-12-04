@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.all.animex.hosts
 
 import android.util.Base64
+import eu.kanade.tachiyomi.animeextension.all.animex.Animex
 import eu.kanade.tachiyomi.animeextension.all.animex.AnimexProxy
 import eu.kanade.tachiyomi.animeextension.all.animex.GetAnimeResponse
 import eu.kanade.tachiyomi.animeextension.all.animex.GraphQLRequest
@@ -11,6 +12,10 @@ import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.util.asJsoup
+import java.util.concurrent.ConcurrentHashMap
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -18,10 +23,6 @@ import okhttp3.Headers
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.util.concurrent.ConcurrentHashMap
-import javax.crypto.Cipher
-import javax.crypto.spec.IvParameterSpec
-import javax.crypto.spec.SecretKeySpec
 
 object KotoHostResolver : HostResolver {
     override val id = "koto"
@@ -134,6 +135,13 @@ object KotoHostResolver : HostResolver {
                 Track(file, track.label ?: "English")
             } ?: emptyList()
 
+        val thumbnailInternalData = sourcesData.tracks
+            ?.firstOrNull { it.kind.equals("thumbnails", ignoreCase = true) }
+            ?.file
+            ?.takeIf { it.isNotBlank() }
+            ?.let { "${Animex.THUMBNAILS_PREFIX}$it" }
+            .orEmpty()
+
         val streamHeaders = baseHeaders.newBuilder()
             .set("Referer", "$MEGAPLAY_ORIGIN/")
             .set("Origin", MEGAPLAY_ORIGIN)
@@ -154,6 +162,7 @@ object KotoHostResolver : HostResolver {
                     subtitleTracks = video.subtitleTracks,
                     audioTracks = video.audioTracks,
                     headers = streamHeaders,
+                    internalData = thumbnailInternalData,
                 )
             }
         } catch (_: Exception) {

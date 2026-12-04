@@ -214,7 +214,7 @@ class AnikotoExtractors(
             return null
         }
 
-        val tracks = resp.tracks.filter { it.file.startsWith("http") && it.label.isNotEmpty() }
+        val tracks = resp.tracks.filter { it.file.startsWith("http") && (it.label.isNotEmpty() || it.kind == "thumbnails") }
         return master to tracks
     }
 
@@ -316,9 +316,12 @@ class AnikotoExtractors(
             val masterText = sources.masterText
             logi("resolveVidTube: [3/5] master already verified")
 
-            val subtitles = sources.tracks.map { track ->
-                LocalProxyServer.SubtitleData(track.file, track.label, inferLang(track.label))
-            }
+            val thumbnailsVttUrl = sources.tracks.firstOrNull { it.kind == "thumbnails" }?.file
+            val subtitles = sources.tracks
+                .filter { it.kind != "thumbnails" && it.label.isNotEmpty() }
+                .map { track ->
+                    LocalProxyServer.SubtitleData(track.file, track.label, inferLang(track.label))
+                }
             if (subtitles.isNotEmpty()) {
                 logi("resolveVidTube: subs=${subtitles.size} track(s)")
             }
@@ -385,6 +388,7 @@ class AnikotoExtractors(
                 subtitles = subtitles,
                 headers = seg,
                 iframeUrl = iframeUrl,
+                thumbnailsVttUrl = thumbnailsVttUrl,
             )
         } catch (e: Exception) {
             loge("resolveVidTube: FAILED hoster=$hosterName audio=$audioType", e)

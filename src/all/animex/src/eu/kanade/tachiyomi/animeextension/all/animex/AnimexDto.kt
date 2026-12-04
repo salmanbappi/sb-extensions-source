@@ -161,6 +161,33 @@ data class TrackItem(
 )
 
 @Serializable
+data class GetAnimeRelationsResponse(
+    val data: GetAnimeRelationsData? = null,
+)
+
+@Serializable
+data class GetAnimeRelationsData(
+    val anime: AnimeRelationsNode? = null,
+)
+
+@Serializable
+data class AnimeRelationsNode(
+    val relations: List<LinkedAnimeItem> = emptyList(),
+)
+
+@Serializable
+data class LinkedAnimeItem(
+    val animeId: String? = null,
+    val anilistId: Int = 0,
+    val title: String? = null,
+    val titleEnglish: String? = null,
+    val titleRomaji: String? = null,
+    val relationType: String? = null,
+    val coverImage: CoverImage? = null,
+    val image: String? = null,
+)
+
+@Serializable
 data class ChapterItem(
     val title: String? = null,
     val start: Double? = null,

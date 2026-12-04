@@ -21,9 +21,11 @@ import eu.kanade.tachiyomi.multisrc.anikototheme.TypeFilter
 import eu.kanade.tachiyomi.multisrc.anikototheme.YearFilter
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import org.jsoup.Jsoup
 import java.net.URLEncoder
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Request
+import okhttp3.Response
+import org.jsoup.Jsoup
 
 class AnimeSuge : AnikotoTheme() {
 
@@ -47,6 +49,7 @@ class AnimeSuge : AnikotoTheme() {
     companion object {
         private val epRegex = Regex("/ep-\\d+$")
         private val mangaIdRegex = Regex("""mangaId\s*=\s*(\d+)""")
+        private val bgImageRegex = Regex("""url\(['"]?([^'")]+)['"]?\)""")
     }
 
     // ── VRF Helpers ──────────────────────────────────────────────────────────
@@ -223,6 +226,73 @@ class AnimeSuge : AnikotoTheme() {
         }
     }
 
+    override fun relatedAnimeListRequest(anime: SAnime): Request {
+        val path = if (anime.url.startsWith("/")) anime.url else "/${anime.url}"
+        return GET(baseUrl + path, headers)
+    }
+
+    override fun relatedAnimeListParse(response: Response): List<SAnime> {
+        val doc = response.asJsoup()
+        val seen = mutableSetOf(response.request.url.encodedPath.trimStart('/'))
+        val related = mutableListOf<SAnime>()
+
+        val animeId = doc.selectFirst(".favourite[data-id], [data-id]")?.attr("data-id")
+            ?: mangaIdRegex.find(doc.html())?.groupValues?.get(1)
+        if (!animeId.isNullOrBlank() && doc.selectFirst("#ani-seasons") != null) {
+            runCatching {
+                val ajaxHeaders = headersBuilder()
+                    .set("X-Requested-With", "XMLHttpRequest")
+                    .set("Referer", response.request.url.toString())
+                    .build()
+                client.newCall(GET("$baseUrl/api/seasons/$animeId", ajaxHeaders)).execute().use { res ->
+                    val seasonsJson = json.decodeFromString<EpisodeListResponse>(res.body.string())
+                    if (seasonsJson.result.isNotBlank()) {
+                        Jsoup.parse(seasonsJson.result).select("a.swiper-slide:not(.active)").forEach { el ->
+                            val slug = el.attr("href")
+                                .substringAfter(baseUrl)
+                                .replace(epRegex, "")
+                                .trimStart('/')
+                            val titleText = el.selectFirst("span")?.text()?.trim().orEmpty()
+                            if (slug.isNotBlank() && titleText.isNotBlank() && seen.add(slug)) {
+                                val style = el.selectFirst(".swiper-banner")?.attr("style").orEmpty()
+                                val thumb = bgImageRegex.find(style)?.groupValues?.get(1)
+                                related.add(
+                                    SAnime.create().apply {
+                                        url = slug
+                                        title = titleText
+                                        thumbnail_url = thumb
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        doc.select("div.anime.mini-card a.item").forEach { el ->
+            val slug = el.attr("href")
+                .substringAfter(baseUrl)
+                .replace(epRegex, "")
+                .trimStart('/')
+            val titleText = el.selectFirst("p.name")?.text()?.trim()
+                ?: el.selectFirst("img")?.attr("alt")?.trim().orEmpty()
+            if (slug.isNotBlank() && titleText.isNotBlank() && seen.add(slug)) {
+                val thumb = el.selectFirst("img")?.absUrl("data-src")?.ifEmpty { null }
+                    ?: el.selectFirst("img")?.absUrl("src")
+                related.add(
+                    SAnime.create().apply {
+                        url = slug
+                        title = titleText
+                        thumbnail_url = thumb
+                    },
+                )
+            }
+        }
+
+        return related
+    }
+
     override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
         val slug = anime.url
         val path = if (slug.startsWith("/")) slug else "/$slug"
@@ -271,6 +341,7 @@ class AnimeSuge : AnikotoTheme() {
                 name = title
                 episode_number = num.toFloat()
                 date_upload = (timestamp.toLongOrNull() ?: 0L) * 1000L
+                fillermark = element.hasClass("filler")
                 val scanlatorList = mutableListOf<String>()
                 if (hasSub) scanlatorList.add("Sub")
                 if (hasDub) scanlatorList.add("Dub")
