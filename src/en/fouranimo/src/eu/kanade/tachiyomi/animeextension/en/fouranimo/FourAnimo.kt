@@ -450,12 +450,12 @@ class FourAnimo : Source() {
     }
 
     // ============================ Recommendations =============================
-    fun relatedAnimeListRequest(anime: SAnime): Request {
+    override fun relatedAnimeListRequest(anime: SAnime): Request {
         val url = if (anime.url.startsWith("http")) anime.url else "$baseUrl${anime.url}"
         return GET(url, headers)
     }
 
-    fun relatedAnimeListParse(response: Response): List<SAnime> {
+    override fun relatedAnimeListParse(response: Response): List<SAnime> {
         val doc = response.asJsoup()
         return doc.select(".block_area-realtime li, .film_list-wfeature .flw-item").mapNotNull { el ->
             val titleEl = el.selectFirst(".film-name a") ?: return@mapNotNull null
