@@ -1154,7 +1154,6 @@ class CNCVerseSource(
                     "" to emptyList<String>()
                 }
 
-
                 if (bodyStr.contains("\"statusup\":\"All Done\"") || bodyStr.contains("All Done")) {
                     val cookie = extractCookieFromHeaders(setCookieHeaders).ifEmpty {
                         pollClient.cookieJar.loadForRequest(verifyRequest.url)
@@ -1183,7 +1182,6 @@ class CNCVerseSource(
             }
 
             try {
-
                 val network = Injekt.get<NetworkHelper>()
                 val bypassClient = network.client.newBuilder()
                     .addInterceptor(CloudflareInterceptor(network.client, DEFAULT_USER_AGENT))
