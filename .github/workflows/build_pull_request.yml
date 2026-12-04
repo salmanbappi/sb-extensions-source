@@ -169,9 +169,13 @@ jobs:
           KAISVA: ${{ secrets.KAISVA }}
           TMDB_API: ${{ secrets.TMDB_API }}
         run: |
-          sleep $(( (${{ matrix.chunk.number }} - 1) % 2 * 5 ))
+          sleep $(( (${{ matrix.chunk.number }} - 1) % 2 * 10 ))
           MODULES=$(echo '${{ toJson(matrix.chunk.modules) }}' | jq -r 'join(" ")')
-          ./gradlew $MODULES || (sleep 15 && ./gradlew $MODULES)
+          for attempt in 1 2 3; do
+            ./gradlew $MODULES && exit 0
+            [ "$attempt" -lt 3 ] && sleep $((attempt * 15))
+          done
+          exit 1
 
       - name: Upload APKs (${{ matrix.chunk.number }})
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
