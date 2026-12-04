@@ -13,8 +13,8 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
-import extensions.utils.Source
-import extensions.utils.parseAs
+import keiyoushi.utils.Source
+import keiyoushi.utils.parseAs
 import keiyoushi.utils.addBaseUrlPreference
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSwitchPreference
@@ -50,7 +50,6 @@ class AnimeStream : Source() {
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
     override fun headersBuilder() = super.headersBuilder()
-        .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         .add("Referer", "$baseUrl/")
 
     // ============================== Popular ==============================
@@ -336,7 +335,7 @@ class AnimeStream : Source() {
         val videoList = mutableListOf<Video>()
 
         if (proxy == null) {
-            proxy = LocalProxyServer(client)
+            proxy = LocalProxyServer(client, headers)
         }
         proxy!!.start()
 
@@ -681,7 +680,10 @@ class AnimeStream : Source() {
     }
 }
 
-private class LocalProxyServer(private val client: okhttp3.OkHttpClient) {
+private class LocalProxyServer(
+    private val client: okhttp3.OkHttpClient,
+    private val baseHeaders: Headers,
+) {
     private val executor = Executors.newCachedThreadPool()
     private val running = AtomicBoolean(false)
     private var serverSocket: ServerSocket? = null
@@ -756,9 +758,8 @@ private class LocalProxyServer(private val client: okhttp3.OkHttpClient) {
     }
 
     private fun servePlaylist(targetUrl: String, mediaId: String, output: OutputStream) {
-        val reqHeaders = Headers.Builder()
-            .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-            .add("Referer", "https://anime.uniquestream.net/")
+        val reqHeaders = baseHeaders.newBuilder()
+            .set("Referer", "https://anime.uniquestream.net/")
             .build()
 
         val response = client.newCall(GET(targetUrl, reqHeaders)).execute()
@@ -813,9 +814,8 @@ private class LocalProxyServer(private val client: okhttp3.OkHttpClient) {
     }
 
     private fun serveKey(targetUrl: String, mediaId: String, output: OutputStream) {
-        val reqHeaders = Headers.Builder()
-            .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-            .add("Referer", "https://anime.uniquestream.net/")
+        val reqHeaders = baseHeaders.newBuilder()
+            .set("Referer", "https://anime.uniquestream.net/")
             .add("x-am-media-id", mediaId)
             .build()
 

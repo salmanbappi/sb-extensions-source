@@ -10,10 +10,10 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
-import extensions.utils.Source
-import extensions.utils.asJsoup
+import keiyoushi.utils.Source
+import keiyoushi.utils.asJsoup
+import keiyoushi.utils.parseAs
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Document
@@ -30,12 +30,7 @@ class FlixHub : Source() {
 
     override val supportsLatest = true
 
-    private val myJson = Json {
-        ignoreUnknownKeys = true
-    }
-
     override fun headersBuilder() = super.headersBuilder()
-        .set("User-Agent", "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Mobile Safari/537.36")
         .set("Referer", "$baseUrl/")
         .set("Origin", baseUrl)
 
@@ -65,8 +60,7 @@ class FlixHub : Source() {
                         .build(),
                 ),
             ).execute()
-            val jsonString = response.body.string()
-            val searchResult = myJson.decodeFromString<SearchResponseDto>(jsonString)
+            val searchResult = response.parseAs<SearchResponseDto>()
             val animes = (searchResult.results ?: emptyList())
                 .filter { (it.is_available == true) && !it.watch_url.isNullOrBlank() }
                 .map { dto ->

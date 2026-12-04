@@ -2,11 +2,11 @@ package eu.kanade.tachiyomi.animeextension.en.moviesmod
 
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
-import extensions.utils.asJsoup
+import keiyoushi.utils.asJsoup
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import okhttp3.Cookie
 import okhttp3.FormBody
 import okhttp3.Headers
@@ -15,7 +15,7 @@ import okhttp3.OkHttpClient
 import org.jsoup.nodes.Document
 
 class RedirectorBypasser(private val client: OkHttpClient, private val headers: Headers) {
-    fun bypass(url: String): String? {
+    suspend fun bypass(url: String): String? {
         val lastDoc = client.newCall(GET(url, headers)).execute()
             .let { recursiveDoc(it.asJsoup()) }
 
@@ -30,7 +30,7 @@ class RedirectorBypasser(private val client: OkHttpClient, private val headers: 
         val cookie = Cookie.parse(httpUrl, "$cookieName=$cookieValue")!!
         val headers = headers.newBuilder().set("referer", lastDoc.location()).build()
 
-        val doc = runBlocking(Dispatchers.IO) {
+        val doc = withContext(Dispatchers.IO) {
             MUTEX.withLock {
                 // Mutex to prevent overwriting cookies from parallel requests
                 client.cookieJar.saveFromResponse(httpUrl, listOf(cookie))

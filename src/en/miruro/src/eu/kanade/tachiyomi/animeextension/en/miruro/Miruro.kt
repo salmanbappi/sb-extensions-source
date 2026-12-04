@@ -2,7 +2,6 @@ package eu.kanade.tachiyomi.animeextension.en.miruro
 
 import android.content.SharedPreferences
 import android.util.Base64
-import android.util.Log
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.anilib.AniLib
 import aniyomi.lib.anilib.DescriptionOptions
@@ -23,7 +22,7 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import extensions.utils.Source
+import keiyoushi.utils.Source
 import keiyoushi.utils.LazyMutable
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSwitchPreference
@@ -61,7 +60,7 @@ class Miruro : Source() {
 
     override val supportsLatest = true
 
-    // [preferences] and [handler] are supplied by `extensions.utils.Source`.
+    // [preferences] and [handler] are supplied by `keiyoushi.utils.Source`.
 
     // ────────────────────────────── 5-day trial ──────────────────────────────
     //
@@ -104,7 +103,6 @@ class Miruro : Source() {
     override val client: OkHttpClient =
         super.client.newBuilder()
             .addNetworkInterceptor(MiruroBrowserFingerprintInterceptor())
-            .addNetworkInterceptor(MiruroDebugInterceptor())
             .build()
 
     private val extractor by lazy {
@@ -144,10 +142,8 @@ class Miruro : Source() {
                 .url(homeUrl)
                 .build()
             client.newCall(req).execute().use { resp ->
-                logD { "ensureBaseVisit: $homeUrl → ${resp.code} (${resp.body?.contentLength() ?: -1}B); cookies warmed for ${homeUrl.toHttpUrl().host}" }
             }
         }.onFailure { e ->
-            Log.w(TAG, "ensureBaseVisit: warm-up GET $homeUrl failed: ${e.javaClass.simpleName}: ${e.message}")
         }
     }
 
@@ -160,140 +156,13 @@ class Miruro : Source() {
                 .url(watchUrl)
                 .build()
             client.newCall(req).execute().use { resp ->
-                logD { "ensureWatchPageVisited: $watchUrl → ${resp.code} (${resp.body?.contentLength() ?: -1}B); cookies warmed for ${watchUrl.toHttpUrl().host}" }
             }
         }.onFailure { e ->
-            Log.w(TAG, "ensureWatchPageVisited: warm-up GET $watchUrl failed: ${e.javaClass.simpleName}: ${e.message}")
             // Allow a single retry on the next call if the warm-up failed.
             watchPageWarmed.remove(anilistId)
         }
     }
 
-    /**
-     * Network interceptor that emits structured debug logging for every
-     * request Miruro's [client] makes — the pipe API, the AniList GraphQL
-     * endpoint, and the status-page API.
-     *
-     * **Why this exists:** the previous failure modes (HTTP 403 from the pipe
-     * API, `networkResponse.networkResponse != null` from the CloudScraper
-     * checkpoint-retry leg) leave no breadcrumb in logcat until they surface
-     * as `HttpException` in [MangaScreenModel]. This interceptor pins down
-     * the actual upstream response *before* [OkHttpExtensionsKt.awaitSuccess]
-     * converts it to an exception, capturing the code, response headers, a
-     * body peek (truncated), and a coarse timing mark so issues can be
-     * diagnosed from a logcat paste alone.
-     *
-     * **Output shape (tagged `Miruro`):**
-     * ```
-     * pipe-res 403 Forbidden (583ms) cf_server=N
-     *   url: https://www.miruro.tv/api/secure/pipe?e=(eLen=824)
-     *   resp-headers: Content-Type=text/html | Content-Length=583 | …
-     *   body1: <!DOCTYPE html>…
-     * ```
-     * - 4xx/5xx → `Log.w` (always on — visible without `BuildConfig.DEBUG`).
-     * - 2xx/3xx → `Log.d`.
-     * - `pipe-res`/`anilist-res`/`net-res`: which upstream this is.
-     *
-     * Ordering: registered last in [client]'s network interceptor chain, so it
-     * observes the same Response the rest of the chain consumes (post-fingerprint;
-     * brotli/gzip decompression is handled by aniyomi's `CompressionInterceptor`,
-     * which sits closer to the connection). [MiruroBrowserFingerprintInterceptor]
-     * runs first to shape the request with browser headers before any other
-     * interceptor sees it. (An earlier version had a [ZstdDecompressInterceptor]
-     * between them, but the `zstd-jni` native library was not being packaged into
-     * the extension APK and raised `NoClassDefFoundError` on real Android devices —
-     * removed. The pipe API is now requested with `Accept-Encoding: gzip, deflate, br`
-     * only, and we let the host app's brotli interceptor decompress any `.br`
-     * response transparently. Earlier versions also referenced a `solve_leg=Y`
-     * marker carrying `X-Cloudscraper-Skip: 1` — that header was the internal
-     * retry signal of the old `CloudScraperInterceptor` solve leg, which is no
-     * longer wired into [client]; the marker is retained elsewhere for
-     * diagnostics only.)
-     */
-    private class MiruroDebugInterceptor : Interceptor {
-        override fun intercept(chain: Interceptor.Chain): Response {
-            val request = chain.request()
-            val startedAt = System.nanoTime()
-            val solveLeg = request.header("X-Cloudscraper-Skip") != null
-
-            val isInteresting = request.url.host.endsWith("miruro.", ignoreCase = true) ||
-                request.url.host.endsWith("miruro.com", ignoreCase = true) ||
-                request.url.host.endsWith("anilist.co", ignoreCase = true)
-            if (!isInteresting) return chain.proceed(request)
-
-            val maskedUrl = maskPipeParam(request.url.toString())
-            val cfSkip = if (solveLeg) " solve_leg=Y" else ""
-            val label = labelFor(request.url.host)
-
-            try {
-                val response = chain.proceed(request)
-                val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
-                val code = response.code
-                val server = response.header("Server") ?: ""
-                val cfMitigated = response.header("cf-mitigated")
-                val cfServerFlag = if (server.equals("cloudflare", true) || server.equals("cloudflare-nginx", true)) " cf_server=Y" else " cf_server=N"
-                val mitigatedStr = cfMitigated?.let { " cf_mitigated=$it" } ?: ""
-
-                if (code in 400..599) {
-                    val bodyPeek = runCatching {
-                        response.peekBody(BODY_PEEK_BYTES)
-                            .string()
-                            .take(BODY_PEEK_CHARS)
-                            .replace("\n", "\\n")
-                    }.getOrNull() ?: "<unreadable body>"
-                    Log.w(
-                        TAG,
-                        "$label-res $code ${response.message} (${elapsedMs}ms)$cfSkip$cfServerFlag$mitigatedStr\n" +
-                            "  url: $maskedUrl\n" +
-                            "  resp-headers: ${redactedResponseHeaders(response)}\n" +
-                            "  body1: $bodyPeek",
-                    )
-                } else {
-                    Log.d(
-                        TAG,
-                        "$label-res $code ${response.message} (${elapsedMs}ms)$cfSkip$cfServerFlag$mitigatedStr url=$maskedUrl",
-                    )
-                }
-                return response
-            } catch (e: IOException) {
-                val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
-                Log.w(
-                    TAG,
-                    "$label-iofail (${elapsedMs}ms)$cfSkip url=$maskedUrl err=${e.javaClass.simpleName}: ${e.message}",
-                )
-                throw e
-            }
-        }
-
-        private fun maskPipeParam(url: String): String {
-            val idx = url.indexOf("e=")
-            if (idx < 0) return url
-            val tail = url.substring(idx + 2)
-            val end = tail.indexOf('&').let { if (it < 0) tail.length else it }
-            return url.substring(0, idx + 2) + "(eLen=$end)" + if (end < tail.length) tail.substring(end) else ""
-        }
-
-        private fun labelFor(host: String): String = when {
-            host.endsWith("anilist.co", true) -> "anilist"
-            host.endsWith("miruro.com", true) || host.endsWith("miruro.", true) -> "pipe"
-            else -> "net"
-        }
-
-        private fun redactedResponseHeaders(response: Response): String = response.headers
-            .filterNot { (name, _) ->
-                name.equals("Server", true) || name.equals("cf-mitigated", true)
-            }
-            .joinToString(separator = " | ") { (n, v) ->
-                val vs = if (n.equals("Set-Cookie", true)) "<redacted len=${v.length}>" else v
-                "$n=$vs"
-            }
-
-        companion object {
-            private const val TAG = "Miruro"
-            private const val BODY_PEEK_BYTES = 4_096L
-            private const val BODY_PEEK_CHARS = 256
-        }
-    }
 
     private enum class ConfigFetchState {
         NOT_FETCHED,
@@ -409,26 +278,22 @@ class Miruro : Source() {
         if (!forceRefresh) {
             if (fetchState == ConfigFetchState.FETCHED || fetchState == ConfigFetchState.FETCHING) return
             if (fetchState == ConfigFetchState.FAILED && fetchAttempts >= MAX_FETCH_ATTEMPTS) {
-                logD { "launchConfigFetch: skipping, $fetchAttempts/$MAX_FETCH_ATTEMPTS attempts failed" }
                 return
             }
         }
 
-        logD { "launchConfigFetch: forceRefresh=$forceRefresh, currentState=$fetchState, attempts=$fetchAttempts" }
         fetchState = ConfigFetchState.FETCHING
         if (forceRefresh) fetchAttempts = 0
         configFetchJob?.cancel()
 
         configFetchJob = scope.launch(
             CoroutineExceptionHandler { _, throwable ->
-                Log.e(TAG, "Config fetch failed with exception", throwable)
             },
         ) {
             try {
                 val request = buildPipeRequest("config", "GET")
                 val json = client.newCall(request).await().use { response ->
                     if (!response.isSuccessful) {
-                        Log.w(TAG, "Config endpoint returned ${response.code}, keeping defaults")
                         fetchAttempts++
                         fetchState = ConfigFetchState.FAILED
                         return@launch
@@ -436,7 +301,6 @@ class Miruro : Source() {
                     extractor.decryptResponse(response)
                 }
                 if (json.isEmpty()) {
-                    Log.w(TAG, "Config response was empty, keeping defaults")
                     fetchAttempts++
                     fetchState = ConfigFetchState.FAILED
                     return@launch
@@ -464,16 +328,13 @@ class Miruro : Source() {
                         val newDefault = PREF_PROVIDER_DEFAULT.takeIf { it in visibleNative }
                             ?: visibleNative.firstOrNull()
                             ?: currentProvider
-                        Log.i(TAG, "Preferred provider '$currentProvider' no longer available, resetting to '$newDefault'")
                         preferences.edit().putString(PREF_PROVIDER_KEY, newDefault).apply()
                     }
                 }
 
-                Log.i(TAG, "Fetched site config: ${config.providerOrder.size} providers (${visibleNative.size} visible+native), order=$visibleNative")
 
                 onSuccess?.let { handler.post(it) }
             } catch (e: Exception) {
-                Log.w(TAG, "Failed to fetch config: ${e.message}, keeping defaults")
                 fetchAttempts++
                 fetchState = ConfigFetchState.FAILED
             }
@@ -488,15 +349,12 @@ class Miruro : Source() {
      */
     private fun getConfigSync(): ConfigResponseDto {
         if (fetchState == ConfigFetchState.NOT_FETCHED) {
-            logD { "getConfigSync: state=NOT_FETCHED, attempting prefs load then async fetch" }
             loadConfigFromPrefs()?.let { cached ->
                 configCache = cached
-                logD { "getConfigSync: loaded cached config from prefs (${cached.values.size} providers)" }
             }
             launchConfigFetch()
         }
         val result = configCache.config ?: defaultConfig
-        logD { "getConfigSync: returning ${if (configCache.config != null) "fetched" else "default"} config" }
         return result
     }
 
@@ -506,19 +364,16 @@ class Miruro : Source() {
         if (!forceRefresh) {
             if (mirrorFetchState == ConfigFetchState.FETCHED || mirrorFetchState == ConfigFetchState.FETCHING) return
             if (mirrorFetchState == ConfigFetchState.FAILED && mirrorFetchAttempts >= MAX_FETCH_ATTEMPTS) {
-                logD { "launchMirrorFetch: skipping, $mirrorFetchAttempts/$MAX_FETCH_ATTEMPTS attempts failed" }
                 return
             }
         }
 
-        logD { "launchMirrorFetch: forceRefresh=$forceRefresh, currentState=$mirrorFetchState, attempts=$mirrorFetchAttempts" }
         mirrorFetchState = ConfigFetchState.FETCHING
         if (forceRefresh) mirrorFetchAttempts = 0
         mirrorFetchJob?.cancel()
 
         mirrorFetchJob = scope.launch(
             CoroutineExceptionHandler { _, throwable ->
-                Log.e(TAG, "Mirror fetch failed with exception", throwable)
             },
         ) {
             try {
@@ -526,7 +381,6 @@ class Miruro : Source() {
                     GET("$STATUS_PAGE_API_URL/status-page/miruro"),
                 ).execute().use { response ->
                     if (!response.isSuccessful) {
-                        Log.w(TAG, "Mirror status page returned ${response.code}, keeping defaults")
                         mirrorFetchAttempts++
                         mirrorFetchState = ConfigFetchState.FAILED
                         return@launch
@@ -538,7 +392,6 @@ class Miruro : Source() {
 
                 val websitesGroup = statusPage.publicGroupList.firstOrNull { it.name == "Websites" }
                 if (websitesGroup == null) {
-                    Log.w(TAG, "launchMirrorFetch: no 'Websites' group in status page, keeping defaults")
                     mirrorFetchAttempts++
                     mirrorFetchState = ConfigFetchState.FAILED
                     return@launch
@@ -549,7 +402,6 @@ class Miruro : Source() {
                     GET("$STATUS_PAGE_API_URL/status-page/heartbeat/miruro"),
                 ).execute().use { response ->
                     if (!response.isSuccessful) {
-                        Log.w(TAG, "Mirror heartbeat page returned ${response.code}, using all mirrors without status check")
                         null
                     } else {
                         response.body.string()
@@ -573,7 +425,6 @@ class Miruro : Source() {
                 }
 
                 if (mirrors.isEmpty()) {
-                    Log.w(TAG, "launchMirrorFetch: no UP mirrors found, keeping defaults")
                     mirrorFetchAttempts++
                     mirrorFetchState = ConfigFetchState.FAILED
                     return@launch
@@ -591,18 +442,15 @@ class Miruro : Source() {
                     val newDefault = PREF_MIRROR_DEFAULT.takeIf { it in values }
                         ?: values.firstOrNull()
                         ?: currentMirror
-                    Log.i(TAG, "Preferred mirror '$currentMirror' no longer available, resetting to '$newDefault'")
                     preferences.edit().putString(PREF_MIRROR_KEY, newDefault).apply()
                     // After the trial expires `baseUrl` stays pinned to EXPIRED_BASE_URL;
                     // only the stored preference is refreshed here.
                     if (!isTrialExpired) baseUrl = newDefault
                 }
 
-                Log.i(TAG, "Fetched mirrors: ${mirrors.size} UP mirrors from status page: $entries")
 
                 onSuccess?.let { handler.post(it) }
             } catch (e: Exception) {
-                Log.w(TAG, "Failed to fetch mirrors: ${e.message}, keeping defaults")
                 mirrorFetchAttempts++
                 mirrorFetchState = ConfigFetchState.FAILED
             }
@@ -611,10 +459,8 @@ class Miruro : Source() {
 
     private fun getMirrorsSync(): MirrorCache {
         if (mirrorFetchState == ConfigFetchState.NOT_FETCHED) {
-            logD { "getMirrorsSync: state=NOT_FETCHED, attempting prefs load then async fetch" }
             loadMirrorsFromPrefs()?.let { cached ->
                 mirrorCache = cached
-                logD { "getMirrorsSync: loaded cached mirrors from prefs (${cached.values.size} mirrors)" }
             }
             launchMirrorFetch()
         }
@@ -642,7 +488,6 @@ class Miruro : Source() {
 
         loadEnvFromPrefs()?.let { cached ->
             miruroEnv = cached
-            logD { "launchEnvFetch: loaded cached env (proxyA=${cached.proxyA}, referer=${cached.refererOrigin})" }
         }
 
         scope.launch {
@@ -650,10 +495,8 @@ class Miruro : Source() {
                 .onSuccess { fresh ->
                     miruroEnv = fresh
                     saveEnvToPrefs(fresh)
-                    logD { "launchEnvFetch: refreshed env (proxyA=${fresh.proxyA}, referer=${fresh.refererOrigin})" }
                 }
                 .onFailure { e ->
-                    Log.w(TAG, "launchEnvFetch: env2.js unavailable (${e.message}); keeping ${miruroEnv.proxyA}")
                 }
         }
     }
@@ -682,7 +525,7 @@ class Miruro : Source() {
                 put("proxyKey", env.proxyKey.toHex())
             }
             preferences.edit().putString(PREF_CACHED_ENV_KEY, json.toString()).apply()
-        }.onFailure { logD { "saveEnvToPrefs failed: ${it.message}" } }
+        }
     }
 
     private fun ByteArray.toHex(): String = joinToString("") { (it.toInt() and 0xFF).toString(16).padStart(2, '0') }
@@ -693,7 +536,6 @@ class Miruro : Source() {
             val pc = config.streaming[key]
             pc != null && pc.visible && pc.relationship != "embed"
         }.ifEmpty { configCache.values }
-        logD { "getProviderOrder: ${result.size} providers: $result" }
         return result
     }
 
@@ -703,16 +545,13 @@ class Miruro : Source() {
         try {
             val json = jsonParser.encodeToString(config)
             preferences.edit().putString(PREF_CACHED_CONFIG_KEY, json).apply()
-            logD { "saveConfigToPrefs: persisted config (${json.length} bytes, ${config.providerOrder.size} providers)" }
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to persist config to preferences: ${e.message}")
         }
     }
 
     private fun loadConfigFromPrefs(): ProviderConfigCache? {
         return try {
             val json = preferences.getString(PREF_CACHED_CONFIG_KEY, null) ?: return null
-            logD { "loadConfigFromPrefs: found cached config (${json.length} bytes)" }
             val config = jsonParser.decodeFromString<ConfigResponseDto>(json)
             val (displayNames, entries, values) = buildProviderLists(config)
             ProviderConfigCache(
@@ -722,7 +561,6 @@ class Miruro : Source() {
                 config = config,
             )
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to load cached config from preferences: ${e.message}")
             null
         }
     }
@@ -733,21 +571,17 @@ class Miruro : Source() {
                 CachedMirrorsDto(entries = entries, values = values),
             )
             preferences.edit().putString(PREF_CACHED_MIRRORS_KEY, json).apply()
-            logD { "saveMirrorsToPrefs: persisted mirrors (${entries.size} mirrors)" }
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to persist mirrors to preferences: ${e.message}")
         }
     }
 
     private fun loadMirrorsFromPrefs(): MirrorCache? {
         return try {
             val json = preferences.getString(PREF_CACHED_MIRRORS_KEY, null) ?: return null
-            logD { "loadMirrorsFromPrefs: found cached mirrors (${json.length} bytes)" }
             val cached = jsonParser.decodeFromString<CachedMirrorsDto>(json)
             if (cached.entries.isEmpty() || cached.values.isEmpty()) return null
             MirrorCache(entries = cached.entries, values = cached.values)
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to load cached mirrors from preferences: ${e.message}")
             null
         }
     }
@@ -797,12 +631,6 @@ class Miruro : Source() {
 
     companion object {
         const val PREFIX_SEARCH = "miruro:"
-        private const val TAG = "Miruro"
-
-        private inline fun logD(msg: () -> String) {
-            Log.d(TAG, msg())
-        }
-
         private const val MAX_FETCH_ATTEMPTS = 3
         private const val ANIME_META_CACHE_CAP = 16
         private const val PREF_CACHED_CONFIG_KEY = "cached_config_json"
@@ -1025,16 +853,13 @@ class Miruro : Source() {
             extractor.decryptResponse(response)
         }
         if (json.isBlank()) {
-            logD { "runPipeSearchRequest: empty response from $path" }
             null
         } else {
             val results = parseMediaListFromPipeJson(json)
             val hasNext = extractHasNextPageFromPipeJson(json, perPage)
-            logD { "runPipeSearchRequest: $path returned ${results.size} results, hasNext=$hasNext" }
             results to hasNext
         }
     } catch (e: Exception) {
-        Log.w(TAG, "Pipe search request '$path' failed: ${e.message}, falling back to AniLib")
         null
     }
 
@@ -1134,13 +959,11 @@ class Miruro : Source() {
 
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         if (isTrialExpired) return trialExpiredPage()
-        logD { "getPopularAnime: page=$page" }
         ensureBaseVisit()
         launchConfigFetch()
         val perPage = 20
         val pipeResult = fetchTrendingViaPipe(page, perPage)
         if (pipeResult != null) return toAnimesPage(pipeResult)
-        logD { "getPopularAnime: pipe search/browse returned null — falling back to AniLib" }
         val (mediaList, pageInfo) = AniLib.fetchTrending(client, page = page, perPage = perPage, includeNSFW = preferences.includeNSFW)
             ?: return AnimesPage(emptyList(), false)
         val hasNextPage = pageInfo?.hasNextPage ?: (mediaList.size >= perPage)
@@ -1155,12 +978,10 @@ class Miruro : Source() {
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
         if (isTrialExpired) return trialExpiredPage()
-        logD { "getLatestUpdates: page=$page" }
         ensureBaseVisit()
         val perPage = 20
         val pipeResult = fetchRecentViaPipe(page, perPage)
         if (pipeResult != null) return toAnimesPage(pipeResult)
-        logD { "getLatestUpdates: pipe search/browse returned null — falling back to AniLib" }
         val (mediaList, pageInfo) = AniLib.fetchRecentlyUpdated(client, page = page, perPage = perPage, includeNSFW = preferences.includeNSFW)
             ?: return AnimesPage(emptyList(), false)
         val hasNextPage = pageInfo?.hasNextPage ?: (mediaList.size >= perPage)
@@ -1175,7 +996,6 @@ class Miruro : Source() {
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         if (isTrialExpired) return trialExpiredPage()
-        logD { "getSearchAnime: query='${query.take(80)}', page=$page" }
         ensureBaseVisit()
         if (query.startsWith("https://")) {
             val url = query.toHttpUrl()
@@ -1192,7 +1012,6 @@ class Miruro : Source() {
 
         if (query.startsWith(PREFIX_SEARCH)) {
             val anilistId = query.removePrefix(PREFIX_SEARCH)
-            logD { "getSearchAnime: prefix search for anilistId=$anilistId" }
             val request = buildPipeRequest("info/$anilistId", "GET")
             val jsonObj = client.newCall(request).awaitSuccess().use { response ->
                 JSONObject(extractor.decryptResponse(response))
@@ -1216,10 +1035,8 @@ class Miruro : Source() {
         if (query.isNotEmpty()) {
             val pipeResult = fetchSearchViaPipe(query, page, perPage)
             if (pipeResult != null) {
-                logD { "getSearchAnime: used pipe 'search' for query '${query.take(40)}'" }
                 return toAnimesPage(pipeResult)
             }
-            logD { "getSearchAnime: pipe 'search' returned null — falling back to AniLib" }
             val (mediaList, pageInfo) = AniLib.fetchSearchAnime(client, query = query, page = page, perPage = perPage, includeNSFW = preferences.includeNSFW)
                 ?: return AnimesPage(emptyList(), false)
             val hasNextPage = pageInfo?.hasNextPage ?: (mediaList.size >= perPage)
@@ -1229,10 +1046,8 @@ class Miruro : Source() {
 
         val pipeBrowseResult = fetchBrowseViaPipe(params, page, perPage)
         if (pipeBrowseResult != null) {
-            logD { "getSearchAnime: used pipe 'search/browse' with filters=$params" }
             return toAnimesPage(pipeBrowseResult)
         }
-        logD { "getSearchAnime: pipe 'search/browse' returned null — falling back to AniLib" }
         val mediaFilter = params.toMediaFilter(page = page, perPage = perPage)
         val (mediaList, pageInfo) = AniLib.fetchFilteredMedia(client, mediaFilter, includeNSFW = preferences.includeNSFW)
             ?: return AnimesPage(emptyList(), false)
@@ -1253,7 +1068,6 @@ class Miruro : Source() {
         if (isTrialExpired) return trialExpiredAnime()
         ensureBaseVisit()
         val json = validateResponse(response).use { extractor.decryptResponse(it) }
-        logD { "animeDetailsParse: response length=${json.length}" }
 
         val mediaJson = try {
             val jsonObj = JSONObject(json)
@@ -1271,7 +1085,6 @@ class Miruro : Source() {
             try {
                 AniLib.fetchMediaDetails(client, anilistId, preferences)
             } catch (e: Exception) {
-                logD { "animeDetailsParse: AniLib fetch failed, falling back to pipe data: ${e.message}" }
                 null
             }
         } else {
@@ -1299,7 +1112,6 @@ class Miruro : Source() {
             return buildFromSnapshot(snapshot)
         }
 
-        logD { "animeDetailsParse: using pipe API fallback" }
         val dto = try {
             jsonParser.decodeFromString<AnimeMediaDto>(mediaJson)
         } catch (_: Exception) {
@@ -1451,7 +1263,6 @@ class Miruro : Source() {
         val jsonObj = JSONObject(validateResponse(response).use { extractor.decryptResponse(it) })
 
         val providers = jsonObj.optJSONObject("providers") ?: run {
-            Log.w(TAG, "episodeListParse: no 'providers' object in response")
             return emptyList()
         }
         val preferredProvider = preferences.preferredProvider
@@ -1460,14 +1271,12 @@ class Miruro : Source() {
         val showProvider = preferences.showProviderInScanlator
 
         val anilistId = extractAnilistIdFromPipeRequest(response.request.url.toString())
-        logD { "episodeListParse: anilistId=$anilistId, preferred=$preferredProvider, subType=$preferredSubType, merge=$mergeAcrossProviders" }
 
         // Warm watch page before downstream sources pipe call — see [ensureWatchPageVisited].
         ensureBaseVisit()
         ensureWatchPageVisited(anilistId)
 
         val availableProviders = providers.keys().asSequence().toList()
-        logD { "episodeListParse: available providers from response: $availableProviders" }
         val providerOrder = getProviderOrder()
         val primaryProvider = if (providers.optJSONObject(preferredProvider)?.optJSONObject("episodes") != null) {
             preferredProvider
@@ -1475,13 +1284,11 @@ class Miruro : Source() {
             providerOrder.firstOrNull { it in availableProviders && providers.optJSONObject(it)?.optJSONObject("episodes") != null }
                 ?: availableProviders.firstOrNull { key -> providers.optJSONObject(key)?.optJSONObject("episodes") != null }
                 ?: run {
-                    Log.w(TAG, "episodeListParse: no provider has episodes, returning empty list")
                     return emptyList()
                 }
         }
 
         if (primaryProvider != preferredProvider) {
-            logD { "episodeListParse: preferred '$preferredProvider' has no episodes, fell back to '$primaryProvider'" }
         }
 
         val crossProviderMap = mutableMapOf<Float, MutableMap<String, MutableMap<String, String>>>()
@@ -1596,7 +1403,6 @@ class Miruro : Source() {
                                     }
                                 }
                             } catch (e: Exception) {
-                                logD { "episodeListParse: fetchMediaDetails failed, trying fallback schedule: ${e.message}" }
                                 AniLib.fetchAiringSchedule(client, anilistId, preferences).schedule.also { schedule ->
                                     if (schedule.isNotEmpty()) {
                                         getOrCreateMeta(anilistId).airingSchedule = schedule
@@ -1614,7 +1420,6 @@ class Miruro : Source() {
                         try {
                             AniLib.fetchEpisodeTitles(client, anilistId, preferences)
                         } catch (e: Exception) {
-                            logD { "episodeListParse: ani.zip title fetch failed: ${e.message}" }
                             null
                         }
                     } else {
@@ -1627,7 +1432,6 @@ class Miruro : Source() {
                         try {
                             AniLib.fetchFillerData(client, anilistId, preferences)
                         } catch (e: Exception) {
-                            logD { "episodeListParse: AniFiller fetch failed: ${e.message}" }
                             null
                         }
                     } else {
@@ -1747,7 +1551,6 @@ class Miruro : Source() {
             }
         }
 
-        logD { "episodeListParse: ${result.size} episodes, sort=${preferences.episodeSortOrder}, filler=${preferences.fillerDisplayMode}" }
         return result
     }
 
@@ -1897,7 +1700,6 @@ class Miruro : Source() {
         val defaultSubType = episodeData?.optString("defaultSubType", "sub") ?: "sub"
         val fallbackProvidersObj = episodeData?.optJSONObject("fallbackProviders")
         val anilistId = episodeData?.optString("anilistId", "") ?: ""
-        logD { "videoListParse: provider=$provider, defaultSubType=$defaultSubType, hasSubTypes=${subTypesObj != null}, hasFallbacks=${fallbackProvidersObj != null}" }
 
         val videos = mutableListOf<Video>()
 
@@ -1909,7 +1711,6 @@ class Miruro : Source() {
             primaryEpisodeId,
             anilistId,
         )
-        logD { "videoListParse: ${primaryVideos.size} primary streams (subType=$defaultSubType, provider=$provider)" }
         videos.addAll(primaryVideos)
 
         if (preferences.includeAllSubTypes && subTypesObj != null && subTypesObj.length() > 1) {
@@ -1920,7 +1721,6 @@ class Miruro : Source() {
                 if (subEpId.isEmpty()) continue
                 requests.add(subTypeKey to subEpId)
             }
-            logD { "videoListParse: fetching ${requests.size} additional sub-types: ${requests.map { it.first }}" }
 
             videos.addAll(
                 requests.parallelCatchingFlatMapBlocking { (subTypeKey, subEpId) ->
@@ -1940,7 +1740,6 @@ class Miruro : Source() {
             val shouldFetchFallbacks = preferences.includeAllProviders || videos.isEmpty()
             if (shouldFetchFallbacks) {
                 val reason = if (videos.isEmpty()) "primary returned no videos" else "include all providers is enabled"
-                logD { "videoListParse: fetching ${fallbackProvidersObj.length()} fallback providers ($reason)" }
                 val fallbackResults = fallbackProvidersObj.keys().asSequence().toList().parallelCatchingFlatMapBlocking { fbProvider ->
                     val fbSubTypes = fallbackProvidersObj.optJSONObject(fbProvider) ?: return@parallelCatchingFlatMapBlocking emptyList()
                     val fbRequests = mutableListOf<Pair<String, String>>()
@@ -1949,7 +1748,6 @@ class Miruro : Source() {
                         if (fbEpId.isEmpty()) continue
                         fbRequests.add(subTypeKey to fbEpId)
                     }
-                    logD { "videoListParse: trying fallback provider '$fbProvider' with ${fbRequests.size} sub-types" }
                     fbRequests.parallelCatchingFlatMapBlocking { (subTypeKey, fbEpId) ->
                         val query = buildPipeQuery(
                             "episodeId" to fbEpId,
@@ -1961,21 +1759,16 @@ class Miruro : Source() {
                                 extractor.parseStreamsFromResponse(resp, subTypeKey, fbProvider, fbEpId, anilistId)
                             }
                         } catch (e: Exception) {
-                            Log.w(TAG, "videoListParse: fallback provider '$fbProvider' sub-type '$subTypeKey' failed: ${e.message}")
                             emptyList()
                         }
                     }
                 }
                 if (fallbackResults.isNotEmpty()) {
-                    logD { "videoListParse: fallback providers returned ${fallbackResults.size} videos" }
                     videos.addAll(fallbackResults)
-                } else {
-                    Log.w(TAG, "videoListParse: all fallback providers returned no videos")
                 }
             }
         }
 
-        logD { "videoListParse: returning ${videos.size} total videos" }
         return videos
     }
 
@@ -1992,10 +1785,8 @@ class Miruro : Source() {
         if (!includeAllProviders) {
             val providerFiltered = working.filter { it.videoTitle.contains(providerName) }
             if (providerFiltered.isNotEmpty()) {
-                logD { "video.sort: provider filter: ${working.size} → ${providerFiltered.size} (preferred=$providerName)" }
                 working = providerFiltered
             } else {
-                logD { "video.sort: provider filter matched nothing (preferred=$providerName), keeping all ${working.size} videos" }
             }
         }
 
@@ -2006,7 +1797,6 @@ class Miruro : Source() {
         }
 
         if (filtered.isEmpty()) {
-            logD { "video.sort: streamType='$streamTypePref' filtered out all ${working.size} videos, returning unfiltered by stream type" }
             return working
         }
 
@@ -2025,7 +1815,6 @@ class Miruro : Source() {
                     }
                 },
         )
-        logD { "video.sort: $size → ${working.size} after provider filter → ${filtered.size} after streamType='$streamTypePref' filter → ${sorted.size} sorted (quality=$quality, provider=$providerName, subType=$subTypeLabel, includeAll=$includeAllProviders)" }
         return sorted
     }
 
@@ -2061,7 +1850,6 @@ class Miruro : Source() {
         val episodeData = try {
             JSONObject(episode.url)
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to parse episode URL data: ${e.message}")
             return baseUrl
         }
         val anilistId = episodeData.optInt("anilistId", 0)
@@ -2075,7 +1863,6 @@ class Miruro : Source() {
     // ============================== Preferences ==============================
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
-        logD { "setupPreferenceScreen: fetchState=$fetchState, cacheProviders=${configCache.values}" }
         getConfigSync()
         getMirrorsSync()
 
@@ -2087,7 +1874,6 @@ class Miruro : Source() {
             default = PREF_MIRROR_DEFAULT,
             summary = "%s",
             onChange = { pref, value ->
-                logD { "Mirror changed: $baseUrl → $value, invalidating config cache" }
                 // The preference itself is persisted by the ListPreference; keep the
                 // in-memory [baseUrl] pinned to EXPIRED_BASE_URL once the trial ends.
                 if (!isTrialExpired) baseUrl = value
@@ -2108,7 +1894,6 @@ class Miruro : Source() {
         screen.addPreference(mirrorPref)
 
         launchMirrorFetch(onSuccess = {
-            logD { "setupPreferenceScreen: async mirror fetch completed, updating mirror pref (${mirrorCache.entries.size} entries)" }
             mirrorPref.entries = mirrorCache.entries.toTypedArray()
             mirrorPref.entryValues = mirrorCache.values.toTypedArray()
             mirrorPref.summary = preferences.preferredMirror
@@ -2129,7 +1914,6 @@ class Miruro : Source() {
         screen.addPreference(providerPref)
 
         launchConfigFetch(onSuccess = {
-            logD { "setupPreferenceScreen: async fetch completed, updating provider pref (${configCache.entries.size} entries)" }
             providerPref.entries = configCache.entries.toTypedArray()
             providerPref.entryValues = configCache.values.toTypedArray()
             val currentProvider = preferences.preferredProvider
@@ -2294,7 +2078,6 @@ class Miruro : Source() {
             val query = payload.optJSONObject("query") ?: return null
             query.optInt("anilistId", -1).takeIf { it > 0 }
         } catch (e: Exception) {
-            logD { "Failed to extract anilistId from pipe URL: ${e.message}" }
             null
         }
     }
@@ -2311,7 +2094,6 @@ class Miruro : Source() {
             if (epDataStr.isEmpty()) return null
             JSONObject(epDataStr)
         } catch (e: Exception) {
-            logD { "Failed to extract episode data from pipe URL: ${e.message}" }
             null
         }
     }
@@ -2322,7 +2104,6 @@ class Miruro : Source() {
         query: JSONObject = JSONObject(),
         body: JSONObject = JSONObject(),
     ): Request {
-        logD { "buildPipeRequest: $method $path, queryKeys=${query.keys().asSequence().toList()}" }
         val payload = JSONObject().apply {
             put("path", path)
             put("method", method)
@@ -2385,12 +2166,10 @@ class Miruro : Source() {
     private fun validateResponse(response: Response): Response {
         val code = response.code
         if (code == 444) {
-            Log.w(TAG, "validateResponse: HTTP 444 — provider does not have this content")
             response.close()
             throw IOException("Provider does not have this content")
         }
         if (code >= 500) {
-            Log.w(TAG, "validateResponse: HTTP $code — server error")
             response.close()
             throw IOException("Series not yet available (HTTP $code)")
         }

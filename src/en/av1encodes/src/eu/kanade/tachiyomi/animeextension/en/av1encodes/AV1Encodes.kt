@@ -2,7 +2,6 @@ package eu.kanade.tachiyomi.animeextension.en.av1encodes
 
 import android.net.Uri
 import android.os.SystemClock
-import android.util.Log
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -16,8 +15,8 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.network.awaitSuccess
-import extensions.utils.Source
-import extensions.utils.UrlUtils
+import keiyoushi.utils.Source
+import keiyoushi.utils.UrlUtils
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.parallelMapNotNullBlocking
@@ -70,7 +69,6 @@ class AV1Encodes : Source() {
     private val metadataFetcher by lazy { EpisodeMetadataFetcher(network.client, json) }
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .set("User-Agent", DESKTOP_UA)
         .set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7")
         .set("Accept-Language", "en-US,en;q=0.9")
         .set("Sec-Ch-Ua", "\"Chromium\";v=\"124\", \"Google Chrome\";v=\"124\"")
@@ -83,8 +81,7 @@ class AV1Encodes : Source() {
         .set("Upgrade-Insecure-Requests", "1")
         .set("Referer", "$baseUrl/")
 
-    private fun getVideoHeaders(): Headers = Headers.Builder()
-        .set("User-Agent", DESKTOP_UA)
+    private fun getVideoHeaders(): Headers = super.headersBuilder()
         .set("Referer", "$baseUrl/")
         .build()
 
@@ -297,14 +294,11 @@ class AV1Encodes : Source() {
             }
         }
 
-        Log.d(TAG, "searchAnimeRequest: sort=$sortValue type=$typeValue genre=$genreValue")
-
         // Genre takes priority — uses path-based route
         // With this:
         val url = "$baseUrl/anime".toHttpUrl().newBuilder()
             .addQueryParameter("page", page.toString())
         if (genreValue.isNotBlank()) {
-            Log.d(TAG, "searchAnimeRequest: routing to /anime?genres=$genreValue&page=$page")
             url.addQueryParameter("genres", genreValue)
         }
         if (sortValue.isNotBlank()) url.addQueryParameter("sort", sortValue)
@@ -317,7 +311,6 @@ class AV1Encodes : Source() {
         val url = response.request.url
         val path = url.encodedPath
         val hasQueryParams = url.querySize > 0
-        Log.d(TAG, "searchAnimeParse: path=$path fullUrl=$url hasQueryParams=$hasQueryParams")
         return when {
             // Search page uses card layout
             path == "/search" -> parseCardList(doc)
@@ -390,7 +383,6 @@ class AV1Encodes : Source() {
             }.distinctBy { it.url }
         }
 
-        Log.d(TAG, "parseCardList: found ${animes.size} animes")
         val hasNextPage = doc.selectFirst(
             ".pagination a[rel=next], .pagination .next:not(.disabled), " +
                 "nav.pagination a:contains(Next), [aria-label=Next page]",
@@ -542,14 +534,12 @@ class AV1Encodes : Source() {
         val doc = Jsoup.parse(response.bodyString())
         val urlPath = response.request.url.encodedPath
         val slug = urlPath.split("/").last { it.isNotBlank() }
-        Log.d(TAG, "episodeListParse: slug=$slug quality=$prefQuality")
 
         val seasons = doc.select(".season-tab[data-season], .season-option[data-season], [data-season]")
             .map { it.attr("data-season") }
             .filter { it.isNotBlank() }
             .distinct()
             .ifEmpty { listOf("1") }
-        Log.d(TAG, "episodeListParse: seasons=$seasons")
 
         val episodeNumberRegex = Regex("""E(\d+)""", RegexOption.IGNORE_CASE)
         val qualityList = listOf(prefQuality) + QUALITY_VALUES.filter { it != prefQuality }
@@ -559,26 +549,22 @@ class AV1Encodes : Source() {
             for (quality in qualityList) {
                 val encodedRes = URLEncoder.encode(quality, "UTF-8").replace("+", "%20")
                 val epPageUrl = "$baseUrl/episodes/$slug/$season/$encodedRes"
-                Log.d(TAG, "episodeListParse: fetching episodes page → $epPageUrl")
 
                 val epHtml = try {
                     client.newCall(
                         GET(epPageUrl, headers.newBuilder().set("Referer", "$baseUrl/anime/$slug").build()),
                     ).awaitSuccess().bodyString()
-                } catch (e: Exception) {
-                    Log.w(TAG, "episodeListParse: failed for $epPageUrl: ${e.message}")
+                } catch (_: Exception) {
                     continue
                 }
 
                 if (epHtml.contains("Access Blocked")) {
-                    Log.w(TAG, "episodeListParse: access blocked for $epPageUrl")
                     continue
                 }
 
                 if (epHtml.trim().startsWith("[")) {
                     val items = runCatching { epHtml.parseAs<List<EpisodeItem>>() }.getOrNull()
                     if (!items.isNullOrEmpty()) {
-                        Log.d(TAG, "episodeListParse: JSON array found ${items.size} episodes")
                         return@parallelCatchingFlatMapBlocking items.map { item ->
                             val fn = Uri.decode(item.href.substringBefore("?").substringAfterLast("/"))
                             val epNum = if (item.num > 0) item.num else parseEpisodeNumberOnly(fn).toInt()
@@ -591,7 +577,6 @@ class AV1Encodes : Source() {
 
                 val epDoc = Jsoup.parse(epHtml)
                 val downloadLinks = epDoc.select("a[href*='/download/']")
-                Log.d(TAG, "episodeListParse: found ${downloadLinks.size} download links for season $season (quality $quality)")
 
                 if (downloadLinks.isNotEmpty()) {
                     return@parallelCatchingFlatMapBlocking downloadLinks.mapIndexed { idx, link ->
@@ -612,7 +597,6 @@ class AV1Encodes : Source() {
 
                 val filenames = extractFilenames(epHtml)
                 if (filenames.isNotEmpty()) {
-                    Log.d(TAG, "episodeListParse: regex found ${filenames.size} filenames")
                     return@parallelCatchingFlatMapBlocking filenames.mapIndexed { idx, filename ->
                         val encodedFilename = URLEncoder.encode(filename, "UTF-8").replace("+", "%20")
                         val epNum = extractEpisodeNumber(filename, filename, idx + 1)
@@ -784,7 +768,6 @@ class AV1Encodes : Source() {
                 ).awaitSuccess().bodyString().parseAs<DdlResponse>().takeIf { it.success }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                Log.w(TAG, "extractAllVideos: legacy DDL lookup failed: ${e.message}")
                 null
             }
         } else {
@@ -844,7 +827,6 @@ class AV1Encodes : Source() {
             throw IOException("The download page did not provide a playable video. Open the episode in WebView and retry.")
         }
         cachedPlayback = Triple(cacheKey, SystemClock.elapsedRealtime(), result)
-        Log.d(TAG, "extractAllVideos: returning ${result.size} videos")
         result
     }
 
@@ -903,7 +885,6 @@ class AV1Encodes : Source() {
         while (true) {
             checkWebsiteVerification(doc)
             val state = doc.selectFirst("#main-content[data-state]")?.attr("data-state").orEmpty()
-            Log.d(TAG, "loadDownloadPage: state=$state adChecks=$adChecks reloads=$reloads")
             when (state) {
                 "adcheck" -> {
                     if (++adChecks > MAX_ADCHECK_SUBMITS) throw IOException("The download verification failed. Allow website cookies in WebView and retry.")
@@ -957,7 +938,6 @@ class AV1Encodes : Source() {
                 .distinct()
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            Log.w(TAG, "streamUrls: player extraction failed: ${e.message}")
             emptyList()
         }
     }
@@ -990,8 +970,7 @@ class AV1Encodes : Source() {
                 target = next
             }
             null
-        } catch (e: IOException) {
-            Log.w(TAG, "resolveRedirect: ${e.message}")
+        } catch (_: IOException) {
             null
         }
     }
@@ -1181,14 +1160,11 @@ class AV1Encodes : Source() {
     // ══════════════════════════════════════════════════════════════════════════
 
     companion object {
-        private const val TAG = "AV1Encodes"
         private const val PLAYBACK_CACHE_MS = 60_000L
         private const val DOWNLOAD_PREPARE_DELAY_MS = 5_000L
         private const val MAX_PREPARE_RELOADS = 6
         private const val MAX_ADCHECK_SUBMITS = 2
         private const val MAX_REDIRECTS = 8
         private const val HTML_PEEK_BYTES = 512L
-        private const val DESKTOP_UA =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
     }
 }

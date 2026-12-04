@@ -20,10 +20,10 @@ import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import extensions.utils.Source
-import extensions.utils.addListPreference
-import extensions.utils.getPreferencesLazy
-import extensions.utils.parseAs
+import keiyoushi.utils.Source
+import keiyoushi.utils.addListPreference
+import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.parseAs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -61,7 +61,6 @@ class Oneshows :
     }
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         .add("Referer", "$baseUrl/")
         .add("Accept", "application/json, text/plain, */*")
 
@@ -287,10 +286,9 @@ class Oneshows :
         val hosters = mutableListOf<Hoster>()
 
         // 1. Direct Vidrock Sub-Servers (Nova, Atlas, Astra, Orion, etc.)
-        val vidrockHeaders = Headers.Builder()
-            .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-            .add("Referer", "https://vidrock.to/")
-            .add("Origin", "https://vidrock.to")
+        val vidrockHeaders = super.headersBuilder()
+            .set("Referer", "https://vidrock.to/")
+            .set("Origin", "https://vidrock.to")
             .build()
 
         try {
@@ -320,11 +318,10 @@ class Oneshows :
 
         // 3. 1shows Embedded Site Providers
         try {
-            val providerHeaders = Headers.Builder()
-                .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                .add("Referer", "https://www.1shows.bz/")
-                .add("Origin", "https://www.1shows.bz")
-                .add("Accept", "application/json, text/plain, */*")
+            val providerHeaders = super.headersBuilder()
+                .set("Referer", "https://www.1shows.bz/")
+                .set("Origin", "https://www.1shows.bz")
+                .set("Accept", "application/json, text/plain, */*")
                 .build()
             val req = GET("https://api.viduki.net/embed_providers?site=1shows", providerHeaders)
             val res = network.client.newCall(req).execute()
@@ -407,9 +404,8 @@ class Oneshows :
 
         // Multi-source Subtitle Resolution
         if (id.isNotBlank()) {
-            val subHeaders = Headers.Builder()
-                .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                .add("Referer", "https://vidrock.to/")
+            val subHeaders = super.headersBuilder()
+                .set("Referer", "https://vidrock.to/")
                 .build()
 
             // 1. SubVdrk
@@ -433,9 +429,8 @@ class Oneshows :
                 } else {
                     "https://vidfast.vc/wyzie?id=$id&season=$season&episode=$ep"
                 }
-                val wyzieHeaders = Headers.Builder()
-                    .add("User-Agent", "Mozilla/5.0")
-                    .add("Referer", "https://vidfast.vc/")
+                val wyzieHeaders = super.headersBuilder()
+                    .set("Referer", "https://vidfast.vc/")
                     .build()
                 val subReq = GET(wyzieUrl, wyzieHeaders)
                 val subRes = network.client.newCall(subReq).execute()
@@ -494,10 +489,9 @@ class Oneshows :
 
     // ============================ Provider: Vidrock ========================
     private suspend fun extractSingleVidrock(serverName: String, vPath: String, subTracks: List<Track>): List<Video> {
-        val vidrockHeaders = Headers.Builder()
-            .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-            .add("Referer", "https://vidrock.to/")
-            .add("Origin", "https://vidrock.to")
+        val vidrockHeaders = super.headersBuilder()
+            .set("Referer", "https://vidrock.to/")
+            .set("Origin", "https://vidrock.to")
             .build()
 
         val hosts = listOf("vidrock.to", "vidrock.ru")
@@ -586,11 +580,10 @@ class Oneshows :
 
     // ============================ Provider: MoviesAPI ========================
     private suspend fun extractMoviesApi(vPath: String, subTracks: List<Track>): List<Video> {
-        val apiHeaders = Headers.Builder()
-            .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-            .add("Referer", "https://moviesapi.to/")
-            .add("Origin", "https://moviesapi.to")
-            .add("x-player-key", "3a67e8866ae1d2bb9e81fe7f73315a56eb3bdf5e3e755c7554c8be6910aa6b13")
+        val apiHeaders = super.headersBuilder()
+            .set("Referer", "https://moviesapi.to/")
+            .set("Origin", "https://moviesapi.to")
+            .set("x-player-key", "3a67e8866ae1d2bb9e81fe7f73315a56eb3bdf5e3e755c7554c8be6910aa6b13")
             .build()
 
         return try {
@@ -600,9 +593,8 @@ class Oneshows :
             val dto = res.parseAs<VidoraResponseDto>(json)
             val streamUrl = dto.sources?.firstOrNull()?.url ?: return emptyList()
 
-            val streamHeaders = Headers.Builder()
-                .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                .add("Referer", "https://moviesapi.to/")
+            val streamHeaders = super.headersBuilder()
+                .set("Referer", "https://moviesapi.to/")
                 .build()
 
             playlistUtils.extractFromHls(
@@ -627,16 +619,14 @@ class Oneshows :
         val embedUri = Uri.parse(embedUrl)
         val embedHost = embedUri.host ?: "vidfast.vc"
 
-        val embedHeaders = Headers.Builder()
-            .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-            .add("Referer", "https://www.1shows.bz/")
-            .add("Origin", "https://www.1shows.bz")
+        val embedHeaders = super.headersBuilder()
+            .set("Referer", "https://www.1shows.bz/")
+            .set("Origin", "https://www.1shows.bz")
             .build()
 
-        val videoHeaders = Headers.Builder()
-            .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-            .add("Referer", "https://$embedHost/")
-            .add("Origin", "https://$embedHost")
+        val videoHeaders = super.headersBuilder()
+            .set("Referer", "https://$embedHost/")
+            .set("Origin", "https://$embedHost")
             .build()
 
         return try {
@@ -664,16 +654,14 @@ class Oneshows :
         val embedUri = Uri.parse(embedUrl)
         val embedHost = embedUri.host ?: "1shows.bz"
 
-        val embedHeaders = Headers.Builder()
-            .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-            .add("Referer", "https://www.1shows.bz/")
-            .add("Origin", "https://www.1shows.bz")
+        val embedHeaders = super.headersBuilder()
+            .set("Referer", "https://www.1shows.bz/")
+            .set("Origin", "https://www.1shows.bz")
             .build()
 
-        val videoHeaders = Headers.Builder()
-            .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-            .add("Referer", "https://$embedHost/")
-            .add("Origin", "https://$embedHost")
+        val videoHeaders = super.headersBuilder()
+            .set("Referer", "https://$embedHost/")
+            .set("Origin", "https://$embedHost")
             .build()
 
         return try {

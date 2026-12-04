@@ -1,7 +1,6 @@
 package eu.kanade.tachiyomi.animeextension.en.gotaku
 
 import android.content.SharedPreferences
-import android.util.Log
 import android.util.LruCache
 import androidx.preference.MultiSelectListPreference
 import androidx.preference.PreferenceScreen
@@ -20,11 +19,11 @@ import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import extensions.utils.Source
-import extensions.utils.addListPreference
-import extensions.utils.addSwitchPreference
-import extensions.utils.getListPreference
-import extensions.utils.parseAs
+import keiyoushi.utils.Source
+import keiyoushi.utils.addListPreference
+import keiyoushi.utils.addSwitchPreference
+import keiyoushi.utils.getListPreference
+import keiyoushi.utils.parseAs
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -109,7 +108,6 @@ class Gotaku : Source() {
             val source = it.body.source()
             source.request((limit + 1).toLong())
             if (source.buffer.size > limit) {
-                Log.w(TAG, "Oversized body (${it.body.contentLength()}B) — refusing")
                 return@use null
             }
             source.readByteArray()
@@ -192,13 +190,11 @@ class Gotaku : Source() {
             statusCode = response.code
             response.readBodyBounded(MAX_API_BODY_BYTES)
         } catch (e: Exception) {
-            Log.w(TAG, "decryptApiCall request failed: $finalUrl", e)
             null
         }
 
         if (statusCode == HTTP_UPGRADE_REQUIRED) {
             if (isRetry) return null
-            Log.w(TAG, "Site rejected build k=$version with 426 for $finalUrl. Resyncing credentials...")
             val refreshed = sync.sync(force = true, replaceStored = true)
             if (refreshed != null && refreshed != creds) {
                 return decryptApiCall(url, referer, isRetry = true)
@@ -211,13 +207,11 @@ class Gotaku : Source() {
             if (decrypted != null) {
                 return decrypted
             }
-            Log.w(TAG, "decryptInfo failed for $finalUrl with version=$version. Triggering sync...")
             val newCreds = sync.sync(force = true, replaceStored = true)
             if (!isRetry && newCreds != null && newCreds != creds) {
                 return decryptApiCall(url, referer, isRetry = true)
             }
         } else {
-            Log.w(TAG, "decryptApiCall got no usable body for $finalUrl (status=$statusCode)")
         }
 
         return null
@@ -672,7 +666,6 @@ class Gotaku : Source() {
     ): List<Video> = try {
         extractViaHttpImpl(embedUrl, watchReferer, embedDto, hoster)
     } catch (e: Exception) {
-        Log.w(TAG, "extractViaHttp failed: $embedUrl", e)
         emptyList()
     }
 
@@ -788,7 +781,6 @@ class Gotaku : Source() {
     ): List<Video> = try {
         extractDownloadImpl(epId, type, watchReferer, hoster)
     } catch (e: Exception) {
-        Log.w(TAG, "extractDownload failed: epId=$epId type=$type", e)
         emptyList()
     }
 
@@ -1035,7 +1027,6 @@ class Gotaku : Source() {
         private const val MAX_API_BODY_BYTES = 8 * 1024 * 1024
         private const val HTTP_UPGRADE_REQUIRED = 426
         private const val CREDENTIAL_REFRESH_INTERVAL_MS = 30L * 60 * 1000
-        private const val TAG = "Gotaku"
 
         private fun releaseCredentialLoop(
             futureRef: AtomicReference<ScheduledFuture<*>?>,
@@ -1043,7 +1034,6 @@ class Gotaku : Source() {
         ) {
             futureRef.get()?.cancel(false)
             executor.shutdownNow()
-            Log.d(TAG, "Credential refresh loop released")
         }
 
         private const val MAX_HTML_BODY_BYTES = 2 * 1024 * 1024
