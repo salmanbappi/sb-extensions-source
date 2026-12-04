@@ -20,16 +20,15 @@ import eu.kanade.tachiyomi.lib.vidmolyextractor.VidMolyExtractor
 import eu.kanade.tachiyomi.lib.voeextractor.VoeExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
+import extensions.utils.UrlUtils
 import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.Source
-import keiyoushi.utils.UrlUtils
 import keiyoushi.utils.parseAs
 import kotlinx.serialization.Serializable
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
-import java.net.URLEncoder
 import java.net.URLEncoder
 import kotlin.time.Duration.Companion.seconds
 
