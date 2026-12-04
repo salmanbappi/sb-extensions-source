@@ -23,6 +23,7 @@ import eu.kanade.tachiyomi.lib.streamwishextractor.StreamWishExtractor
 import eu.kanade.tachiyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
+import java.net.URLDecoder
 import keiyoushi.utils.Source
 import keiyoushi.utils.parallelCatchingFlatMap
 import kotlinx.serialization.json.Json
@@ -40,7 +41,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Element
-import java.net.URLDecoder
 
 class Toonhub4u :
     Source(),

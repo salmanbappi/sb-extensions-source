@@ -1,12 +1,12 @@
 package eu.kanade.tachiyomi.animeextension.en.miruro
 
 import eu.kanade.tachiyomi.network.GET
+import java.util.concurrent.TimeUnit
 import keiyoushi.utils.decodeHex
 import okhttp3.Headers
 import okhttp3.OkHttpClient
 import org.json.JSONObject
 import org.json.JSONTokener
-import java.util.concurrent.TimeUnit
 
 /**
  * Miruro's runtime frontend configuration, published by the site at

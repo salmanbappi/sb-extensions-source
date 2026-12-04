@@ -17,16 +17,16 @@ import eu.kanade.tachiyomi.lib.streamtapeextractor.StreamTapeExtractor
 import eu.kanade.tachiyomi.lib.streamwishextractor.StreamWishExtractor
 import eu.kanade.tachiyomi.lib.unpacker.autoUnpacker
 import eu.kanade.tachiyomi.network.GET
+import java.net.URLEncoder
 import keiyoushi.utils.Source
-import keiyoushi.utils.asJsoup
 import keiyoushi.utils.addListPreference
+import keiyoushi.utils.asJsoup
 import okhttp3.FormBody
 import okhttp3.Headers
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
-import java.net.URLEncoder
 
 class Vegamovies : Source() {
 

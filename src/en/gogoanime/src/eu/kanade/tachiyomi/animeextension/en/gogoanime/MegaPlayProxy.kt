@@ -2,13 +2,13 @@ package eu.kanade.tachiyomi.animeextension.en.gogoanime
 
 import android.util.Base64
 import eu.kanade.tachiyomi.animesource.model.Video
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.InputStream
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.Executors
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 /**
  * Minimal local HLS relay for the MegaPlay (HD-1) CDN.

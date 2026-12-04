@@ -3,9 +3,9 @@ package eu.kanade.tachiyomi.lib.doodextractor
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
+import java.net.URI
 import okhttp3.Headers
 import okhttp3.OkHttpClient
-import java.net.URI
 
 class DoodExtractor(private val client: OkHttpClient) {
 

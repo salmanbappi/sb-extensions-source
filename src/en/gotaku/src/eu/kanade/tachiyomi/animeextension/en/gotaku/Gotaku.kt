@@ -19,18 +19,6 @@ import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import keiyoushi.utils.Source
-import keiyoushi.utils.addListPreference
-import keiyoushi.utils.addSwitchPreference
-import keiyoushi.utils.getListPreference
-import keiyoushi.utils.parseAs
-import okhttp3.Headers
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
-import org.jsoup.Jsoup
-import org.nanohttpd.protocols.http.NanoHTTPD
 import java.lang.ref.WeakReference
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
@@ -41,7 +29,19 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import keiyoushi.utils.Source
+import keiyoushi.utils.addListPreference
+import keiyoushi.utils.addSwitchPreference
+import keiyoushi.utils.getListPreference
+import keiyoushi.utils.parseAs
 import kotlin.math.roundToInt
+import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import org.jsoup.Jsoup
+import org.nanohttpd.protocols.http.NanoHTTPD
 
 class Gotaku : Source() {
 

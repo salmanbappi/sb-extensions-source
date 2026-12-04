@@ -17,6 +17,11 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import extensions.utils.toRequestBody
+import java.io.IOException
+import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.UUID
 import keiyoushi.utils.Source
 import keiyoushi.utils.addEditTextPreference
 import keiyoushi.utils.addSwitchPreference
@@ -49,11 +54,6 @@ import okhttp3.Response
 import org.apache.commons.text.StringSubstitutor
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
-import java.io.IOException
-import java.net.URLEncoder
-import java.text.SimpleDateFormat
-import java.util.Locale
-import java.util.UUID
 
 @Serializable(with = ItemTypeSerializer::class)
 enum class ItemType {

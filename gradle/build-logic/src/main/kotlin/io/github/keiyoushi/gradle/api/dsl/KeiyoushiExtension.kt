@@ -2,11 +2,11 @@ package io.github.keiyoushi.gradle.api.dsl
 
 import io.github.keiyoushi.gradle.api.ContentWarning
 import io.github.keiyoushi.gradle.internal.addDeeplink
+import javax.inject.Inject
 import org.gradle.api.model.ObjectFactory
 import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
 import org.gradle.kotlin.dsl.newInstance
-import javax.inject.Inject
 
 abstract class KeiyoushiExtension @Inject constructor(
     private val objects: ObjectFactory,

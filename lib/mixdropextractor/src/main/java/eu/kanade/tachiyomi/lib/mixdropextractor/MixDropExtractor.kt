@@ -5,9 +5,9 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.unpacker.Unpacker
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
+import java.net.URLDecoder
 import okhttp3.Headers
 import okhttp3.OkHttpClient
-import java.net.URLDecoder
 
 class MixDropExtractor(private val client: OkHttpClient) {
     fun videoFromUrl(

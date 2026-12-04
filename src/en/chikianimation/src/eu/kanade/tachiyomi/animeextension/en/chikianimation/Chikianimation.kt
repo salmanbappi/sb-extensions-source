@@ -12,16 +12,16 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.dailymotionextractor.DailymotionExtractor
 import eu.kanade.tachiyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.network.GET
-import keiyoushi.utils.Source
-import keiyoushi.utils.UrlUtils
-import keiyoushi.utils.asJsoup
-import keiyoushi.utils.addListPreference
-import okhttp3.OkHttpClient
-import okhttp3.Response
-import org.jsoup.nodes.Document
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Locale
+import keiyoushi.utils.Source
+import keiyoushi.utils.UrlUtils
+import keiyoushi.utils.addListPreference
+import keiyoushi.utils.asJsoup
+import okhttp3.OkHttpClient
+import okhttp3.Response
+import org.jsoup.nodes.Document
 
 class Chikianimation : Source() {
     override val name = "Chikianimation"

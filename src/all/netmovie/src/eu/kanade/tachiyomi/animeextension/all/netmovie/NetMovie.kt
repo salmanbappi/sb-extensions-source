@@ -13,17 +13,17 @@ import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
+import java.net.URLDecoder
+import java.net.URLEncoder
 import keiyoushi.utils.Source
 import keiyoushi.utils.parseAs
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
-import java.net.URLDecoder
-import java.net.URLEncoder
-import kotlin.time.Duration.Companion.seconds
 
 class NetMovie : Source() {
 

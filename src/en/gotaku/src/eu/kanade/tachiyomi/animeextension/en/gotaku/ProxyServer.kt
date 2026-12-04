@@ -1,5 +1,12 @@
 package eu.kanade.tachiyomi.animeextension.en.gotaku
 
+import java.net.SocketTimeoutException
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+import kotlin.time.Duration.Companion.seconds
 import okhttp3.ConnectionPool
 import okhttp3.Headers
 import okhttp3.HttpUrl
@@ -13,13 +20,6 @@ import org.nanohttpd.protocols.http.response.Response
 import org.nanohttpd.protocols.http.response.Response.newChunkedResponse
 import org.nanohttpd.protocols.http.response.Response.newFixedLengthResponse
 import org.nanohttpd.protocols.http.response.Status
-import java.net.SocketTimeoutException
-import java.net.URLEncoder
-import java.util.concurrent.TimeUnit
-import javax.crypto.Cipher
-import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.SecretKeySpec
-import kotlin.time.Duration.Companion.seconds
 
 /**
  * STATELESS local proxy — every request carries its own crypto params in the

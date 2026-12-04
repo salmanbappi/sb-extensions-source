@@ -14,13 +14,13 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
+import java.net.URLEncoder
 import keiyoushi.utils.Source
 import keiyoushi.utils.parallelCatchingFlatMap
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Document
-import java.net.URLEncoder
 
 class TwoDHive : Source() {
 

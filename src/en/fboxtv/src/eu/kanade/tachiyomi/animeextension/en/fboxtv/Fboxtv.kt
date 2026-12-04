@@ -15,17 +15,17 @@ import eu.kanade.tachiyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
 import keiyoushi.utils.Source
-import keiyoushi.utils.asJsoup
-import keiyoushi.utils.parseAs
 import keiyoushi.utils.addBaseUrlPreference
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
+import keiyoushi.utils.asJsoup
+import keiyoushi.utils.parseAs
+import kotlin.time.Duration.Companion.seconds
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import org.jsoup.nodes.Document
-import kotlin.time.Duration.Companion.seconds
 
 class Fboxtv : Source() {
 

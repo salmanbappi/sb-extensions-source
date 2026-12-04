@@ -6,9 +6,9 @@ import eu.kanade.tachiyomi.lib.megamaxmultiserver.dto.LeechResponse
 import eu.kanade.tachiyomi.network.GET
 import keiyoushi.utils.UrlUtils
 import keiyoushi.utils.parseAs
+import kotlin.math.abs
 import okhttp3.Headers
 import okhttp3.OkHttpClient
-import kotlin.math.abs
 
 class MegaMaxMultiServer(private val client: OkHttpClient, private val headers: Headers) {
 

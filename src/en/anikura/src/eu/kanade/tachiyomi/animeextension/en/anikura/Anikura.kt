@@ -14,11 +14,15 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.util.Locale
 import keiyoushi.utils.Source
 import keiyoushi.utils.UrlUtils
-import keiyoushi.utils.asJsoup
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSwitchPreference
+import keiyoushi.utils.asJsoup
+import kotlin.time.Duration.Companion.seconds
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -27,10 +31,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.nodes.Document
 import org.jsoup.parser.Parser
-import java.net.URLDecoder
-import java.net.URLEncoder
-import java.util.Locale
-import kotlin.time.Duration.Companion.seconds
 
 class Anikura : Source() {
 
