@@ -33,39 +33,13 @@ class ZoroTv : Source() {
 
     override val supportsLatest = true
 
-    private val unsafeClient: okhttp3.OkHttpClient by lazy {
-        try {
-            val trustAllCerts = arrayOf<javax.net.ssl.TrustManager>(
-                object : javax.net.ssl.X509TrustManager {
-                    override fun checkClientTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
-                    override fun checkServerTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
-                    override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
-                },
-            )
-            val sslContext = javax.net.ssl.SSLContext.getInstance("TLS")
-            sslContext.init(null, trustAllCerts, java.security.SecureRandom())
-            network.client.newBuilder()
-                .sslSocketFactory(sslContext.socketFactory, trustAllCerts[0] as javax.net.ssl.X509TrustManager)
-                .hostnameVerifier { _, _ -> true }
-                .build()
-        } catch (e: Exception) {
-            network.client
-        }
-    }
+    private fun okhttp3.Call.executeSafe(): Response = this.execute()
 
-    override val client: okhttp3.OkHttpClient by lazy { unsafeClient }
+    private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
-    private fun okhttp3.Call.executeSafe(): Response = try {
-        this.execute()
-    } catch (e: Exception) {
-        unsafeClient.newCall(this.request()).execute()
-    }
+    private val bloggerExtractor by lazy { BloggerExtractor(client) }
 
-    private val playlistUtils by lazy { PlaylistUtils(unsafeClient, headers) }
-
-    private val bloggerExtractor by lazy { BloggerExtractor(unsafeClient) }
-
-    private val universalExtractor by lazy { UniversalExtractor(unsafeClient) }
+    private val universalExtractor by lazy { UniversalExtractor(client) }
 
     override fun headersBuilder() = super.headersBuilder()
         .add("Referer", "$baseUrl/")
