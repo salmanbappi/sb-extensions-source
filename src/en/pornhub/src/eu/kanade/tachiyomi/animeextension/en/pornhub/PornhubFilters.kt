@@ -16,90 +16,98 @@ object PornhubFilters {
             get() = options[state].second
     }
 
-    class SearchTypeFilter : SelectFilter(
-        "Search Type / Target",
-        arrayOf(
-            "Default (Search Videos)" to "video",
-            "User Profile Videos (/users/{name}/videos)" to "user",
-            "Model Channel Videos (/model/{name}/videos)" to "model",
-            "Pornstar Videos (/pornstar/{name}/videos)" to "pornstar",
-            "Channels Videos (/channels/{name}/videos)" to "channel",
-        ),
-    )
+    class SearchTypeFilter :
+        SelectFilter(
+            "Search Type / Target",
+            arrayOf(
+                "Default (Search Videos)" to "video",
+                "User Profile Videos (/users/{name}/videos)" to "user",
+                "Model Channel Videos (/model/{name}/videos)" to "model",
+                "Pornstar Videos (/pornstar/{name}/videos)" to "pornstar",
+                "Channels Videos (/channels/{name}/videos)" to "channel",
+            ),
+        )
 
     class UsernameFilter : AnimeFilter.Text("Search by Username / Model / Pornstar")
 
     // ================= Specific User Filters =================
-    class UserSortFilter : SelectFilter(
-        "User Sort By (Applies to User/Model/Pornstar)",
-        arrayOf(
-            "Default" to "",
-            "Most Recent" to "mr",
-            "Most Viewed" to "mv",
-            "Top Rated" to "tr",
-            "Longest" to "lg",
-        ),
-    )
+    class UserSortFilter :
+        SelectFilter(
+            "User Sort By (Applies to User/Model/Pornstar)",
+            arrayOf(
+                "Default" to "",
+                "Most Recent" to "mr",
+                "Most Viewed" to "mv",
+                "Top Rated" to "tr",
+                "Longest" to "lg",
+            ),
+        )
 
-    class UserSectionFilter : SelectFilter(
-        "User Video Section",
-        arrayOf(
-            "Public Videos" to "public",
-            "All Uploaded Videos" to "videos",
-        ),
-    )
+    class UserSectionFilter :
+        SelectFilter(
+            "User Video Section",
+            arrayOf(
+                "Public Videos" to "public",
+                "All Uploaded Videos" to "videos",
+            ),
+        )
 
     // ================= Global / Video Filters =================
-    class SortFilter : SelectFilter(
-        "Global Sort By",
-        arrayOf(
-            "Featured / Default" to "",
-            "Most Recent" to "mr",
-            "Most Viewed" to "mv",
-            "Top Rated" to "tr",
-            "Hot / Trending" to "ht",
-            "Longest" to "lg",
-            "Most Discussed" to "md",
-        ),
-    )
+    class SortFilter :
+        SelectFilter(
+            "Global Sort By",
+            arrayOf(
+                "Featured / Default" to "",
+                "Most Recent" to "mr",
+                "Most Viewed" to "mv",
+                "Top Rated" to "tr",
+                "Hot / Trending" to "ht",
+                "Longest" to "lg",
+                "Most Discussed" to "md",
+            ),
+        )
 
-    class OrientationFilter : SelectFilter(
-        "Orientation",
-        arrayOf(
-            "Straight (Default)" to "",
-            "Gay" to "gay",
-            "Transgender" to "transgender",
-        ),
-    )
+    class OrientationFilter :
+        SelectFilter(
+            "Orientation",
+            arrayOf(
+                "Straight (Default)" to "",
+                "Gay" to "gay",
+                "Transgender" to "transgender",
+            ),
+        )
 
-    class ProductionFilter : SelectFilter(
-        "Production",
-        arrayOf(
-            "All" to "",
-            "Professional" to "professional",
-            "Homemade / Amateurs" to "homemade",
-        ),
-    )
+    class ProductionFilter :
+        SelectFilter(
+            "Production",
+            arrayOf(
+                "All" to "",
+                "Professional" to "professional",
+                "Homemade / Amateurs" to "homemade",
+            ),
+        )
 
-    class DurationFilter : SelectFilter(
-        "Duration",
-        arrayOf(
-            "All" to "",
-            "1-10 minutes" to "10",
-            "10-20 minutes" to "20",
-            "20+ minutes" to "20+",
-        ),
-    )
+    class DurationFilter :
+        SelectFilter(
+            "Duration",
+            arrayOf(
+                "All" to "",
+                "1-10 minutes" to "10",
+                "10-20 minutes" to "20",
+                "20+ minutes" to "20+",
+            ),
+        )
 
-    class QualityFilter : SelectFilter(
-        "Quality Definition",
-        arrayOf(
-            "All" to "",
-            "720p+ HD" to "hd",
-            "1080p Full HD" to "1080p",
-            "4K Ultra HD" to "4k",
-        ),
-    )
+    class QualityFilter :
+        SelectFilter(
+            "Quality Definition",
+            arrayOf(
+                "All" to "",
+                "720p+ HD" to "hd",
+                "1080p Full HD" to "1080p",
+                "4K Ultra HD" to "4k",
+            ),
+        )
 
     class DynamicCategoryFilter(
         categories: List<Pair<String, String>>,
