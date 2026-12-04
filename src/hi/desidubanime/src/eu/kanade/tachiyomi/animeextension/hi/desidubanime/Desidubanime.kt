@@ -20,10 +20,10 @@ import eu.kanade.tachiyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
+import extensions.utils.UrlUtils
 import extensions.utils.addBaseUrlPreference
 import extensions.utils.asJsoup
 import keiyoushi.utils.Source
-import keiyoushi.utils.UrlUtils
 import keiyoushi.utils.parallelCatchingFlatMap
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
