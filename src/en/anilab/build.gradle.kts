@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "AniLab"
     className = "AniLab"
-    versionCode = 18
+    versionCode = 19
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
