@@ -1,5 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.en.anikura
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.m3u8server.M3u8Integration
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
@@ -9,6 +11,8 @@ import eu.kanade.tachiyomi.animesource.model.FetchType
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.ThumbnailInfo
+import eu.kanade.tachiyomi.animesource.model.TileInfo
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
@@ -16,12 +20,17 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
 import extensions.utils.UrlUtils
 import extensions.utils.asJsoup
+import keiyoushi.annotation.AnimiruOnly
+import keiyoushi.network.get
+import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.Source
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSwitchPreference
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
@@ -230,6 +239,123 @@ class Anikura : Source() {
         }
     }
 
+    // =========================== Related Anime ============================
+    override fun relatedAnimeListRequest(anime: SAnime): Request {
+        val url = if (isTrialExpired || anime.url == "#trial-expired") EXPIRED_BASE_URL else "$baseUrl${anime.url}"
+        return GET(url, headers)
+    }
+
+    override fun relatedAnimeListParse(response: Response): List<SAnime> {
+        if (isTrialExpired) return emptyList()
+
+        val html = response.body.string()
+        val currentPath = response.request.url.encodedPath
+        val seen = mutableSetOf(currentPath)
+        val related = mutableListOf<SAnime>()
+
+        // 1. Seasons / sequels / prequels in RSC payload
+        extractEscapedJsonArray(html, """\"seasons\":""")?.let { seasons ->
+            for (i in 0 until seasons.length()) {
+                val item = seasons.optJSONObject(i) ?: continue
+                if (item.optBoolean("isCurrent", false)) continue
+                if (item.optString("relationType").equals("ARC", ignoreCase = true)) continue
+
+                val match = item.optJSONObject("match") ?: continue
+                val id = match.optInt("id", 0)
+                val slug = match.optString("slug")
+                if (id <= 0 || slug.isBlank()) continue
+
+                val href = "/anime/$id/$slug"
+                if (!seen.add(href)) continue
+
+                val title = match.optString("title").ifBlank { item.optString("cardTitle") }
+                if (title.isBlank()) continue
+
+                val rawPoster = match.optString("poster").ifBlank {
+                    item.optJSONObject("media")?.optJSONObject("coverImage")?.optString("large").orEmpty()
+                }
+
+                related.add(
+                    SAnime.create().apply {
+                        this.title = title
+                        this.thumbnail_url = extractImageUrl(rawPoster)
+                        this.setUrlWithoutDomain(href)
+                        this.fetch_type = FetchType.Episodes
+                    },
+                )
+            }
+        }
+
+        // 2. "Related" panel items in RSC payload
+        val relPanelIdx = html.indexOf("""\"Related\",\"panel\":""")
+        if (relPanelIdx != -1) {
+            extractEscapedJsonArray(html, """\"items\":""", relPanelIdx)?.let { items ->
+                for (i in 0 until items.length()) {
+                    val item = items.optJSONObject(i) ?: continue
+                    val href = item.optString("href").substringBefore("?").substringBefore("#")
+                    if (!href.contains(Regex("""^/anime/\d+/""")) || !seen.add(href)) continue
+
+                    val match = item.optJSONObject("match")
+                    val title = item.optString("cardTitle").ifBlank { match?.optString("title").orEmpty() }
+                    if (title.isBlank()) continue
+
+                    val rawPoster = match?.optString("poster")?.ifBlank { null }
+                        ?: item.optJSONObject("media")?.optJSONObject("coverImage")?.optString("large")
+
+                    related.add(
+                        SAnime.create().apply {
+                            this.title = title
+                            this.thumbnail_url = extractImageUrl(rawPoster)
+                            this.setUrlWithoutDomain(href)
+                            this.fetch_type = FetchType.Episodes
+                        },
+                    )
+                }
+            }
+        }
+
+        return related
+    }
+
+    private fun extractEscapedJsonArray(html: String, keyMarker: String, fromIndex: Int = 0): JSONArray? {
+        val idx = html.indexOf(keyMarker, fromIndex)
+        if (idx == -1) return null
+        val start = html.indexOf('[', idx + keyMarker.length)
+        if (start == -1) return null
+
+        var depth = 0
+        var inStr = false
+        var escape = false
+        var i = start
+        while (i < html.length) {
+            val ch = html[i]
+            if (escape) {
+                escape = false
+            } else if (ch == '\\') {
+                if (i + 1 < html.length && html[i + 1] == '"') {
+                    inStr = !inStr
+                    i += 2
+                    continue
+                }
+                escape = true
+            } else if (!inStr) {
+                if (ch == '[') {
+                    depth++
+                } else if (ch == ']') {
+                    depth--
+                    if (depth == 0) {
+                        val unescaped = html.substring(start, i + 1)
+                            .replace("""\"""", "\"")
+                            .replace("""\\""", "\\")
+                        return runCatching { JSONArray(unescaped) }.getOrNull()
+                    }
+                }
+            }
+            i++
+        }
+        return null
+    }
+
     // ============================== Episodes ==============================
     override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
         if (isTrialExpired || anime.url == "#trial-expired") {
@@ -368,10 +494,15 @@ class Anikura : Source() {
                         val label = streamObj.optString("label").ifBlank { "Server ${i + 1} (${lang.uppercase()})" }
                         val fixedUrl = UrlUtils.fixUrl(streamUrl, MAIN_BASE_URL)
                         val tracksArray = streamObj.optJSONArray("tracks")?.toString() ?: "[]"
+                        val thumbnailsUrl = streamObj.optString("thumbnailsUrl")
+                            .takeIf { it.isNotBlank() }
+                            ?.let { UrlUtils.fixUrl(it, MAIN_BASE_URL) }
+                            .orEmpty()
                         val hosterPayload = JSONObject().apply {
                             put("url", fixedUrl)
                             put("label", label)
                             put("tracks", tracksArray)
+                            if (thumbnailsUrl.isNotBlank()) put("thumbnailsUrl", thumbnailsUrl)
                         }.toString()
 
                         hosters.add(
@@ -400,6 +531,7 @@ class Anikura : Source() {
         }
 
         val streamUrl = hosterData?.optString("url") ?: hoster.hosterUrl
+        val thumbnailsUrl = hosterData?.optString("thumbnailsUrl").orEmpty()
         val tracksJsonStr = hosterData?.optString("tracks") ?: "[]"
         val tracksJson = try {
             JSONArray(tracksJsonStr)
@@ -492,10 +624,37 @@ class Anikura : Source() {
                 subtitleTracks = proxied.subtitleTracks,
                 audioTracks = proxied.audioTracks,
                 headers = video.headers ?: streamHeaders,
+                internalData = if (thumbnailsUrl.isNotBlank()) "$THUMBNAILS_PREFIX$thumbnailsUrl" else "",
             )
         }
 
         return proxiedVideos.sortVideos()
+    }
+
+    // ============================ Seek Previews ===========================
+    @Volatile
+    private var imageTileHeaders = emptyMap<String, Headers>()
+
+    @OptIn(AnimiruOnly::class)
+    override suspend fun getVideoThumbnails(video: Video): ThumbnailInfo? {
+        val internal = video.internalData
+        if (!internal.startsWith(THUMBNAILS_PREFIX)) return null
+        val vttUrl = internal.removePrefix(THUMBNAILS_PREFIX).toHttpUrlOrNull() ?: return null
+        val vttHeaders = headersBuilder().set("Referer", "$MAIN_BASE_URL/").build()
+        val thumbnails = VideoThumbnails.fromVtt(network.client.get(vttUrl, vttHeaders)) ?: return null
+        imageTileHeaders = thumbnails.headers?.let { tileHeaders ->
+            thumbnails.imageUrls.associateWith { tileHeaders }
+        }.orEmpty()
+        return ThumbnailInfo(
+            tileInfo = thumbnails.tiles.map { TileInfo(it.imageIndex, it.timeMs, it.x, it.y, it.width, it.height) },
+            imageTileUrls = thumbnails.imageUrls,
+        )
+    }
+
+    @OptIn(AnimiruOnly::class)
+    override suspend fun getImageTile(url: String): Bitmap? {
+        val tileHeaders = imageTileHeaders[url] ?: headers
+        return network.client.get(url, tileHeaders).use { BitmapFactory.decodeStream(it.body.byteStream()) }
     }
 
     override fun List<Video>.sortVideos(): List<Video> {
@@ -619,5 +778,6 @@ class Anikura : Source() {
         private const val PREF_SERVER_DEFAULT = "AniKoto"
         private const val PREF_QUALITY_KEY = "pref_quality"
         private const val PREF_QUALITY_DEFAULT = "1080"
+        private const val THUMBNAILS_PREFIX = "vtt:"
     }
 }

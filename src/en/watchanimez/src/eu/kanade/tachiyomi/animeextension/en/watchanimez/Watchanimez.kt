@@ -8,6 +8,8 @@ import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.ThumbnailInfo
+import eu.kanade.tachiyomi.animesource.model.TileInfo
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.byseextractor.ByseExtractor
@@ -19,11 +21,14 @@ import eu.kanade.tachiyomi.lib.voeextractor.VoeExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
 import extensions.utils.UrlUtils
+import keiyoushi.annotation.AnimiruOnly
+import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.Source
 import keiyoushi.utils.parseAs
 import kotlinx.serialization.Serializable
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.net.URLEncoder
 import kotlin.time.Duration.Companion.seconds
@@ -755,7 +760,7 @@ class Watchanimez : Source() {
                                 masterHeaders = streamHeaders,
                                 videoHeaders = streamHeaders,
                                 videoNameGen = { quality -> "ReAnime - $quality (Sub)" },
-                            )
+                            ).withThumbnailsVtt(streamDto.thumbnails_vtt)
                             videos.addAll(subVideos)
                         }
                     }
@@ -777,7 +782,7 @@ class Watchanimez : Source() {
                                 masterHeaders = streamHeaders,
                                 videoHeaders = streamHeaders,
                                 videoNameGen = { quality -> "ReAnime - $quality (Dub)" },
-                            )
+                            ).withThumbnailsVtt(streamDto.thumbnails_vtt)
                             videos.addAll(dubVideos)
                         }
                     }
@@ -786,6 +791,27 @@ class Watchanimez : Source() {
         } catch (_: Exception) {}
 
         return videos
+    }
+
+    private fun List<Video>.withThumbnailsVtt(vttUrl: String?): List<Video> {
+        if (vttUrl.isNullOrBlank()) return this
+        return map { it.copy(internalData = "$THUMBNAILS_PREFIX$vttUrl") }
+    }
+
+    @AnimiruOnly
+    override suspend fun getVideoThumbnails(video: Video): ThumbnailInfo? {
+        val vttUrl = video.internalData
+            .takeIf { it.startsWith(THUMBNAILS_PREFIX) }
+            ?.removePrefix(THUMBNAILS_PREFIX)
+            ?.toHttpUrlOrNull()
+            ?: return null
+        val imageBase = vttUrl.newBuilder().addPathSegment("").build()
+        val vttBody = client.newCall(GET(vttUrl, headers)).execute().use { it.body.string() }
+        val thumbnails = VideoThumbnails.fromVtt(vttBody, imageBase) ?: return null
+        return ThumbnailInfo(
+            tileInfo = thumbnails.tiles.map { TileInfo(it.imageIndex, it.timeMs, it.x, it.y, it.width, it.height) },
+            imageTileUrls = thumbnails.imageUrls,
+        )
     }
 
     // ---------------------------- Blakite (Server 20) ---------------------
@@ -993,6 +1019,7 @@ class Watchanimez : Source() {
         private const val PREF_LOAD_THUMBNAILS_KEY = "pref_load_thumbnails"
         private const val PREF_LOAD_TITLES_KEY = "pref_load_titles"
         private const val PREF_LOAD_DESCRIPTIONS_KEY = "pref_load_descriptions"
+        private const val THUMBNAILS_PREFIX = "thumbnails_vtt::"
     }
 }
 
@@ -1171,6 +1198,7 @@ data class ReAnimeServersResponseDto(
 data class ReAnimeStreamDto(
     val rawUrl: String? = null,
     val url: String? = null,
+    val thumbnails_vtt: String? = null,
 )
 
 @Serializable

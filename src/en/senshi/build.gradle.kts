@@ -6,13 +6,18 @@ plugins {
 
 yuzono {
     name = "Senshi"
-    className = "Senshi"
     versionCode = 14
-    contentWarning = ContentWarning.SAFE
+    contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
     source {
         lang = "en"
         baseUrl = "https://senshi.to"
     }
+}
+
+dependencies {
+    implementation("com.github.komikku-app.nanohttpd:nanohttpd:gradle-upgrade-SNAPSHOT")
+    implementation(project(":lib:playlistutils"))
+    implementation(project(":lib:youtubeextractor"))
 }

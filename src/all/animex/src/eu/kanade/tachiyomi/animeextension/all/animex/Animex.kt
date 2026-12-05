@@ -2,6 +2,8 @@ package eu.kanade.tachiyomi.animeextension.all.animex
 
 import android.app.Application
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.preference.ListPreference
 import androidx.preference.MultiSelectListPreference
@@ -21,16 +23,23 @@ import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.ThumbnailInfo
+import eu.kanade.tachiyomi.animesource.model.TileInfo
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import extensions.utils.Source
+import keiyoushi.annotation.AnimiruOnly
+import keiyoushi.network.get
+import keiyoushi.source.model.VideoThumbnails
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -356,6 +365,53 @@ class Animex : Source() {
         }
     }
 
+    // ============================== RELATED ANIME ==============================
+
+    override fun relatedAnimeListRequest(anime: SAnime): Request {
+        val anilistId = anime.url.substringAfter("/anime/").substringBefore("?").trimEnd('/').substringAfterLast("-").toIntOrNull()
+            ?: anime.url.split("/").getOrNull(2)?.toIntOrNull()
+            ?: throw Exception("Invalid anime URL: ${anime.url}")
+
+        val queryBody = GraphQLRequest(
+            query = """
+                query GetAnimeRelations(${'$'}anilistId: Int) {
+                  anime(anilistId: ${'$'}anilistId) {
+                    relations {
+                      animeId
+                      anilistId
+                      title
+                      titleEnglish
+                      titleRomaji
+                      relationType
+                      coverImage
+                      image
+                    }
+                  }
+                }
+            """.trimIndent(),
+            variables = GraphQLVariables(anilistId = anilistId),
+        )
+        val body = json.encodeToString(queryBody).toRequestBody("application/json; charset=utf-8".toMediaType())
+        return POST("https://graphql.animex.one/graphql", headers, body)
+    }
+
+    override fun relatedAnimeListParse(response: Response): List<SAnime> {
+        val result = json.decodeFromString<GetAnimeRelationsResponse>(response.body.string())
+        val relations = result.data?.anime?.relations ?: return emptyList()
+        return relations
+            .filter { !it.animeId.isNullOrBlank() && it.anilistId > 0 }
+            .distinctBy { it.anilistId }
+            .map { rel ->
+                val id = rel.animeId!!
+                val titleSlug = id.substringBeforeLast("-")
+                SAnime.create().apply {
+                    url = "/anime/$titleSlug-${rel.anilistId}?id=$id"
+                    title = rel.titleEnglish ?: rel.titleRomaji ?: rel.title ?: "Unknown Title"
+                    thumbnail_url = rel.coverImage?.extraLarge ?: rel.image
+                }
+            }
+    }
+
     // ============================== EPISODE LIST ==============================
 
     override fun episodeListRequest(anime: SAnime): Request {
@@ -437,6 +493,7 @@ class Animex : Source() {
                 episode_number = num
                 preview_url = episode.img?.takeIf { it.isNotBlank() }
                 summary = episode.description?.takeIf { it.isNotBlank() }
+                fillermark = episode.isFiller == true
                 url = if (anilistId.isNotEmpty()) {
                     "/watch/$titleSlug-$anilistId-episode-$numStr?id=$slug"
                 } else {
@@ -636,6 +693,31 @@ class Animex : Source() {
         )
     }
 
+    // ============================== SEEK PREVIEWS ==============================
+
+    @Volatile
+    private var imageTileHeaders = emptyMap<String, Headers>()
+
+    @AnimiruOnly
+    override suspend fun getVideoThumbnails(video: Video): ThumbnailInfo? {
+        val internal = video.internalData
+        if (!internal.startsWith(THUMBNAILS_PREFIX)) return null
+        val vttUrl = internal.removePrefix(THUMBNAILS_PREFIX).toHttpUrlOrNull() ?: return null
+        val vttHeaders = video.headers ?: headers
+        val thumbnails = VideoThumbnails.fromVtt(client.get(vttUrl, vttHeaders)) ?: return null
+        imageTileHeaders = thumbnails.headers?.let { tileHeaders -> thumbnails.imageUrls.associateWith { tileHeaders } }.orEmpty()
+        return ThumbnailInfo(
+            tileInfo = thumbnails.tiles.map { TileInfo(it.imageIndex, it.timeMs, it.x, it.y, it.width, it.height) },
+            imageTileUrls = thumbnails.imageUrls,
+        )
+    }
+
+    @AnimiruOnly
+    override suspend fun getImageTile(url: String): Bitmap? {
+        val tileHeaders = imageTileHeaders[url] ?: headers
+        return client.get(url, tileHeaders).use { BitmapFactory.decodeStream(it.body.byteStream()) }
+    }
+
     // ============================== FILTERS & PREFERENCES ==============================
 
     override fun getFilterList() = getAnimexFilterList()
@@ -675,5 +757,9 @@ class Animex : Source() {
             entryValues = arrayOf("nero", "yuki", "zuna", "loli", "zen", "vidcloud", "koto", "sora")
             setDefaultValue(emptySet<String>())
         }.also { screen.addPreference(it) }
+    }
+
+    companion object {
+        const val THUMBNAILS_PREFIX = "thumbnails:"
     }
 }

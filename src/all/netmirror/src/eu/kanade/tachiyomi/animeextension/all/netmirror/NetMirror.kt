@@ -2,6 +2,8 @@ package eu.kanade.tachiyomi.animeextension.all.netmirror
 
 import android.app.Application
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.SystemClock
 import android.util.Base64
 import eu.kanade.tachiyomi.animesource.AnimeSource
@@ -10,6 +12,8 @@ import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.ThumbnailInfo
+import eu.kanade.tachiyomi.animesource.model.TileInfo
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.cloudflareinterceptor.CloudflareInterceptor
@@ -18,11 +22,18 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.NetworkHelper
 import extensions.utils.Source
 import extensions.utils.UrlUtils
+import keiyoushi.annotation.AnimiruOnly
+import keiyoushi.network.get
+import keiyoushi.source.model.VideoThumbnails
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.Headers
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -354,6 +365,52 @@ class CNCVerseSource(
         return anime
     }
 
+    // =========================== Related Anime ============================
+
+    override fun relatedAnimeListRequest(anime: SAnime): Request = animeDetailsRequest(anime)
+
+    override fun relatedAnimeListParse(response: Response): List<SAnime> {
+        val currentId = response.request.url.queryParameter("id") ?: ""
+        val data = runCatching { JSONObject(response.body.string()) }.getOrNull() ?: return emptyList()
+        val suggest = data.optJSONArray("suggest") ?: return emptyList()
+
+        val seen = mutableSetOf<String>()
+        if (currentId.isNotEmpty()) seen.add(currentId)
+
+        val candidates = mutableListOf<Pair<String, String>>()
+        for (i in 0 until suggest.length()) {
+            val obj = suggest.optJSONObject(i) ?: continue
+            val sid = obj.optString("id").trim()
+            if (sid.isEmpty() || !seen.add(sid)) continue
+            candidates.add(sid to obj.optString("title").trim())
+            if (candidates.size >= 12) break
+        }
+        if (candidates.isEmpty()) return emptyList()
+
+        val path = if (ottPath.isEmpty()) "post.php" else "$ottPath/post.php"
+        val ts = System.currentTimeMillis() / 1000
+        return runBlocking(Dispatchers.IO) {
+            candidates.map { (sid, existingTitle) ->
+                async {
+                    val title = existingTitle.ifEmpty {
+                        runCatching {
+                            client.newCall(GET("$baseUrl/mobile/$path?id=$sid&t=$ts", headers)).execute().use { resp ->
+                                if (!resp.isSuccessful) return@use ""
+                                JSONObject(resp.body.string()).optString("title").trim()
+                            }
+                        }.getOrDefault("")
+                    }
+                    if (title.isEmpty()) return@async null
+                    SAnime.create().apply {
+                        url = sid
+                        this.title = title
+                        thumbnail_url = getPosterUrl(sid)
+                    }
+                }
+            }.awaitAll().filterNotNull()
+        }
+    }
+
     // ============================== Episodes ==============================
 
     override fun episodeListRequest(anime: SAnime): Request = animeDetailsRequest(anime)
@@ -556,6 +613,7 @@ class CNCVerseSource(
 
         val sources = mutableListOf<Pair<String, String>>()
         val subtitleTracks = mutableListOf<Track>()
+        var thumbnailUrl: String? = null
 
         for (i in 0 until playlist.length()) {
             val item = playlist.optJSONObject(i) ?: continue
@@ -575,11 +633,17 @@ class CNCVerseSource(
             item.optJSONArray("tracks")?.let { array ->
                 for (j in 0 until array.length()) {
                     val track = array.optJSONObject(j) ?: continue
-                    if (!track.optString("kind").equals("captions", true)) continue
+                    val kind = track.optString("kind")
                     val file = track.optString("file").replace("\\", "")
                     val trackUrl = UrlUtils.fixUrl(file, baseUrl)
-                    if (trackUrl.isEmpty() || subtitleTracks.any { it.url == trackUrl }) continue
-                    subtitleTracks.add(Track(trackUrl, track.optString("label").ifEmpty { "Subtitle" }))
+                    if (trackUrl.isEmpty()) continue
+                    if (kind.equals("thumbnails", true)) {
+                        if (thumbnailUrl == null) thumbnailUrl = trackUrl
+                    } else if (kind.equals("captions", true)) {
+                        if (subtitleTracks.none { it.url == trackUrl }) {
+                            subtitleTracks.add(Track(trackUrl, track.optString("label").ifEmpty { "Subtitle" }))
+                        }
+                    }
                 }
             }
         }
@@ -588,6 +652,8 @@ class CNCVerseSource(
             displayToast("NetMirror: playlist contained no sources (${playlist.length()} items)")
             return emptyList()
         }
+
+        val thumbInternalData = thumbnailUrl?.let { "$THUMBNAILS_PREFIX$it" }.orEmpty()
 
         for ((label, sourceUrl) in sources) {
             val host = runCatching { java.net.URI(sourceUrl).host }.getOrNull() ?: "?"
@@ -643,6 +709,7 @@ class CNCVerseSource(
                         headers = videoHeadersGen(headers, mobileHomeUrl, sourceUrl),
                         resolution = qualityParam?.let { RESOLUTION_REGEX.find(it)?.groupValues?.get(1)?.toIntOrNull() },
                         subtitleTracks = subtitleTracks,
+                        internalData = thumbInternalData,
                     ),
                 )
             }
@@ -658,6 +725,7 @@ class CNCVerseSource(
                         resolution = RESOLUTION_REGEX.find(video.videoTitle)?.groupValues?.get(1)?.toIntOrNull(),
                         subtitleTracks = video.subtitleTracks,
                         audioTracks = video.audioTracks,
+                        internalData = thumbInternalData,
                     ),
                 )
             }
@@ -730,6 +798,7 @@ class CNCVerseSource(
                 emptyList()
             }
 
+            val epInternalData = "$EPISODE_PREFIX$episodeId"
             val normalized = extracted
                 .filterNot { isDecoyVideoUrl(it.videoUrl) }
                 .map { video ->
@@ -751,6 +820,7 @@ class CNCVerseSource(
                         resolution = RESOLUTION_REGEX.find(video.videoTitle)?.groupValues?.get(1)?.toIntOrNull(),
                         subtitleTracks = vttSubtitles,
                         audioTracks = video.audioTracks,
+                        internalData = epInternalData,
                     )
                 }
 
@@ -760,6 +830,7 @@ class CNCVerseSource(
                         videoUrl = videoLink,
                         videoTitle = "Auto",
                         headers = newTvHeaders,
+                        internalData = epInternalData,
                     ),
                 )
             }
@@ -795,6 +866,66 @@ class CNCVerseSource(
             val referer = obj.optString("referer").replace("\\", "").trim()
             videoLink to referer
         }
+    }
+
+    @Volatile
+    private var imageTileHeaders = emptyMap<String, Headers>()
+
+    @AnimiruOnly
+    override suspend fun getVideoThumbnails(video: Video): ThumbnailInfo? = withContext(Dispatchers.IO) {
+        val internal = video.internalData
+        val vttUrl = when {
+            internal.startsWith(THUMBNAILS_PREFIX) -> internal.removePrefix(THUMBNAILS_PREFIX)
+
+            internal.startsWith(EPISODE_PREFIX) -> {
+                val epId = internal.removePrefix(EPISODE_PREFIX)
+                val path = if (ottPath.isEmpty()) "playlist.php" else "$ottPath/playlist.php"
+                val playlistUrl = "$baseUrl/mobile/$path?id=$epId&tm=${System.currentTimeMillis() / 1000}"
+                val playlist = runCatching {
+                    client.newCall(GET(playlistUrl, videoListHeaders())).execute().use { resp ->
+                        if (!resp.isSuccessful) null else parsePlaylist(resp.body.string())
+                    }
+                }.getOrNull() ?: return@withContext null
+                extractThumbnailUrl(playlist) ?: return@withContext null
+            }
+
+            else -> return@withContext null
+        }
+
+        val httpUrl = vttUrl.toHttpUrlOrNull() ?: return@withContext null
+        val thumbnails = runCatching {
+            VideoThumbnails.fromVtt(client.get(httpUrl, headers))
+        }.getOrNull() ?: return@withContext null
+        imageTileHeaders = thumbnails.headers?.let { tileHeaders ->
+            thumbnails.imageUrls.associateWith { tileHeaders }
+        }.orEmpty()
+        ThumbnailInfo(
+            tileInfo = thumbnails.tiles.map { TileInfo(it.imageIndex, it.timeMs, it.x, it.y, it.width, it.height) },
+            imageTileUrls = thumbnails.imageUrls,
+        )
+    }
+
+    @AnimiruOnly
+    override suspend fun getImageTile(url: String): Bitmap? = withContext(Dispatchers.IO) {
+        val tileHeaders = imageTileHeaders[url] ?: headers
+        runCatching {
+            client.get(url, tileHeaders).use { BitmapFactory.decodeStream(it.body.byteStream()) }
+        }.getOrNull()
+    }
+
+    private fun extractThumbnailUrl(playlist: JSONArray): String? {
+        for (i in 0 until playlist.length()) {
+            val tracks = playlist.optJSONObject(i)?.optJSONArray("tracks") ?: continue
+            for (j in 0 until tracks.length()) {
+                val track = tracks.optJSONObject(j) ?: continue
+                if (track.optString("kind").equals("thumbnails", true)) {
+                    val file = track.optString("file").replace("\\", "")
+                    val trackUrl = UrlUtils.fixUrl(file, baseUrl)
+                    if (trackUrl.isNotEmpty()) return trackUrl
+                }
+            }
+        }
+        return null
     }
 
     override fun videoUrlParse(response: Response): String = throw UnsupportedOperationException()
@@ -864,6 +995,9 @@ class CNCVerseSource(
             "aHR0cHM6Ly9tb2JpZGV0ZWN0cy5zdG9yZQ==",
             "aHR0cHM6Ly9tb2JpZGV0ZWN0cy50b3A=",
         )
+
+        private const val THUMBNAILS_PREFIX = "thumbs:"
+        private const val EPISODE_PREFIX = "ep:"
 
         private val sharedPreferences: SharedPreferences by lazy {
             Injekt.get<Application>().getSharedPreferences("cncverse_shared_prefs", 0)

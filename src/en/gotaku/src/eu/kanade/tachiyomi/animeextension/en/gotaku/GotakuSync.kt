@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -34,11 +35,14 @@ class GotakuSync(
 
     @Volatile private var currentPageUrl: String? = null
 
-    private fun isTrustedPageUrl(url: String?): Boolean = !url.isNullOrEmpty() && try {
-        val parsed = url.toHttpUrl()
-        parsed.scheme == "https" && parsed.host == trustedHost
-    } catch (_: Exception) {
-        false
+    private fun isTrustedPageUrl(url: String?): Boolean {
+        return !url.isNullOrEmpty() && try {
+            val parsed = url.toHttpUrl()
+            parsed.scheme == "https" && parsed.host == trustedHost
+        } catch (_: Exception) {
+            false
+        }
+        // Require https and the exact host.
     }
 
     private val trustedHost: String by lazy {
@@ -60,7 +64,6 @@ class GotakuSync(
             other as GotakuCredentials
             return version == other.version && seed.contentEquals(other.seed) && info == other.info
         }
-
         override fun hashCode(): Int {
             var result = version.hashCode()
             result = 31 * result + seed.contentHashCode()
@@ -99,6 +102,13 @@ class GotakuSync(
         }
     }
 
+    /**
+     * @param force Run a WebView capture even when stored credentials exist.
+     * @param replaceStored Promote policy for the capture: true when the stored
+     *   credentials were just proven broken (failure-triggered resync) — the
+     *   fresh capture always wins; false for proactive refreshes, where a lower
+     *   captured build must not replace newer stored credentials.
+     */
     fun sync(force: Boolean = false, replaceStored: Boolean = force): GotakuCredentials? {
         if (!force) {
             readStoredCredentials()?.let { return it }
@@ -117,6 +127,7 @@ class GotakuSync(
         }
 
         if (latchToWait != null) {
+            Log.d(TAG, "Sync session already running, waiting for completion...")
             try {
                 latchToWait.await(TIMEOUT_SEC, TimeUnit.SECONDS)
             } catch (_: Exception) {}
@@ -133,12 +144,14 @@ class GotakuSync(
 
         val captureLock = Any()
 
+        /** Keeps the GREATEST version seen — never the first-seen. */
         fun acceptVersion(ver: String) {
             val candidate = ver.trim().toIntOrNull() ?: return
             synchronized(captureLock) {
                 val current = capturedVersion?.toIntOrNull()
                 if (current == null || candidate > current) {
                     capturedVersion = candidate.toString()
+                    Log.d(TAG, "Captured API_VERSION: $capturedVersion")
                     checkAndFinish(captureLatch, capturedSeed, capturedVersion, infoCaptured)
                 }
             }
@@ -147,6 +160,7 @@ class GotakuSync(
         fun acceptSeed(bytes: ByteArray) {
             synchronized(captureLock) {
                 capturedSeed = bytes
+                Log.d(TAG, "Captured API_SEED (${bytes.size} bytes)")
                 checkAndFinish(captureLatch, capturedSeed, capturedVersion, infoCaptured)
             }
         }
@@ -155,6 +169,7 @@ class GotakuSync(
             synchronized(captureLock) {
                 capturedInfo = info
                 infoCaptured = true
+                Log.d(TAG, "Captured HKDF Info: $info")
                 checkAndFinish(captureLatch, capturedSeed, capturedVersion, infoCaptured)
             }
         }
@@ -162,6 +177,8 @@ class GotakuSync(
         var webView: WebView? = null
 
         try {
+            Log.d(TAG, "Starting WebView sync session #$sessionId for Gotaku crypto...")
+
             val bridge = JsBridge(
                 sessionId = sessionId,
                 currentSessionIdProvider = { sessionId },
@@ -176,6 +193,7 @@ class GotakuSync(
                                 acceptSeed(bytes)
                             }
                         } catch (e: Exception) {
+                            Log.w(TAG, "Failed to parse captured seed", e)
                         }
                     }
                 },
@@ -236,7 +254,8 @@ class GotakuSync(
                             }
                         }
 
-                        override fun shouldOverrideUrlLoading(v: WebView?, request: WebResourceRequest?): Boolean = !isTrustedPageUrl(request?.url?.toString())
+                        override fun shouldOverrideUrlLoading(v: WebView?, request: WebResourceRequest?): Boolean = // true = WebView must not load it. Only same-origin
+                            !isTrustedPageUrl(request?.url?.toString())
 
                         @Deprecated("Deprecated in Java")
                         override fun shouldOverrideUrlLoading(v: WebView?, url: String?): Boolean = !isTrustedPageUrl(url)
@@ -251,6 +270,7 @@ class GotakuSync(
                                 when (request.requestHeaders?.get("Sec-Fetch-Dest")) {
                                     "iframe", "frame" ->
                                         if (!isTrustedPageUrl(reqUrl)) {
+                                            Log.w(TAG, "Blocked untrusted frame document during sync: $reqUrl")
                                             return WebResourceResponse(
                                                 "text/plain",
                                                 "utf-8",
@@ -280,12 +300,14 @@ class GotakuSync(
 
                     view.loadUrl("$baseUrl/browse")
                 } catch (e: Exception) {
+                    Log.e(TAG, "Failed to initialize WebView for sync session #$sessionId", e)
                     captureLatch.countDown()
                 }
             }
 
             captureLatch.await(TIMEOUT_SEC, TimeUnit.SECONDS)
 
+            // Read the final capture state under the same lock the callbacks use
             val seed: ByteArray?
             val version: String?
             val info: String
@@ -302,6 +324,7 @@ class GotakuSync(
                 if (verifyCredentials(creds)) {
                     return promoteCapture(creds, replaceAny = replaceStored)
                 }
+                Log.w(TAG, "Captured credentials failed the API decrypt oracle — discarded")
                 return readStoredCredentials()
             }
 
@@ -321,6 +344,14 @@ class GotakuSync(
         }
     }
 
+    /**
+     * Cryptographic self-check of freshly captured credentials — the only
+     * values that can be persisted are ones that actually decrypt the live
+     * site. The site version-tags only its API endpoints (auth/me, episode
+     * lists, episode details, embeds), and `/api/v1/auth/me` is callable with
+     * just the version, so a captured (version, seed, info) triple must
+     * decrypt that envelope or the capture is rejected.
+     */
     private fun verifyCredentials(creds: GotakuCredentials): Boolean {
         val request = Request.Builder()
             .url("$baseUrl/api/v1/auth/me?k=${creds.version}")
@@ -351,6 +382,15 @@ class GotakuSync(
         }
     }
 
+    /**
+     * A fresh capture from the live site replaces stored credentials when:
+     *  - there was nothing stored, or
+     *  - [replaceAny] — the stored set was just proven broken (426 / decrypt
+     *    failure), so the bytes the site is serving right now are the only
+     *    truth, even if the stored version number is "newer", or
+     *  - the captured build is newer than the stored one, or
+     *  - the builds are equal but the captured seed differs.
+     */
     private fun promoteCapture(creds: GotakuCredentials, replaceAny: Boolean): GotakuCredentials {
         val stored = readStoredCredentials()
         val better = replaceAny ||
@@ -389,9 +429,11 @@ class GotakuSync(
             .putString(PREF_API_VERSION_KEY, creds.version)
             .putString(PREF_HKDF_INFO_KEY, creds.info)
             .apply()
+        Log.d(TAG, "Saved Gotaku credentials: version=${creds.version}, seed=${creds.seed.size} bytes, info=${creds.info}")
     }
 
     companion object {
+        private const val TAG = "GotakuSync"
         private const val TIMEOUT_SEC = 15L
 
         const val PREF_API_SEED_KEY = "gotaku_api_seed"

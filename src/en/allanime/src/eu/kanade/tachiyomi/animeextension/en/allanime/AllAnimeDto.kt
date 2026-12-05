@@ -95,6 +95,7 @@ data class SeriesResult(
     @Serializable
     data class DataShow(
         val show: SeriesShows? = null,
+        val episodeInfos: List<EpisodeInfo>? = null,
     ) {
         @Serializable
         data class SeriesShows(
@@ -108,7 +109,44 @@ data class SeriesResult(
                 val dub: List<String>? = null,
             )
         }
+
+        @Serializable
+        data class EpisodeInfo(
+            val episodeIdNum: Float? = null,
+            val notes: String? = null,
+        )
     }
+}
+
+@Serializable
+data class RelatedShowsResult(
+    val data: DataShow? = null,
+) {
+    @Serializable
+    data class DataShow(
+        val show: RelatedShowData? = null,
+    ) {
+        @Serializable
+        data class RelatedShowData(
+            val relatedShows: List<RelatedShow>? = null,
+        ) {
+            @Serializable
+            data class RelatedShow(
+                val relation: String? = null,
+                val showId: String? = null,
+            )
+        }
+    }
+}
+
+@Serializable
+data class ShowsWithIdsResult(
+    val data: ShowsWithIdsData? = null,
+) {
+    @Serializable
+    data class ShowsWithIdsData(
+        val showsWithIds: List<SearchResult.SearchResultData.SearchResultShows.SearchResultEdge>? = null,
+    )
 }
 
 @Serializable

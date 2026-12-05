@@ -1,5 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.all.anidap
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
 import androidx.preference.ListPreference
@@ -13,10 +15,15 @@ import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.ThumbnailInfo
+import eu.kanade.tachiyomi.animesource.model.TileInfo
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
+import keiyoushi.annotation.AnimiruOnly
+import keiyoushi.network.get
+import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.Source
 import keiyoushi.utils.parseAs
 import kotlinx.serialization.SerialName
@@ -36,6 +43,7 @@ import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
+import okhttp3.Request
 import okhttp3.Response
 import java.io.OutputStream
 import java.net.InetAddress
@@ -253,6 +261,65 @@ class Anidap :
 
     private fun resolveSlug(idOrSlug: String): String = resolveSlugNative(idOrSlug)?.first ?: idOrSlug
 
+    // =========================== Related Anime ============================
+
+    override fun relatedAnimeListRequest(anime: SAnime): Request {
+        val idOrSlug = anime.url.removePrefix("/").substringBefore("?")
+        return GET("$baseUrl/api/anime/$idOrSlug", headers)
+    }
+
+    override fun relatedAnimeListParse(response: Response): List<SAnime> {
+        val data = runCatching {
+            json.parseToJsonElement(response.body.string()).jsonObject["data"]?.jsonObject
+        }.getOrNull() ?: return emptyList()
+
+        val currentSlug = data["id"]?.jsonPrimitive?.content
+        val seen = mutableSetOf<String>()
+        if (!currentSlug.isNullOrBlank()) seen.add(currentSlug)
+
+        val related = mutableListOf<SAnime>()
+        for (key in listOf("relations", "seasons", "recommendations")) {
+            val arr = data[key] as? JsonArray ?: continue
+            for (el in arr) {
+                val obj = el as? JsonObject ?: continue
+                val id = obj["id"]?.jsonPrimitive?.content
+                    ?: obj["sourceId"]?.jsonPrimitive?.content
+                    ?: obj["anilistId"]?.jsonPrimitive?.content
+                    ?: continue
+                if (!seen.add(id)) continue
+
+                val title = obj["englishTitle"]?.jsonPrimitive?.content
+                    ?: obj["romajiTitle"]?.jsonPrimitive?.content
+                    ?: (obj["title"] as? JsonObject)?.let { t ->
+                        t["english"]?.jsonPrimitive?.content
+                            ?: t["romaji"]?.jsonPrimitive?.content
+                            ?: t["userPreferred"]?.jsonPrimitive?.content
+                    }
+                    ?: obj["title"]?.jsonPrimitive?.content
+                    ?: continue
+
+                val cover = (obj["coverImage"] as? JsonObject)?.let { c ->
+                    c["extraLarge"]?.jsonPrimitive?.content
+                        ?: c["large"]?.jsonPrimitive?.content
+                        ?: c["medium"]?.jsonPrimitive?.content
+                } ?: (obj["coverImages"] as? JsonObject)?.let { c ->
+                    c["extraLarge"]?.jsonPrimitive?.content
+                        ?: c["large"]?.jsonPrimitive?.content
+                        ?: c["medium"]?.jsonPrimitive?.content
+                } ?: obj["image"]?.jsonPrimitive?.content
+
+                related.add(
+                    SAnime.create().apply {
+                        url = id
+                        this.title = title
+                        thumbnail_url = cover
+                    },
+                )
+            }
+        }
+        return related
+    }
+
     // ============================== Episodes ==============================
 
     override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
@@ -298,6 +365,7 @@ class Anidap :
                 if (loadDescriptions && !ep.description.isNullOrBlank()) {
                     summary = ep.description
                 }
+                fillermark = ep.isFiller == true
                 scanlator = when {
                     ep.hasSub == true && ep.hasDub == true -> "Sub / Dub"
                     ep.hasDub == true -> "Dub"
@@ -397,6 +465,7 @@ class Anidap :
 
         val sourceHeaders = buildSourceHeaders(providerId, sourcesData.headerMap())
         val subtitles = proxySubtitles(sourcesData.subtitleList(), sourceHeaders)
+        val thumbnailData = sourcesData.thumbnailUrl()?.let { "$THUMBNAILS_PREFIX$it" } ?: ""
 
         val videos = mutableListOf<Video>()
         for (src in sources) {
@@ -414,7 +483,7 @@ class Anidap :
                         videoHeaders = headers,
                         videoNameGen = { quality -> "$titleLabel - $quality" },
                         subtitleList = subtitles,
-                    ),
+                    ).map { it.copy(internalData = thumbnailData) },
                 )
             } else {
                 videos.add(
@@ -423,6 +492,7 @@ class Anidap :
                         videoTitle = titleLabel,
                         headers = sourceHeaders,
                         subtitleTracks = subtitles,
+                        internalData = thumbnailData,
                     ),
                 )
             }
@@ -438,6 +508,7 @@ class Anidap :
 
         val sourceHeaders = buildSourceHeaders(providerId, sourcesData.headerMap())
         val subtitles = proxySubtitles(sourcesData.subtitleList(), sourceHeaders)
+        val thumbnailData = sourcesData.thumbnailUrl()?.let { "$THUMBNAILS_PREFIX$it" } ?: ""
         val videos = mutableListOf<Video>()
 
         for (src in sources) {
@@ -452,7 +523,7 @@ class Anidap :
                     videoHeaders = sourceHeaders,
                     videoNameGen = { quality -> "$titleLabel - $quality" },
                     subtitleList = subtitles,
-                )
+                ).map { it.copy(internalData = thumbnailData) }
                 videos.addAll(playlistVideos)
             } else {
                 videos.add(
@@ -461,6 +532,7 @@ class Anidap :
                         videoTitle = titleLabel,
                         headers = sourceHeaders,
                         subtitleTracks = subtitles,
+                        internalData = thumbnailData,
                     ),
                 )
             }
@@ -521,12 +593,37 @@ class Anidap :
 
     private fun proxySubtitles(tracks: List<SubtitleItem>, sourceHeaders: Headers): List<Track> = tracks.mapNotNull { track ->
         val trackUrl = track.url ?: return@mapNotNull null
+        if (track.kind.equals("thumbnails", ignoreCase = true)) return@mapNotNull null
         val label = track.label ?: track.lang ?: ""
         if (label.isBlank() || label.contains("thumbnail", ignoreCase = true)) return@mapNotNull null
         Track(
             url = getProxyUrl(trackUrl, sourceHeaders, fileName = "subtitle.vtt"),
             lang = label,
         )
+    }
+
+    // ============================ Seek Previews ===========================
+
+    @Volatile
+    private var imageTileHeaders = emptyMap<String, Headers>()
+
+    @AnimiruOnly
+    override suspend fun getVideoThumbnails(video: Video): ThumbnailInfo? {
+        val internal = video.internalData
+        if (!internal.startsWith(THUMBNAILS_PREFIX)) return null
+        val vttUrl = internal.removePrefix(THUMBNAILS_PREFIX).toHttpUrlOrNull() ?: return null
+        val thumbnails = VideoThumbnails.fromVtt(client.get(vttUrl, headers)) ?: return null
+        imageTileHeaders = thumbnails.headers?.let { tileHeaders -> thumbnails.imageUrls.associateWith { tileHeaders } }.orEmpty()
+        return ThumbnailInfo(
+            tileInfo = thumbnails.tiles.map { TileInfo(it.imageIndex, it.timeMs, it.x, it.y, it.width, it.height) },
+            imageTileUrls = thumbnails.imageUrls,
+        )
+    }
+
+    @AnimiruOnly
+    override suspend fun getImageTile(url: String): Bitmap? {
+        val tileHeaders = imageTileHeaders[url] ?: headers
+        return client.get(url, tileHeaders).use { BitmapFactory.decodeStream(it.body.byteStream()) }
     }
 
     private fun isHls(src: SourceItem, url: String): Boolean = src.type?.contains("mpegurl", ignoreCase = true) == true ||
@@ -536,6 +633,11 @@ class Anidap :
     private fun SourcesResponse.sourceList(): List<SourceItem> = data?.sources ?: sources ?: emptyList()
 
     private fun SourcesResponse.subtitleList(): List<SubtitleItem> = data?.subtitles ?: subtitles ?: data?.tracks ?: tracks ?: emptyList()
+
+    private fun SourcesResponse.thumbnailUrl(): String? = subtitleList().firstOrNull {
+        it.kind.equals("thumbnails", ignoreCase = true) ||
+            (it.label ?: it.lang)?.contains("thumbnail", ignoreCase = true) == true
+    }?.url
 
     private fun SourcesResponse.headerMap(): Map<String, String> = data?.apiHeaders ?: apiHeaders ?: emptyMap()
 
@@ -703,9 +805,12 @@ class Anidap :
         val url: String? = null,
         val label: String? = null,
         val lang: String? = null,
+        val kind: String? = null,
     )
 
     companion object {
+        private const val THUMBNAILS_PREFIX = "thumbnails:"
+
         /**
          * Providers that play straight from the API URL. Everything else goes through
          * the local proxy, so headers and segment filtering work properly.

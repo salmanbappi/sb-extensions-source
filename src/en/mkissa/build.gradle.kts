@@ -6,20 +6,18 @@ plugins {
 
 yuzono {
     name = "MKissa"
-    className = "Mkissa"
-    versionCode = 68
-    contentWarning = ContentWarning.SAFE
+    versionCode = 77
+    contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
     source {
         lang = "en"
-        baseUrl = "https://youtu-chan.com"
+        id = 4709139914729853090L
+        baseUrl = "https://mkissa.to/anime"
     }
 }
 
 dependencies {
-    implementation(project(":lib:unpacker"))
-    implementation(project(":lib:synchrony"))
     implementation(project(":lib:playlistutils"))
     implementation(project(":lib:streamlareextractor"))
     implementation(project(":lib:mp4uploadextractor"))

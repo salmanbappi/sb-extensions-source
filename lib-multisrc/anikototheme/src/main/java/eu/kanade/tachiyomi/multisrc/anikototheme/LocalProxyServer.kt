@@ -145,6 +145,7 @@ class LocalProxyServer(
         // Original hoster iframe URL. Used as the entry point for a full re-resolve when both the
         // variant and master playlist URLs have expired mid-playback.
         val iframeUrl: String = "",
+        val thumbnailsVttUrl: String? = null,
     )
 
     data class Playlist(

@@ -52,6 +52,7 @@ data class PostDto(
 @Serializable
 data class SeasonDto(
     val id: Long? = null,
+    val poster: String? = null,
     val title: String? = null,
 )
 
@@ -70,6 +71,8 @@ data class PostDetailsDto(
     val score: Float? = null,
     val genres: String? = null,
     val seasons: List<SeasonDto>? = null,
+    val related: List<PostDto>? = null,
+    val similar: List<PostDto>? = null,
 )
 
 @Serializable
@@ -293,6 +296,33 @@ class AniLab : Source() {
         }
     }
 
+    // =========================== Related Anime ============================
+
+    override fun relatedAnimeListRequest(anime: SAnime): Request = animeDetailsRequest(anime)
+
+    override fun relatedAnimeListParse(response: Response): List<SAnime> {
+        val data = response.parseAs<PostDetailsDto>()
+        val seen = mutableSetOf<Long>()
+        data.id?.let { seen.add(it) }
+
+        val relatedPosts = buildList {
+            data.seasons?.forEach { season ->
+                val id = season.id ?: return@forEach
+                if (seen.add(id)) add(PostDto(id = id, poster = season.poster))
+            }
+            data.related?.forEach { post ->
+                val id = post.id ?: return@forEach
+                if (seen.add(id)) add(post)
+            }
+            data.similar?.forEach { post ->
+                val id = post.id ?: return@forEach
+                if (seen.add(id)) add(post)
+            }
+        }
+
+        return parsePosts(relatedPosts, hasNextPage = false).animes
+    }
+
     // ============================== Episodes ==============================
 
     override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
@@ -403,6 +433,7 @@ class AniLab : Source() {
                 name = if (ep.filler) "$baseName (Filler)" else baseName
                 episode_number = epNumber
                 url = epUrl
+                fillermark = ep.filler
             }
         }.reversed()
     }

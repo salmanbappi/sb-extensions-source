@@ -1,5 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.en.itachi
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.m3u8server.M3u8Integration
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
@@ -9,6 +11,8 @@ import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.ThumbnailInfo
+import eu.kanade.tachiyomi.animesource.model.TileInfo
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
@@ -16,6 +20,9 @@ import eu.kanade.tachiyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import extensions.utils.Source
+import keiyoushi.annotation.AnimiruOnly
+import keiyoushi.network.get
+import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.addSwitchPreference
@@ -23,6 +30,8 @@ import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.parseAs
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -234,6 +243,26 @@ class Itachi :
         }
     }
 
+    // ============================== Related Anime ==============================
+
+    override fun relatedAnimeListRequest(anime: SAnime): Request {
+        val anilistId = anime.url.substringAfter("/anime/").toInt()
+        return graphQLRequest(RELATIONS_QUERY, GraphQLVariables(id = anilistId))
+    }
+
+    override fun relatedAnimeListParse(response: Response): List<SAnime> {
+        val anilistRes = response.parseAs<AnilistGraphQLResponse>()
+        val edges = anilistRes.data?.Media?.relations?.edges ?: return emptyList()
+        val seen = mutableSetOf<Int>()
+        return edges.mapNotNull { edge ->
+            val node = edge.node ?: return@mapNotNull null
+            if (node.type != "ANIME") return@mapNotNull null
+            val mediaId = node.id ?: return@mapNotNull null
+            if (!seen.add(mediaId)) return@mapNotNull null
+            node.toSAnime()
+        }
+    }
+
     // ============================== Episode List ==============================
 
     override fun episodeListRequest(anime: SAnime): Request = animeDetailsRequest(anime)
@@ -355,6 +384,9 @@ class Itachi :
                                             ?.filter { it.kind == "captions" && !it.file.isNullOrBlank() && !it.label.isNullOrBlank() }
                                             ?.map { Track(it.file!!, it.label!!) }
                                             ?: emptyList()
+                                        val thumbnailUrl = sourcesJson.tracks
+                                            ?.firstOrNull { it.kind.equals("thumbnails", ignoreCase = true) && !it.file.isNullOrBlank() }
+                                            ?.file
                                         val rawVideos = playlistUtils.extractFromHls(
                                             masterUrl,
                                             referer = "https://megaplay.buzz/",
@@ -369,7 +401,14 @@ class Itachi :
                                                 audioTracks = v.audioTracks,
                                             )
                                         }
-                                        videoList.addAll(m3u8Integration.processVideoList(rawVideos))
+                                        val processedVideos = m3u8Integration.processVideoList(rawVideos)
+                                        val finalVideos = if (!thumbnailUrl.isNullOrBlank()) {
+                                            val internal = "$THUMBNAILS_PREFIX$thumbnailUrl\nhttps://megaplay.buzz/"
+                                            processedVideos.map { it.copy(internalData = internal) }
+                                        } else {
+                                            processedVideos
+                                        }
+                                        videoList.addAll(finalVideos)
                                     }
                                 } else {
                                     sourcesResponse.close()
@@ -403,6 +442,35 @@ class Itachi :
             }
         }
         return emptyList()
+    }
+
+    // ============================== Video Thumbnails ==============================
+
+    @Volatile
+    private var imageTileHeaders = emptyMap<String, Headers>()
+
+    @OptIn(AnimiruOnly::class)
+    override suspend fun getVideoThumbnails(video: Video): ThumbnailInfo? {
+        val internal = video.internalData
+        if (!internal.startsWith(THUMBNAILS_PREFIX)) return null
+        val payload = internal.removePrefix(THUMBNAILS_PREFIX)
+        val vttUrl = payload.substringBefore('\n').toHttpUrlOrNull() ?: return null
+        val referer = payload.substringAfter('\n', "https://megaplay.buzz/")
+        val vttHeaders = headersBuilder().set("Referer", referer).build()
+        val thumbnails = VideoThumbnails.fromVtt(client.get(vttUrl, vttHeaders)) ?: return null
+        imageTileHeaders = thumbnails.headers?.let { tileHeaders ->
+            thumbnails.imageUrls.associateWith { tileHeaders }
+        }.orEmpty()
+        return ThumbnailInfo(
+            tileInfo = thumbnails.tiles.map { TileInfo(it.imageIndex, it.timeMs, it.x, it.y, it.width, it.height) },
+            imageTileUrls = thumbnails.imageUrls,
+        )
+    }
+
+    @OptIn(AnimiruOnly::class)
+    override suspend fun getImageTile(url: String): Bitmap? {
+        val tileHeaders = imageTileHeaders[url] ?: headers
+        return client.get(url, tileHeaders).use { BitmapFactory.decodeStream(it.body.byteStream()) }
     }
 
     // ============================== Video Sorting ==============================
@@ -520,6 +588,7 @@ class Itachi :
         private const val PREF_SCORE_POSITION_KEY = "pref_score_position"
         private const val PREF_EXCLUDE_SERVERS_KEY = "exclude_servers"
         private const val PREF_SHOW_THUMBNAILS_KEY = "pref_show_thumbnails"
+        private const val THUMBNAILS_PREFIX = "thumbs:"
 
         private val POPULAR_QUERY = """
             query(${"$"}page: Int) {
@@ -599,6 +668,26 @@ class Itachi :
                   title
                   thumbnail
                   url
+                }
+              }
+            }
+        """.trimIndent()
+
+        private val RELATIONS_QUERY = """
+            query(${"$"}id: Int) {
+              Media(id: ${"$"}id, type: ANIME) {
+                relations {
+                  edges {
+                    relationType
+                    node {
+                      id
+                      type
+                      title { english romaji native }
+                      coverImage { large extraLarge }
+                      description(asHtml: false)
+                      genres
+                    }
+                  }
                 }
               }
             }
@@ -715,6 +804,7 @@ data class AnilistAiringSchedule(
 data class AnilistMedia(
     val id: Int? = null,
     val idMal: Int? = null,
+    val type: String? = null,
     val title: AnilistTitle? = null,
     val coverImage: AnilistCoverImage? = null,
     val bannerImage: String? = null,
@@ -728,6 +818,18 @@ data class AnilistMedia(
     val studios: AnilistStudios? = null,
     val nextAiringEpisode: AnilistNextAiringEpisode? = null,
     val streamingEpisodes: List<AnilistStreamingEpisode> = emptyList(),
+    val relations: AnilistRelations? = null,
+)
+
+@Serializable
+data class AnilistRelations(
+    val edges: List<AnilistRelationEdge> = emptyList(),
+)
+
+@Serializable
+data class AnilistRelationEdge(
+    val relationType: String? = null,
+    val node: AnilistMedia? = null,
 )
 
 @Serializable

@@ -1,5 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.all.lunar
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
@@ -8,6 +10,8 @@ import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.ThumbnailInfo
+import eu.kanade.tachiyomi.animesource.model.TileInfo
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.doodextractor.DoodExtractor
@@ -24,6 +28,9 @@ import eu.kanade.tachiyomi.lib.voeextractor.VoeExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import extensions.utils.Source
+import keiyoushi.annotation.AnimiruOnly
+import keiyoushi.network.get
+import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.parseAs
@@ -37,6 +44,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -936,8 +944,43 @@ class Lunar : Source() {
                 }
             }
 
-            videoList
+            val thumbnailVtt = embedDataDto.thumbnailsVtt?.takeIf { it.isNotBlank() }
+            if (thumbnailVtt != null) {
+                videoList.map { it.copy(internalData = "$THUMBNAILS_PREFIX$thumbnailVtt") }
+            } else {
+                videoList
+            }
         }.getOrDefault(emptyList())
+    }
+
+    @Volatile
+    private var imageTileHeaders = emptyMap<String, Headers>()
+
+    @AnimiruOnly
+    override suspend fun getVideoThumbnails(video: Video): ThumbnailInfo? {
+        val vttUrl = video.internalData
+            .takeIf { it.startsWith(THUMBNAILS_PREFIX) }
+            ?.removePrefix(THUMBNAILS_PREFIX)
+            ?.toHttpUrlOrNull()
+            ?: return null
+        val flixHeaders = headers.newBuilder()
+            .set("Origin", FlixProxyServer.FLIX_CLOUD_URL)
+            .set("Referer", "${FlixProxyServer.FLIX_CLOUD_URL}/")
+            .build()
+        val vttBody = client.get(vttUrl, flixHeaders).use { it.body.string() }
+        val imageBase = vttUrl.newBuilder().addPathSegment("").build()
+        val thumbnails = VideoThumbnails.fromVtt(vttBody, imageBase, flixHeaders) ?: return null
+        imageTileHeaders = thumbnails.headers?.let { tileHeaders -> thumbnails.imageUrls.associateWith { tileHeaders } }.orEmpty()
+        return ThumbnailInfo(
+            tileInfo = thumbnails.tiles.map { TileInfo(it.imageIndex, it.timeMs, it.x, it.y, it.width, it.height) },
+            imageTileUrls = thumbnails.imageUrls,
+        )
+    }
+
+    @AnimiruOnly
+    override suspend fun getImageTile(url: String): Bitmap? {
+        val tileHeaders = imageTileHeaders[url] ?: headers
+        return client.get(url, tileHeaders).use { BitmapFactory.decodeStream(it.body.byteStream()) }
     }
 
     private fun json5ToJson(json5: String): String = json5
@@ -1230,6 +1273,7 @@ class Lunar : Source() {
         private const val PREF_SHOW_THUMBNAILS_KEY = "pref_show_thumbnails"
         private const val PREF_LOAD_DESCRIPTIONS_KEY = "pref_load_descriptions"
         private const val PREF_LOAD_TITLES_KEY = "pref_load_titles"
+        private const val THUMBNAILS_PREFIX = "thumbnails:"
 
         private val EMBED_DATA_REGEX = Regex("""type:\s*"data",\s*data:\s*(\{.*?\}),?\s*uses:""", RegexOption.DOT_MATCHES_ALL)
         private val JSON5_KEY_REGEX = Regex("""([{,]\s*)([\w_]+)(\s*:)""")
@@ -1363,6 +1407,7 @@ class Lunar : Source() {
     @Serializable
     data class FlixcloudEmbedDataDto(
         val subtitles: List<FlixcloudSubtitleDto>? = null,
+        @SerialName("thumbnails_vtt") val thumbnailsVtt: String? = null,
         @SerialName("intro_chapter") val introChapter: FlixcloudChapterDto? = null,
         @SerialName("outro_chapter") val outroChapter: FlixcloudChapterDto? = null,
     )

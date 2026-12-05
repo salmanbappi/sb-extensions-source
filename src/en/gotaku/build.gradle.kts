@@ -6,19 +6,23 @@ plugins {
 
 yuzono {
     name = "Gotaku"
-    className = "Gotaku"
     versionCode = 12
-    contentWarning = ContentWarning.SAFE
+    contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
+    // Mirror list: https://igotaku.to
     source {
         lang = "en"
-        baseUrl = "https://gotaku.to"
+        baseUrl {
+            mirrors(
+                "https://gotaku.to",
+                "https://gotaku.ch",
+                "https://gotaku.li",
+            )
+        }
     }
 }
 
 dependencies {
-    implementation("com.github.komikku-app.nanohttpd:nanohttpd:gradle-upgrade-SNAPSHOT")
     implementation(project(":lib:playlistutils"))
-    implementation(project(":lib:episodemetadatafetcher"))
 }

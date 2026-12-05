@@ -142,9 +142,18 @@ object FourAnimoHlsServer : NanoHTTPD(0) {
     private fun Video.copyWithLocalUrl(localUrl: String): Video = Video(
         videoUrl = localUrl,
         videoTitle = videoTitle,
+        resolution = resolution,
+        bitrate = bitrate,
+        headers = headers,
+        preferred = preferred,
         subtitleTracks = subtitleTracks,
         audioTracks = audioTracks,
-        headers = headers,
+        timestamps = timestamps,
+        mpvArgs = mpvArgs,
+        ffmpegStreamArgs = ffmpegStreamArgs,
+        ffmpegVideoArgs = ffmpegVideoArgs,
+        internalData = internalData,
+        initialized = initialized,
     )
 
     private fun fetchString(url: String, headers: Headers): String {

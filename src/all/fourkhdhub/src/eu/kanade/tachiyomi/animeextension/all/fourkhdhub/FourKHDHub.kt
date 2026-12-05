@@ -21,6 +21,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URLDecoder
 import java.util.Calendar
@@ -71,12 +72,23 @@ class FourKHDHub : Source() {
 
     override fun popularAnimeParse(response: Response): AnimesPage {
         val doc = response.asJsoup()
+        val animeList = parseMovieCards(doc)
+
+        val hasNextPage = doc.select("link[rel=next]").isNotEmpty() ||
+            doc.select("a.pagination-item:contains(Next), a:contains(Next), a.next").isNotEmpty()
+
+        return AnimesPage(animeList, hasNextPage)
+    }
+
+    private fun parseMovieCards(doc: Document, selector: String = "a.movie-card"): List<SAnime> {
         val realBase = getRealBaseUrl()
-        val animeList = doc.select("a.movie-card").map { element ->
+        return doc.select(selector).map { element ->
             SAnime.create().apply {
                 val href = element.attr("href")
                 url = href
-                title = element.selectFirst(".movie-card-title")?.text() ?: "Unknown"
+                title = element.selectFirst(".movie-card-title")?.text()
+                    ?: element.selectFirst("img")?.attr("alt")?.takeIf { it.isNotBlank() }
+                    ?: "Unknown"
 
                 val posterImg = element.selectFirst("img")
                 val rawImg = posterImg?.attr("src") ?: posterImg?.attr("data-src") ?: ""
@@ -89,12 +101,11 @@ class FourKHDHub : Source() {
                 fetch_type = FetchType.Episodes
             }
         }
-
-        val hasNextPage = doc.select("link[rel=next]").isNotEmpty() ||
-            doc.select("a.pagination-item:contains(Next), a:contains(Next), a.next").isNotEmpty()
-
-        return AnimesPage(animeList, hasNextPage)
     }
+
+    override fun relatedAnimeListRequest(anime: SAnime): Request = animeDetailsRequest(anime)
+
+    override fun relatedAnimeListParse(response: Response): List<SAnime> = parseMovieCards(response.asJsoup(), ".card-grid-small a.movie-card")
 
     override fun latestUpdatesRequest(page: Int): Request = popularAnimeRequest(page)
     override fun latestUpdatesParse(response: Response): AnimesPage = popularAnimeParse(response)

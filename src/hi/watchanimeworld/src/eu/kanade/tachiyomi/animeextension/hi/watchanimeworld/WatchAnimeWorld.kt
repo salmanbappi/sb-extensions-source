@@ -230,6 +230,17 @@ class WatchAnimeWorld : Source() {
         }
     }
 
+    // =========================== Related Anime ============================
+
+    override fun relatedAnimeListRequest(anime: SAnime): Request = animeDetailsRequest(anime)
+
+    override fun relatedAnimeListParse(response: Response): List<SAnime> {
+        val document = response.asJsoup()
+        return document.select("div.bixbox:has(h3:contains(Recommended)) article.bs").map { element ->
+            parseAnimeFromElement(element)
+        }.distinctBy { it.url }
+    }
+
     // ============================== Episodes ==============================
 
     override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {

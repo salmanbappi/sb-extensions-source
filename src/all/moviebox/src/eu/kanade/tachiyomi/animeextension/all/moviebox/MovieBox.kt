@@ -658,6 +658,28 @@ class MovieBox : Source() {
         }
     }
 
+    override fun relatedAnimeListRequest(anime: SAnime): Request {
+        val id = anime.url.substringAfterLast("/").substringBefore("|")
+        val subDomain = "https://movie-box.co"
+        val url = "$subDomain/wefeed-h5api-bff/subject/detail-rec?subjectId=$id&page=1&perPage=12"
+        val h5Headers = super.headersBuilder()
+            .add("Origin", subDomain)
+            .add("Referer", "$subDomain/")
+            .add("Accept", "application/json")
+            .add("x-client-info", """{"timezone":"Asia/Calcutta"}""")
+            .add("x-request-lang", "en")
+            .build()
+        return GET(url, h5Headers)
+    }
+
+    override fun relatedAnimeListParse(response: Response): List<SAnime> {
+        val currentId = response.request.url.queryParameter("subjectId")
+        val data = parseDataObject(response) ?: return emptyList()
+        return parseSubjectListPage(data).animes.filterNot {
+            currentId != null && it.url.substringAfterLast("/").substringBefore("|") == currentId
+        }
+    }
+
     override fun episodeListRequest(anime: SAnime): Request = animeDetailsRequest(anime)
 
     override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {

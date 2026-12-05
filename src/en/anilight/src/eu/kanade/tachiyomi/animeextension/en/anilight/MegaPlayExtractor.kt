@@ -45,6 +45,11 @@ class MegaPlayExtractor(
         val sources = fetchSources(streamId) ?: return emptyList()
         val fileUrl = resolveFileUrl(sources) ?: return emptyList()
 
+        val thumbnailVttUrl = sources.tracks.orEmpty()
+            .firstOrNull { it.kind.equals("thumbnails", ignoreCase = true) }
+            ?.file
+            ?.takeIf { it.isNotBlank() }
+
         val subtitleTracks = sources.tracks.orEmpty().mapNotNull { track ->
             val url = track.file ?: return@mapNotNull null
             if (track.kind.equals("thumbnails", ignoreCase = true)) return@mapNotNull null
@@ -58,6 +63,7 @@ class MegaPlayExtractor(
         }
 
         val proxiedUrl = streamProxy.relay(fileUrl, "$MEGAPLAY/")
+        val thumbData = thumbnailVttUrl?.let { "$THUMBNAILS_PREFIX$it" }.orEmpty()
 
         return runCatching {
             playlistUtils.extractFromHls(
@@ -67,7 +73,9 @@ class MegaPlayExtractor(
                 videoHeaders = embedHeaders,
                 videoNameGen = { quality -> "$quality $audioBadge" },
                 subtitleList = subtitleTracks,
-            )
+            ).map { video ->
+                if (thumbData.isNotEmpty()) video.copy(internalData = thumbData) else video
+            }
         }.getOrElse {
             listOf(
                 Video(
@@ -75,6 +83,7 @@ class MegaPlayExtractor(
                     videoTitle = "Auto $audioBadge",
                     headers = embedHeaders,
                     subtitleTracks = subtitleTracks,
+                    internalData = thumbData,
                 ),
             )
         }
@@ -164,7 +173,8 @@ class MegaPlayExtractor(
             .build()
     }
 
-    private companion object {
+    companion object {
+        const val THUMBNAILS_PREFIX = "megaplay_thumbs::"
         const val MEGAPLAY = "https://megaplay.buzz"
         const val SITE_ORIGIN = "https://anilight.live"
 

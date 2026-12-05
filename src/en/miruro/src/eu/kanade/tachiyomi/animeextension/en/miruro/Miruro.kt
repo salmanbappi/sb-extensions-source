@@ -19,6 +19,7 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
@@ -43,8 +44,10 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
@@ -1147,6 +1150,65 @@ class Miruro : Source() {
         }
     }
 
+    // ============================== Related Anime ==============================
+
+    override fun relatedAnimeListRequest(anime: SAnime): Request {
+        if (isTrialExpired) return GET(EXPIRED_BASE_URL)
+        val anilistId = anime.url.toIntOrNull()
+            ?: throw IOException("Invalid anime URL: ${anime.url}")
+        val payload = JSONObject().apply {
+            put(
+                "query",
+                """
+                query (${"$"}id: Int, ${"$"}type: MediaType) {
+                    Media(id: ${"$"}id, type: ${"$"}type) {
+                        relations {
+                            edges {
+                                relationType
+                                node {
+                                    id
+                                    type
+                                    title { userPreferred romaji english native }
+                                    coverImage { extraLarge large medium }
+                                    bannerImage
+                                }
+                            }
+                        }
+                    }
+                }
+                """.trimIndent(),
+            )
+            put(
+                "variables",
+                JSONObject().apply {
+                    put("id", anilistId)
+                    put("type", "ANIME")
+                },
+            )
+        }.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+        return POST("https://graphql.anilist.co", headers, payload)
+    }
+
+    override fun relatedAnimeListParse(response: Response): List<SAnime> {
+        if (isTrialExpired) return emptyList()
+        val edges = runCatching {
+            val root = JSONObject(response.use { it.body.string() })
+            root.optJSONObject("data")
+                ?.optJSONObject("Media")
+                ?.optJSONObject("relations")
+                ?.optJSONArray("edges")
+        }.getOrNull() ?: return emptyList()
+
+        val seen = mutableSetOf<Int>()
+        return (0 until edges.length()).mapNotNull { idx ->
+            val node = edges.optJSONObject(idx)?.optJSONObject("node") ?: return@mapNotNull null
+            if (node.optString("type", "") != "ANIME") return@mapNotNull null
+            val id = node.optInt("id", 0)
+            if (id <= 0 || !seen.add(id)) return@mapNotNull null
+            parseAnimeFromMediaObj(node)
+        }
+    }
+
     private fun buildFromDto(dto: AnimeMediaDto): SAnime {
         val titleStyle = preferences.preferredTitleStyle
         val title = AniLib.resolveTitle(
@@ -1511,6 +1573,7 @@ class Miruro : Source() {
                     val fillerMode = preferences.fillerDisplayMode
                     when (fillerData.type) {
                         FillerType.FILLER -> {
+                            ep.fillermark = true
                             if (fillerMode == "hide") {
                                 ep.name = "\u200B${ep.name}"
                             } else {

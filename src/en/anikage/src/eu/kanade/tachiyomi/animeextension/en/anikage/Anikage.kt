@@ -1,5 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.en.anikage
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.m3u8server.M3u8ServerManager
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -8,12 +10,17 @@ import eu.kanade.tachiyomi.animesource.model.FetchType
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.ThumbnailInfo
+import eu.kanade.tachiyomi.animesource.model.TileInfo
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
+import keiyoushi.annotation.AnimiruOnly
+import keiyoushi.network.get
+import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.Source
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
@@ -25,6 +32,8 @@ import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 import kotlin.time.Duration.Companion.seconds
 
 class Anikage : Source() {
@@ -144,6 +153,31 @@ class Anikage : Source() {
         }
     }
 
+    // =========================== Related Anime ============================
+
+    override fun relatedAnimeListRequest(anime: SAnime): Request {
+        val slug = extractSlug(anime.url)
+        return GET("$apiUrl/anime/$slug", headers)
+    }
+
+    override fun relatedAnimeListParse(response: Response): List<SAnime> {
+        val dto = response.parseAs<DetailsResponseDto>()
+        val currentSlug = dto.anime?.slug
+        val seen = mutableSetOf<String>()
+        if (!currentSlug.isNullOrBlank()) seen.add(currentSlug)
+
+        return dto.anime?.relations.orEmpty().mapNotNull { rel ->
+            val relSlug = rel.slug?.takeIf { it.isNotBlank() && seen.add(it) } ?: return@mapNotNull null
+            val relTitle = rel.title?.best()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            SAnime.create().apply {
+                title = relTitle
+                url = relSlug
+                thumbnail_url = rel.coverImage ?: rel.bannerImage
+                fetch_type = FetchType.Episodes
+            }
+        }
+    }
+
     // ============================== Episodes ==============================
 
     override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
@@ -252,7 +286,7 @@ class Anikage : Source() {
                         videoTitle = prefix,
                         headers = streamHeaders,
                         subtitleTracks = tracks,
-                    ),
+                    ).withThumbnails(entry.thumbnailTrackUrl, referer),
                 )
             }
 
@@ -269,7 +303,8 @@ class Anikage : Source() {
             }.getOrDefault(emptyList())
 
             if (videos.isNotEmpty()) {
-                return if (entry.url.needsLocalProxy()) videos.viaLocalProxy(referer) else videos
+                val resolved = if (entry.url.needsLocalProxy()) videos.viaLocalProxy(referer) else videos
+                return resolved.map { it.withThumbnails(entry.thumbnailTrackUrl, referer) }
             }
         }
 
@@ -375,10 +410,14 @@ class Anikage : Source() {
         val subtitles = data.tracks
             .filter { it.kind == "captions" && !it.file.isNullOrBlank() }
             .map { Track(it.file!!, it.label ?: "Subtitle") }
+        val thumbnailTrackUrl = data.tracks
+            .firstOrNull { it.kind == "thumbnails" && !it.file.isNullOrBlank() }
+            ?.file
+            .orEmpty()
 
         val streamHeaders = refererHeaders("$embedHost/")
 
-        return runCatching {
+        val videos = runCatching {
             playlistUtils.extractFromHls(
                 playlistUrl = masterUrl,
                 referer = "$embedHost/",
@@ -397,6 +436,57 @@ class Anikage : Source() {
                 ),
             )
         }
+        return videos.map { it.withThumbnails(thumbnailTrackUrl, "$embedHost/") }
+    }
+
+    // ============================ Seek Previews ===========================
+
+    @Volatile
+    private var imageTileHeaders = emptyMap<String, Headers>()
+
+    @OptIn(AnimiruOnly::class)
+    override suspend fun getVideoThumbnails(video: Video): ThumbnailInfo? {
+        val internal = video.internalData
+        if (!internal.startsWith(THUMBNAILS_PREFIX)) return null
+        val payload = internal.removePrefix(THUMBNAILS_PREFIX)
+        val vttUrlStr = payload.substringBefore('\n')
+        val referer = payload.substringAfter('\n', "$baseUrl/")
+        val vttUrl = vttUrlStr.toHttpUrlOrNull() ?: return null
+        val vttHeaders = refererHeaders(referer)
+        val thumbnails = VideoThumbnails.fromVtt(network.client.get(vttUrl, vttHeaders)) ?: return null
+        imageTileHeaders = thumbnails.headers?.let { tileHeaders ->
+            thumbnails.imageUrls.associateWith { tileHeaders }
+        }.orEmpty()
+        return ThumbnailInfo(
+            tileInfo = thumbnails.tiles.map { TileInfo(it.imageIndex, it.timeMs, it.x, it.y, it.width, it.height) },
+            imageTileUrls = thumbnails.imageUrls,
+        )
+    }
+
+    @OptIn(AnimiruOnly::class)
+    override suspend fun getImageTile(url: String): Bitmap? {
+        val tileHeaders = imageTileHeaders[url] ?: headers
+        return network.client.get(url, tileHeaders).use { BitmapFactory.decodeStream(it.body.byteStream()) }
+    }
+
+    private fun Video.withThumbnails(vttUrl: String, referer: String): Video {
+        if (vttUrl.isBlank()) return this
+        return Video(
+            videoUrl = videoUrl,
+            videoTitle = videoTitle,
+            resolution = resolution,
+            bitrate = bitrate,
+            headers = headers,
+            preferred = preferred,
+            subtitleTracks = subtitleTracks,
+            audioTracks = audioTracks,
+            timestamps = timestamps,
+            mpvArgs = mpvArgs,
+            ffmpegStreamArgs = ffmpegStreamArgs,
+            ffmpegVideoArgs = ffmpegVideoArgs,
+            internalData = "$THUMBNAILS_PREFIX$vttUrl\n$referer",
+            initialized = initialized,
+        )
     }
 
     override fun List<Video>.sortVideos(): List<Video> {
@@ -493,6 +583,7 @@ class Anikage : Source() {
 
         private const val DEFAULT_PROXY_URL = "https://og.bakayaro.live"
         private val PROXY_URL_REGEX by lazy { Regex(""""PUBLIC_PROXY_URL"\s*:\s*"([^"]+)"""") }
+        private const val THUMBNAILS_PREFIX = "vtt:"
     }
 }
 
@@ -541,6 +632,7 @@ data class StreamEntry(
     val label: String = "",
     val embedUrl: String = "",
     val subtitles: List<SubtitleEntry> = emptyList(),
+    val thumbnailTrackUrl: String = "",
 )
 
 @Serializable
@@ -600,6 +692,7 @@ data class AnimeItemDto(
     val year: Int? = null,
     val season: String? = null,
     val totalEpisodes: Int? = null,
+    val relations: List<RelationDto>? = null,
 ) {
     fun toSAnime(): SAnime = SAnime.create().apply {
         title = this@AnimeItemDto.title?.best().orEmpty()
@@ -632,6 +725,15 @@ data class AnimeItemDto(
 }
 
 @Serializable
+data class RelationDto(
+    val slug: String? = null,
+    val title: TitleDto? = null,
+    val coverImage: String? = null,
+    val bannerImage: String? = null,
+    val relationType: String? = null,
+)
+
+@Serializable
 data class EpisodeDto(
     val number: Float? = null,
     val title: String? = null,
@@ -651,6 +753,7 @@ data class EpisodeDto(
         preview_url = image
         summary = description
         date_upload = parseDate(airDate)
+        fillermark = isFiller == true
     }
 
     private fun parseDate(date: String?): Long {
@@ -701,6 +804,13 @@ data class SourcesResponseDto(
 
     fun toStreamEntries(lang: String, proxyBase: String): List<StreamEntry> {
         val labels = labelsByUrl()
+        val thumbnailTrackUrl = subtitles
+            .firstOrNull { it.kind.equals("thumbnails", ignoreCase = true) }
+            ?.let { sub ->
+                val raw = sub.file ?: sub.url ?: return@let ""
+                resolveProxyUrl(raw, isM3U8 = false, proxyBase = proxyBase)
+            }
+            .orEmpty()
         val tracks = captionTracks().mapNotNull { sub ->
             val raw = sub.file ?: sub.url ?: return@mapNotNull null
             val resolved = resolveProxyUrl(raw, isM3U8 = false, proxyBase = proxyBase)
@@ -726,6 +836,7 @@ data class SourcesResponseDto(
                 label = src.embedUrl?.let { labels[it] } ?: src.server ?: src.quality.orEmpty(),
                 embedUrl = embedUrl,
                 subtitles = tracks,
+                thumbnailTrackUrl = thumbnailTrackUrl,
             )
         }
     }

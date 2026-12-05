@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Handler
@@ -27,10 +29,15 @@ import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.ThumbnailInfo
+import eu.kanade.tachiyomi.animesource.model.TileInfo
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimitHost
 import extensions.utils.asJsoup
+import keiyoushi.annotation.AnimiruOnly
+import keiyoushi.network.get
+import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.Source
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -737,12 +744,18 @@ abstract class AnikotoTheme : Source() {
                 val audioPrefix = audioStream.audioLabel.split(" - ").firstOrNull() ?: audioStream.audioLabel
                 val title = "$audioPrefix - ${variant.quality}"
 
+                val thumbnailsData = audioStream.thumbnailsVttUrl?.let { vttUrl ->
+                    val referer = audioStream.headers["Referer"].orEmpty()
+                    "$THUMBNAILS_PREFIX$vttUrl\n$referer"
+                }.orEmpty()
+
                 // Using named arguments as required by checklist
                 val video = Video(
                     videoUrl = videoUrl,
                     videoTitle = title,
                     subtitleTracks = subtitleTracks,
                     headers = null,
+                    internalData = thumbnailsData,
                 )
                 linkedHashMap.getOrPut(audioStream.hosterName) { mutableListOf() }.add(video)
             }
@@ -837,6 +850,40 @@ abstract class AnikotoTheme : Source() {
     override suspend fun resolveVideo(video: Video): Video {
         activeProxyServer?.onQualitySwitch()
         return video
+    }
+
+    @Volatile
+    private var imageTileHeaders = emptyMap<String, Headers>()
+
+    @OptIn(AnimiruOnly::class)
+    override suspend fun getVideoThumbnails(video: Video): ThumbnailInfo? {
+        val internal = video.internalData
+        if (!internal.startsWith(THUMBNAILS_PREFIX)) return null
+        val payload = internal.removePrefix(THUMBNAILS_PREFIX)
+        val vttUrl = payload.substringBefore('\n')
+        if (vttUrl.isBlank()) return null
+        val referer = payload.substringAfter('\n', "")
+        val vttHeaders = if (referer.isNotBlank()) {
+            val origin = referer.toHttpUrl().let { "${it.scheme}://${it.host}" }
+            Headers.Builder()
+                .add("Referer", referer)
+                .add("Origin", origin)
+                .build()
+        } else {
+            headers
+        }
+        val thumbnails = client.get(vttUrl, vttHeaders).use(VideoThumbnails::fromVtt) ?: return null
+        imageTileHeaders = thumbnails.headers?.let { tileHeaders -> thumbnails.imageUrls.associateWith { tileHeaders } }.orEmpty()
+        return ThumbnailInfo(
+            tileInfo = thumbnails.tiles.map { TileInfo(it.imageIndex, it.timeMs, it.x, it.y, it.width, it.height) },
+            imageTileUrls = thumbnails.imageUrls,
+        )
+    }
+
+    @AnimiruOnly
+    override suspend fun getImageTile(url: String): Bitmap? {
+        val tileHeaders = imageTileHeaders[url] ?: headers
+        return client.get(url, tileHeaders).use { BitmapFactory.decodeStream(it.body.byteStream()) }
     }
 
     private suspend fun reResolveStream(staleStream: LocalProxyServer.AudioStream): LocalProxyServer.AudioStream? {
@@ -1435,6 +1482,7 @@ abstract class AnikotoTheme : Source() {
         private const val PREF_SERVER = "pref_server"
         private const val PREF_SERVER_DEFAULT = "auto"
         private const val PREF_LOAD_THUMBNAILS = "pref_load_thumbnails"
+        private const val THUMBNAILS_PREFIX = "thumbnails:"
         private const val PREF_LOAD_TITLES = "pref_load_titles"
         private const val PREF_LOAD_DESCRIPTIONS = "pref_load_descriptions"
 
