@@ -703,7 +703,9 @@ class Animex : Source() {
         val internal = video.internalData
         if (!internal.startsWith(THUMBNAILS_PREFIX)) return null
         val vttUrl = internal.removePrefix(THUMBNAILS_PREFIX).toHttpUrlOrNull() ?: return null
-        val vttHeaders = video.headers ?: headers
+        val vttHeaders = (video.headers ?: headers).newBuilder()
+            .removeAll("Origin")
+            .build()
         val thumbnails = VideoThumbnails.fromVtt(client.get(vttUrl, vttHeaders)) ?: return null
         imageTileHeaders = thumbnails.headers?.let { tileHeaders -> thumbnails.imageUrls.associateWith { tileHeaders } }.orEmpty()
         return ThumbnailInfo(
