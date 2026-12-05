@@ -2,7 +2,6 @@ package eu.kanade.tachiyomi.animeextension.en.xanime
 
 import android.util.LruCache
 import androidx.preference.PreferenceScreen
-import aniyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animeextension.en.xanime.Filters.AUDIO_MAP
 import eu.kanade.tachiyomi.animeextension.en.xanime.Filters.AudioFilter
 import eu.kanade.tachiyomi.animeextension.en.xanime.Filters.EP_COUNT_MAP
@@ -23,6 +22,7 @@ import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
+import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video

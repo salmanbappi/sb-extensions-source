@@ -1,7 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.en.mkissa.extractors
 
-import aniyomi.lib.playlistutils.parseHlsMasterPlaylist
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.lib.playlistutils.parseHlsMasterPlaylist
 import keiyoushi.network.get
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.decodeHex
