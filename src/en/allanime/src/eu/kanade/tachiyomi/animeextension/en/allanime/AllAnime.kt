@@ -23,6 +23,7 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.awaitSuccess
 import extensions.utils.Source
+import keiyoushi.annotation.AnimiruOnly
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parseAs
@@ -147,10 +148,12 @@ class AllAnime : Source() {
 
     override fun searchAnimeParse(response: Response): AnimesPage = parseAnime(response)
 
+    @OptIn(AnimiruOnly::class)
     override val supportsRelatedAnime = true
 
     override val supportsRelatedAnimes = true
 
+    @OptIn(AnimiruOnly::class)
     override suspend fun getRelatedAnimeList(anime: SAnime): List<AnimeRelation> {
         val currentId = anime.url.split("<&sep>").firstOrNull().orEmpty()
         if (currentId.isBlank()) return emptyList()
@@ -217,6 +220,7 @@ class AllAnime : Source() {
             }
     }
 
+    @OptIn(AnimiruOnly::class)
     override suspend fun fetchRelatedAnimeList(anime: SAnime): List<SAnime> = getRelatedAnimeList(anime).flatMap { it.animes }
 
     override fun relatedAnimeListRequest(anime: SAnime): Request = throw UnsupportedOperationException()

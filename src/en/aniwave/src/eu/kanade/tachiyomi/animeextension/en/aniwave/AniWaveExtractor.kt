@@ -397,11 +397,6 @@ class AniWaveExtractor(private val source: AniWave) {
         referer: String = "${source.baseUrl}/",
         includeServerInTitle: Boolean = true,
     ): ExtractionResult {
-        val thumbnailVttUrl = data.tracks
-            ?.firstOrNull { it.kind == "thumbnails" }
-            ?.file
-            .orEmpty()
-
         val titlePrefix = if (includeServerInTitle) {
             val displayName = source.getServerDisplayName(server.serverName)
             val typeSuffix = server.type.takeIf { it.isNotEmpty() }?.let { " - $it" } ?: ""
@@ -449,11 +444,6 @@ class AniWaveExtractor(private val source: AniWave) {
         }
 
         val m3u8 = applyHostMap(rawM3u8, hostMap)
-
-        val thumbnailVttUrl = data.tracks
-            ?.firstOrNull { it.kind == "thumbnails" }
-            ?.file
-            .orEmpty()
 
         val titlePrefix = if (includeServerInTitle) {
             val displayName = source.getServerDisplayName(server.serverName)
