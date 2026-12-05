@@ -2,6 +2,13 @@
 
 pluginManagement {
     includeBuild("gradle/build-logic")
+    resolutionStrategy {
+        eachPlugin {
+            if (requested.id.id == "com.diffplug.spotless") {
+                useModule("com.diffplug.spotless:spotless-plugin-gradle:${requested.version}")
+            }
+        }
+    }
     repositories {
         google()
         maven(url = "https://maven-central.storage-download.googleapis.com/maven2")
