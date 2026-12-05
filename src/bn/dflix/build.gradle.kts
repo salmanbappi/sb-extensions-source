@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "Dflix"
     className = "Dflix"
-    versionCode = 1057
+    versionCode = 1058
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

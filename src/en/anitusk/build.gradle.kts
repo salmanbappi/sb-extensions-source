@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "Anitummy"
     className = "Anitusk"
-    versionCode = 32
+    versionCode = 33
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

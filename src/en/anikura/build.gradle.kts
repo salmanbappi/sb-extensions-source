@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "Anikura"
     className = "Anikura"
-    versionCode = 8
+    versionCode = 9
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "XAnime"
-    versionCode = 8
+    versionCode = 9
     contentWarning = ContentWarning.MIXED
     libVersion = "16"
 

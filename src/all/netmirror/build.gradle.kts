@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "NetMirror"
     className = "NetMirror"
-    versionCode = 1097
+    versionCode = 1098
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

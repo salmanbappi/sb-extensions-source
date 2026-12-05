@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "AnimeSuge"
     className = "AnimeSuge"
-    versionCode = 9
+    versionCode = 10
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
     theme = "anikototheme"
