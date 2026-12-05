@@ -14,7 +14,6 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import extensions.utils.Source
-import okhttp3.OkHttpClient
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 
@@ -27,15 +26,6 @@ class BDIXLiveTV :
     override val lang = "bn"
     override val supportsLatest = false
     override val id: Long = 4519283712345678910L
-
-    override val client: OkHttpClient = network.client.newBuilder()
-        .addInterceptor { chain ->
-            val request = chain.request().newBuilder()
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-                .build()
-            chain.proceed(request)
-        }
-        .build()
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = getSearchAnime(page, "", getFilterList())
 
@@ -52,7 +42,7 @@ class BDIXLiveTV :
     }
 
     private suspend fun getWebsiteChannels(query: String, filters: AnimeFilterList): AnimesPage {
-        val response = client.newCall(GET(baseUrl)).execute()
+        val response = client.newCall(GET(baseUrl, headers)).execute()
         val html = response.body?.string() ?: ""
 
         val categoryFilter = filters.find { it is CategoryFilter } as? CategoryFilter
@@ -93,7 +83,7 @@ class BDIXLiveTV :
         val m3uUrl = preferences.getString("m3u_url", "http://172.16.29.34/playlist.m3u") ?: ""
         if (m3uUrl.isBlank()) return AnimesPage(emptyList(), false)
 
-        val response = client.newCall(GET(m3uUrl)).execute()
+        val response = client.newCall(GET(m3uUrl, headers)).execute()
         val content = response.body?.string() ?: ""
 
         val animeList = mutableListOf<SAnime>()
@@ -133,7 +123,7 @@ class BDIXLiveTV :
 
         val baseUrl = xtreamApiUrl.trimEnd('/')
         val xtreamUrl = "$baseUrl/player_api.php?username=$xtreamUsername&password=$xtreamPassword&action=get_live_streams"
-        val response = client.newCall(GET(xtreamUrl)).execute()
+        val response = client.newCall(GET(xtreamUrl, headers)).execute()
         val json = response.body?.string() ?: ""
 
         val nameRegex = Regex(""""name":"(.*?)"""")

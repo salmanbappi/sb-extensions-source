@@ -5,7 +5,6 @@ import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -118,7 +117,6 @@ class GotakuSync(
         }
 
         if (latchToWait != null) {
-            Log.d(TAG, "Sync session already running, waiting for completion...")
             try {
                 latchToWait.await(TIMEOUT_SEC, TimeUnit.SECONDS)
             } catch (_: Exception) {}
@@ -141,7 +139,6 @@ class GotakuSync(
                 val current = capturedVersion?.toIntOrNull()
                 if (current == null || candidate > current) {
                     capturedVersion = candidate.toString()
-                    Log.d(TAG, "Captured API_VERSION: $capturedVersion")
                     checkAndFinish(captureLatch, capturedSeed, capturedVersion, infoCaptured)
                 }
             }
@@ -150,7 +147,6 @@ class GotakuSync(
         fun acceptSeed(bytes: ByteArray) {
             synchronized(captureLock) {
                 capturedSeed = bytes
-                Log.d(TAG, "Captured API_SEED (${bytes.size} bytes)")
                 checkAndFinish(captureLatch, capturedSeed, capturedVersion, infoCaptured)
             }
         }
@@ -159,7 +155,6 @@ class GotakuSync(
             synchronized(captureLock) {
                 capturedInfo = info
                 infoCaptured = true
-                Log.d(TAG, "Captured HKDF Info: $info")
                 checkAndFinish(captureLatch, capturedSeed, capturedVersion, infoCaptured)
             }
         }
@@ -167,8 +162,6 @@ class GotakuSync(
         var webView: WebView? = null
 
         try {
-            Log.d(TAG, "Starting WebView sync session #$sessionId for Gotaku crypto...")
-
             val bridge = JsBridge(
                 sessionId = sessionId,
                 currentSessionIdProvider = { sessionId },
@@ -183,7 +176,6 @@ class GotakuSync(
                                 acceptSeed(bytes)
                             }
                         } catch (e: Exception) {
-                            Log.w(TAG, "Failed to parse captured seed", e)
                         }
                     }
                 },
@@ -259,7 +251,6 @@ class GotakuSync(
                                 when (request.requestHeaders?.get("Sec-Fetch-Dest")) {
                                     "iframe", "frame" ->
                                         if (!isTrustedPageUrl(reqUrl)) {
-                                            Log.w(TAG, "Blocked untrusted frame document during sync: $reqUrl")
                                             return WebResourceResponse(
                                                 "text/plain",
                                                 "utf-8",
@@ -289,7 +280,6 @@ class GotakuSync(
 
                     view.loadUrl("$baseUrl/browse")
                 } catch (e: Exception) {
-                    Log.e(TAG, "Failed to initialize WebView for sync session #$sessionId", e)
                     captureLatch.countDown()
                 }
             }
@@ -312,7 +302,6 @@ class GotakuSync(
                 if (verifyCredentials(creds)) {
                     return promoteCapture(creds, replaceAny = replaceStored)
                 }
-                Log.w(TAG, "Captured credentials failed the API decrypt oracle — discarded")
                 return readStoredCredentials()
             }
 
@@ -400,11 +389,9 @@ class GotakuSync(
             .putString(PREF_API_VERSION_KEY, creds.version)
             .putString(PREF_HKDF_INFO_KEY, creds.info)
             .apply()
-        Log.d(TAG, "Saved Gotaku credentials: version=${creds.version}, seed=${creds.seed.size} bytes, info=${creds.info}")
     }
 
     companion object {
-        private const val TAG = "GotakuSync"
         private const val TIMEOUT_SEC = 15L
 
         const val PREF_API_SEED_KEY = "gotaku_api_seed"

@@ -15,7 +15,6 @@ import eu.kanade.tachiyomi.util.asJsoup
 import extensions.utils.Source
 import keiyoushi.utils.addSwitchPreference
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -63,9 +62,6 @@ class FourKHDHub : Source() {
         }
         return dynamic4khdhub
     }
-
-    override fun headersBuilder(): Headers.Builder = Headers.Builder()
-        .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 
     override fun popularAnimeRequest(page: Int): Request = if (page == 1) {
         GET(getRealBaseUrl(), headers)
@@ -472,12 +468,10 @@ class FourKHDHub : Source() {
                                 }
 
                                 links.distinct().forEach { link ->
-                                    runBlocking {
-                                        try {
-                                            list.addAll(resolveVideoUrl(link, suffix))
-                                        } catch (e: Exception) {
-                                            // ignore
-                                        }
+                                    try {
+                                        list.addAll(resolveVideoUrl(link, suffix))
+                                    } catch (e: Exception) {
+                                        // ignore
                                     }
                                 }
                             }

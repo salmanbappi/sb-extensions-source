@@ -1,5 +1,5 @@
 // ============================================================================
-// Vendored from lib/streamtape-extractor/StreamTapeExtractor.kt via `cli.py vendor`
+// Vendored from lib/streamtapeextractor/StreamTapeExtractor.kt via `cli.py vendor`
 // Original Package: eu.kanade.tachiyomi.lib.streamtapeextractor
 // Managed Vendor Copy — Safe to customize locally without breaking other sources
 // ============================================================================
@@ -41,7 +41,6 @@ class StreamTapeExtractor(private val client: OkHttpClient) {
             videoTitle = quality,
             headers = okhttp3.Headers.Builder()
                 .add("Referer", newUrl)
-                .add("User-Agent", "Mozilla/5.0")
                 .build(),
             subtitleTracks = subtitleList,
         )

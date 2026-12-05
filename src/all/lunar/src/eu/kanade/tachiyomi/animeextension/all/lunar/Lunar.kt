@@ -24,10 +24,10 @@ import eu.kanade.tachiyomi.lib.voeextractor.VoeExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import extensions.utils.Source
-import extensions.utils.parseAs
-import extensions.utils.toJsonString
 import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.toJsonString
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
@@ -68,7 +68,6 @@ class Lunar : Source() {
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
     override fun headersBuilder() = super.headersBuilder()
-        .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         .add("Referer", "$baseUrl/")
         .add("Origin", baseUrl)
 
@@ -310,7 +309,7 @@ class Lunar : Source() {
 
     // ============================ RECOMMENDATIONS ============================
 
-    fun relatedAnimeListRequest(anime: SAnime): Request {
+    override fun relatedAnimeListRequest(anime: SAnime): Request {
         val query = """
             query (${'$'}search: String) {
                 Media(search: ${'$'}search, type: ANIME) {
@@ -339,7 +338,7 @@ class Lunar : Source() {
         return POST("https://graphql.anilist.co", headers, body)
     }
 
-    fun relatedAnimeListParse(response: Response): List<SAnime> {
+    override fun relatedAnimeListParse(response: Response): List<SAnime> {
         val body = response.body.string()
         val jsonObj = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
         val edges = jsonObj.optJSONObject("data")
@@ -767,8 +766,8 @@ class Lunar : Source() {
     ): List<Video> {
         val flixHeaders = headers.newBuilder()
             .set("Accept", "*/*")
-            .set("Origin", FlixProxyServer.flixCloudUrl)
-            .set("Referer", "${FlixProxyServer.flixCloudUrl}/")
+            .set("Origin", FlixProxyServer.FLIX_CLOUD_URL)
+            .set("Referer", "${FlixProxyServer.FLIX_CLOUD_URL}/")
             .build()
 
         val decHeaders = headers.newBuilder()
@@ -786,7 +785,7 @@ class Lunar : Source() {
             var xorMask: ByteArray? = null
             val scriptPath = HLS_SCRIPT_REGEX.find(html)?.groupValues?.get(1)
             if (scriptPath != null) {
-                val scriptUrl = if (scriptPath.startsWith("http")) scriptPath else "${FlixProxyServer.flixCloudUrl}$scriptPath"
+                val scriptUrl = if (scriptPath.startsWith("http")) scriptPath else "${FlixProxyServer.FLIX_CLOUD_URL}$scriptPath"
                 runCatching {
                     val jsContent = client.newCall(GET(scriptUrl, flixHeaders)).execute().use { it.body.string() }
                     xorMask = XOR_MASK_REGEX.find(jsContent)?.groupValues?.get(1)
@@ -829,7 +828,7 @@ class Lunar : Source() {
             val tokenPayload = """{"data":$embedData}"""
             val tokenDto = client.newCall(
                 Request.Builder()
-                    .url("${FlixProxyServer.decApi}/dec-flixcloud?type=token")
+                    .url("${FlixProxyServer.DEC_API}/dec-flixcloud?type=token")
                     .post(tokenPayload.toRequestBody("application/json".toMediaTypeOrNull()))
                     .headers(decHeaders)
                     .build(),
@@ -838,7 +837,7 @@ class Lunar : Source() {
             if (tokenDto.status != 200 || tokenDto.result == null) return emptyList()
 
             val m3u8Body = client.newCall(
-                GET("${FlixProxyServer.flixCloudUrl}/api/m3u8/${tokenDto.result.token}", flixHeaders),
+                GET("${FlixProxyServer.FLIX_CLOUD_URL}/api/m3u8/${tokenDto.result.token}", flixHeaders),
             ).execute().use { it.body.string() }
 
             val m3u8JsonElement = json.parseToJsonElement(m3u8Body)
@@ -852,7 +851,7 @@ class Lunar : Source() {
 
             val streamDto = client.newCall(
                 Request.Builder()
-                    .url("${FlixProxyServer.decApi}/dec-flixcloud?type=stream")
+                    .url("${FlixProxyServer.DEC_API}/dec-flixcloud?type=stream")
                     .post(streamPayload.toRequestBody("application/json".toMediaTypeOrNull()))
                     .headers(decHeaders)
                     .build(),
@@ -875,7 +874,7 @@ class Lunar : Source() {
                     videoList.addAll(
                         playlistUtils.extractFromHls(
                             playlistUrl = localManifestUrl,
-                            referer = FlixProxyServer.flixCloudUrl,
+                            referer = FlixProxyServer.FLIX_CLOUD_URL,
                             masterHeaders = headers,
                             videoHeaders = headers,
                             videoNameGen = { q -> dubPrefix + q },
@@ -885,7 +884,7 @@ class Lunar : Source() {
                     videoList.addAll(
                         playlistUtils.extractFromHls(
                             playlistUrl = localManifestUrl,
-                            referer = FlixProxyServer.flixCloudUrl,
+                            referer = FlixProxyServer.FLIX_CLOUD_URL,
                             masterHeaders = headers,
                             videoHeaders = headers,
                             videoNameGen = { q -> subPrefix + q },
@@ -899,7 +898,7 @@ class Lunar : Source() {
                     videoList.addAll(
                         playlistUtils.extractFromHls(
                             playlistUrl = localManifestUrl,
-                            referer = FlixProxyServer.flixCloudUrl,
+                            referer = FlixProxyServer.FLIX_CLOUD_URL,
                             masterHeaders = headers,
                             videoHeaders = headers,
                             videoNameGen = { q -> prefix + q },
@@ -913,7 +912,7 @@ class Lunar : Source() {
                     videoList.addAll(
                         playlistUtils.extractFromHls(
                             playlistUrl = localManifestUrl,
-                            referer = FlixProxyServer.flixCloudUrl,
+                            referer = FlixProxyServer.FLIX_CLOUD_URL,
                             masterHeaders = headers,
                             videoHeaders = headers,
                             videoNameGen = { q -> prefix + q },
@@ -927,7 +926,7 @@ class Lunar : Source() {
                     videoList.addAll(
                         playlistUtils.extractFromHls(
                             playlistUrl = localManifestUrl,
-                            referer = FlixProxyServer.flixCloudUrl,
+                            referer = FlixProxyServer.FLIX_CLOUD_URL,
                             masterHeaders = headers,
                             videoHeaders = headers,
                             videoNameGen = { q -> prefix + q },

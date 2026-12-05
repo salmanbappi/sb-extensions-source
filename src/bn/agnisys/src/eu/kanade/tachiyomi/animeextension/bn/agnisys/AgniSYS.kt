@@ -13,7 +13,7 @@ import eu.kanade.tachiyomi.multisrc.jellyfin.ItemType
 import eu.kanade.tachiyomi.multisrc.jellyfin.Jellyfin
 import eu.kanade.tachiyomi.multisrc.jellyfin.buildAuthHeader
 import eu.kanade.tachiyomi.network.GET
-import extensions.utils.parseAs
+import keiyoushi.utils.parseAs
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject

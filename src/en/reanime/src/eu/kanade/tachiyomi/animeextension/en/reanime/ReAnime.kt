@@ -23,8 +23,6 @@ import keiyoushi.utils.addListPreference
 import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
-import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -444,7 +442,7 @@ class ReAnime : Source() {
 
     // ============================== Related Anime ==============================
 
-    fun relatedAnimeListParse(response: Response): List<SAnime> {
+    override fun relatedAnimeListParse(response: Response): List<SAnime> {
         val dto = response.parseAs<AnimeDetailDto>()
         val currentId = dto.animeId
 
@@ -612,7 +610,7 @@ class ReAnime : Source() {
                 put("epNumber", epNumber)
                 put("referer", referer)
                 put("serverName", serverName)
-                put("servers", jsonParser.encodeToJsonElement(servers))
+                put("servers", json.encodeToJsonElement(servers))
             }.toString()
 
             Hoster(
@@ -627,7 +625,7 @@ class ReAnime : Source() {
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
         val payloadJson = hoster.hosterUrl
         val obj = try {
-            jsonParser.parseToJsonElement(payloadJson).jsonObject
+            json.parseToJsonElement(payloadJson).jsonObject
         } catch (_: Exception) {
             return emptyList()
         }
@@ -635,7 +633,7 @@ class ReAnime : Source() {
         val referer = obj["referer"]?.jsonPrimitive?.content ?: "$baseUrl/home"
         val serversJson = obj["servers"] ?: return emptyList()
         val allServers = try {
-            jsonParser.decodeFromJsonElement<List<VideoServerDto>>(serversJson)
+            json.decodeFromJsonElement<List<VideoServerDto>>(serversJson)
         } catch (_: Exception) {
             return emptyList()
         }
@@ -649,8 +647,6 @@ class ReAnime : Source() {
 
         return videos.sortVideos()
     }
-
-    private val jsonParser = Json { ignoreUnknownKeys = true }
 
     private fun extractFromServer(dataLink: String, referer: String): List<Video> {
         val flixHeaders = headers.newBuilder()
@@ -704,7 +700,7 @@ class ReAnime : Source() {
 
             // Parse the embed data for subtitles + chapters (before stripping them for enc-dec)
             val embedDataDto = try {
-                jsonParser.decodeFromString<FlixcloudEmbedDataDto>(rawJson)
+                json.decodeFromString<FlixcloudEmbedDataDto>(rawJson)
             } catch (_: Exception) {
                 FlixcloudEmbedDataDto()
             }
@@ -720,7 +716,7 @@ class ReAnime : Source() {
 
             // Strip subtitles/chapters from the payload (enc-dec.app doesn't need them)
             val embedData = try {
-                val obj = jsonParser.parseToJsonElement(rawJson).jsonObject.toMutableMap()
+                val obj = json.parseToJsonElement(rawJson).jsonObject.toMutableMap()
                 obj.remove("subtitles")
                 obj.remove("intro_chapter")
                 obj.remove("outro_chapter")
@@ -747,7 +743,7 @@ class ReAnime : Source() {
             ).execute().use { it.body.string() }
 
             val m3u8JsonElement = try {
-                jsonParser.parseToJsonElement(m3u8Body)
+                json.parseToJsonElement(m3u8Body)
             } catch (_: Exception) {
                 return emptyList()
             }

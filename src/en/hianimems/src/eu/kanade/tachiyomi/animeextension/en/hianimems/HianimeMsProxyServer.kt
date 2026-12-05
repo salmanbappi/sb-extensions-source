@@ -1,6 +1,5 @@
 package eu.kanade.tachiyomi.animeextension.en.hianimems
 
-import android.util.Log
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -23,7 +22,6 @@ import kotlin.math.min
  */
 class HianimeMsProxyServer(private val client: OkHttpClient) {
 
-    private val tag = "HianimeMsProxy"
     private var serverSocket: ServerSocket? = null
     private val executor = Executors.newCachedThreadPool { runnable ->
         Thread(runnable, "HianimeMsProxy-Worker").apply { isDaemon = true }
@@ -43,7 +41,6 @@ class HianimeMsProxyServer(private val client: OkHttpClient) {
                 val s = ServerSocket(0, 64, InetAddress.getByName("127.0.0.1"))
                 serverSocket = s
                 isRunning = true
-                Log.d(tag, "Proxy server started on 127.0.0.1:${s.localPort}")
                 executor.execute {
                     while (isRunning && !s.isClosed) {
                         try {
@@ -54,8 +51,7 @@ class HianimeMsProxyServer(private val client: OkHttpClient) {
                         }
                     }
                 }
-            } catch (e: Exception) {
-                Log.e(tag, "Failed to start proxy: ${e.message}")
+            } catch (_: Exception) {
                 isRunning = false
             }
         }
@@ -158,7 +154,6 @@ class HianimeMsProxyServer(private val client: OkHttpClient) {
                 respond(socket, 200, "application/vnd.apple.mpegurl", rewritten.toByteArray(Charsets.UTF_8), isHead)
             }
         } catch (e: Exception) {
-            Log.e(tag, "Error processing playlist $url: ${e.message}")
             respond(socket, 502, "text/plain", "Failed to fetch playlist: ${e.message}".toByteArray(), isHead)
         }
     }
@@ -183,7 +178,6 @@ class HianimeMsProxyServer(private val client: OkHttpClient) {
                 respond(socket, response.code, "video/mp2t", cleanBytes, isHead)
             }
         } catch (e: Exception) {
-            Log.e(tag, "Error processing segment $url: ${e.message}")
             respond(socket, 502, "text/plain", "Failed to fetch segment: ${e.message}".toByteArray(), isHead)
         }
     }

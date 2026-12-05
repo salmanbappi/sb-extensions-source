@@ -11,9 +11,9 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import extensions.utils.Source
-import extensions.utils.parseAs
+import keiyoushi.utils.Source
 import keiyoushi.utils.addListPreference
+import keiyoushi.utils.parseAs
 import kotlinx.serialization.Serializable
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -45,8 +45,7 @@ class Onemindrama : Source() {
 
     private val abyssExtractor by lazy { AbyssExtractor(client, playlistUtils) }
 
-    override fun headersBuilder(): Headers.Builder = Headers.Builder()
-        .add("User-Agent", DEFAULT_USER_AGENT)
+    override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .add("Referer", "$baseUrl/")
         .add("Origin", baseUrl)
         .add("Accept", "application/json, text/plain, */*")
@@ -269,8 +268,7 @@ class Onemindrama : Source() {
             }
 
             else -> {
-                val videoHeaders = Headers.Builder()
-                    .add("User-Agent", DEFAULT_USER_AGENT)
+                val videoHeaders = super.headersBuilder()
                     .add("Referer", "$baseUrl/")
                     .build()
                 listOf(
@@ -398,7 +396,6 @@ class Onemindrama : Source() {
     companion object {
         private const val DEFAULT_COVER_DOMAIN = "https://1min.poke-black-and-white.net"
         private const val DEFAULT_VIDEO_DOMAIN = "https://img.1mindrama.net"
-        private const val DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_DEFAULT = "1080"
     }

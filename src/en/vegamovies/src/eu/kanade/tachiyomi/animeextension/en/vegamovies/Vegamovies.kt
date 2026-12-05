@@ -17,8 +17,8 @@ import eu.kanade.tachiyomi.lib.streamtapeextractor.StreamTapeExtractor
 import eu.kanade.tachiyomi.lib.streamwishextractor.StreamWishExtractor
 import eu.kanade.tachiyomi.lib.unpacker.autoUnpacker
 import eu.kanade.tachiyomi.network.GET
-import extensions.utils.Source
 import extensions.utils.asJsoup
+import keiyoushi.utils.Source
 import keiyoushi.utils.addListPreference
 import okhttp3.FormBody
 import okhttp3.Headers
@@ -45,7 +45,6 @@ class Vegamovies : Source() {
     }
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         .add("Referer", "$baseUrl/")
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
@@ -498,7 +497,6 @@ class Vegamovies : Source() {
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
         val rawHosterUrl = hoster.hosterUrl
         val refHeaders = headersBuilder()
-            .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
             .set("Referer", "$baseUrl/")
             .build()
 
@@ -695,9 +693,9 @@ class Vegamovies : Source() {
     }
 
     // ============================ Recommendations ========================
-    fun relatedAnimeListRequest(anime: SAnime): Request = GET("$baseUrl${anime.url}", headers)
+    override fun relatedAnimeListRequest(anime: SAnime): Request = GET("$baseUrl${anime.url}", headers)
 
-    fun relatedAnimeListParse(response: Response): List<SAnime> {
+    override fun relatedAnimeListParse(response: Response): List<SAnime> {
         val doc = response.asJsoup()
         return doc.select("article.post-item, div.recent-posts li").mapNotNull { element ->
             val linkEl = element.selectFirst("a") ?: return@mapNotNull null
