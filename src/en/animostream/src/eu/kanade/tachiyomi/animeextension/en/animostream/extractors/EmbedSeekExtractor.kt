@@ -24,7 +24,6 @@ class EmbedSeekExtractor(
         if (id.isBlank()) return emptyList()
 
         val headers = Headers.Builder()
-            .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
             .set("Referer", referer)
             .build()
 
@@ -78,7 +77,6 @@ class EmbedSeekExtractor(
 
         if (sourceUrl.isNotBlank()) {
             val streamHeaders = Headers.Builder()
-                .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
                 .set("Referer", "https://animostream.embedseek.online/")
                 .build()
 

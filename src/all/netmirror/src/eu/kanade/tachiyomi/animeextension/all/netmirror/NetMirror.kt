@@ -4,7 +4,6 @@ import android.app.Application
 import android.content.SharedPreferences
 import android.os.SystemClock
 import android.util.Base64
-import android.util.Log
 import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.animesource.AnimeSourceFactory
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -34,7 +33,6 @@ import uy.kohesive.injekt.api.get
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-private const val TAG = "NetMirror"
 private const val DEFAULT_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 12; RMX2117 Build/SP1A.210812.016; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/147.0.7727.55 Mobile Safari/537.36 /OS.Gatu v3.0"
 private const val APP_REQUESTED_WITH = "app.netmirror.netmirrornew"
@@ -181,7 +179,6 @@ class CNCVerseSource(
             // Retry once if the response hit the verification / ad wall
             val rejected = isVerificationWall(url, response)
             if (rejected) {
-                Log.w(TAG, "bypass cookie rejected or missing for $url (HTTP ${response.code}) — refreshing")
                 response.close()
                 clearBypassCookie()
                 cookieVal = getBypassCookie(force = true)
@@ -504,7 +501,6 @@ class CNCVerseSource(
             val response = withContext(Dispatchers.IO) { client.newCall(request).execute() }
             videoListParse(response)
         } catch (e: Throwable) {
-            Log.e(TAG, "getVideoList error for episode ${episode.url}", e)
             emptyList()
         }
     }
@@ -512,25 +508,17 @@ class CNCVerseSource(
     override fun videoListParse(response: Response): List<Video> {
         val requestUrl = response.request.url.toString()
         val rawBody = response.body.string()
-        Log.i(
-            TAG,
-            "videoListParse: HTTP ${response.code} ct=${response.header("Content-Type").orEmpty()} " +
-                "len=${rawBody.length} hasCookie=${getBypassCookie().isNotEmpty()}",
-        )
         var playlist = parsePlaylist(rawBody)
 
         if (playlist == null) {
-            Log.w(TAG, "Invalid playlist or bypass cookie expired, forcing refresh...")
             clearBypassCookie()
             getBypassCookie(force = true)
             playlist = try {
                 client.newCall(GET(requestUrl, videoListHeaders())).execute().use { retry ->
                     val retryBody = retry.body.string()
-                    Log.i(TAG, "playlist retry: HTTP ${retry.code} len=${retryBody.length}")
                     parsePlaylist(retryBody)
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Retry playlist.php request failed", e)
                 null
             }
         }
@@ -541,19 +529,16 @@ class CNCVerseSource(
             return emptyList()
         }
 
-        Log.i(TAG, "playlist parsed: ${playlist.length()} items")
         return buildVideos(playlist)
     }
 
     private fun parsePlaylist(body: String): JSONArray? = try {
         if (body.contains("in=unknown::db")) {
-            Log.w(TAG, "parsePlaylist: body contains in=unknown::db (session token rejected)")
             null
         } else {
             JSONArray(body).takeIf { it.length() > 0 }
         }
     } catch (e: Exception) {
-        Log.w(TAG, "parsePlaylist: not JSON (${e.javaClass.simpleName}: ${e.message}) len=${body.length}")
         null
     }
 
@@ -600,15 +585,12 @@ class CNCVerseSource(
         }
 
         if (sources.isEmpty()) {
-            Log.w(TAG, "buildVideos: playlist contained no sources")
             displayToast("NetMirror: playlist contained no sources (${playlist.length()} items)")
             return emptyList()
         }
 
-        Log.i(TAG, "buildVideos: ${sources.size} sources, ${subtitleTracks.size} subtitle tracks")
         for ((label, sourceUrl) in sources) {
             val host = runCatching { java.net.URI(sourceUrl).host }.getOrNull() ?: "?"
-            Log.d(TAG, "source: label='$label' host=$host")
         }
 
         val playlistUtils = PlaylistUtils(client, headers)
@@ -650,7 +632,6 @@ class CNCVerseSource(
                     subtitleList = subtitleTracks,
                 )
             } catch (e: Exception) {
-                Log.w(TAG, "Failed to extract from HLS $sourceUrl", e)
                 emptyList()
             }
 
@@ -683,7 +664,6 @@ class CNCVerseSource(
         }
 
         val result = videos.sortVideos()
-        Log.i(TAG, "buildVideos: returning ${result.size} videos")
         return result
     }
 
@@ -747,7 +727,6 @@ class CNCVerseSource(
                     videoHeadersGen = videoHeadersGen,
                 )
             } catch (e: Exception) {
-                Log.w(TAG, "NewTV HLS extraction failed for $videoLink", e)
                 emptyList()
             }
 
@@ -786,7 +765,6 @@ class CNCVerseSource(
             }
             videos.sortVideos()
         } catch (e: Exception) {
-            Log.e(TAG, "NewTV playback failed for episode $episodeId", e)
             emptyList()
         }
     }
@@ -987,7 +965,6 @@ class CNCVerseSource(
             val homeHtml = bypassClient.newCall(homeRequest).execute().use { it.body.string() }
             val addhash = ADDHASH_REGEX.find(homeHtml)?.groupValues?.get(1).orEmpty()
             if (addhash.isEmpty()) {
-                Log.w(TAG, "Failed to scrape data-addhash from mobile/home")
                 return ""
             }
             val qury = QURY_REGEX.find(homeHtml)?.groupValues?.get(1) ?: "ffr455"
@@ -996,7 +973,6 @@ class CNCVerseSource(
                 ?.let { raw -> MSITE_VSITE_REGEX.replace(raw, vsite).replace("\"", "").replace("'", "").trim() }
                 ?.takeIf { it.startsWith("http") }
                 ?: "https://$vsite.net52.cc/"
-            Log.d(TAG, "Scraped addhash=$addhash, qury=$qury, vsite=$vsite")
 
             try {
                 val pingClient = bypassClient.newBuilder()
@@ -1014,7 +990,6 @@ class CNCVerseSource(
                     .build()
                 pingClient.newCall(pingRequest).execute().close()
             } catch (e: Exception) {
-                Log.d(TAG, "userver ping note: ${e.message}")
             }
 
             val formBody = FormBody.Builder()
@@ -1043,11 +1018,8 @@ class CNCVerseSource(
                         resp.body.string() to resp.headers.values("Set-Cookie")
                     }
                 } catch (e: Exception) {
-                    Log.w(TAG, "verify2 poll error (attempt $attempt): ${e.message}")
                     "" to emptyList<String>()
                 }
-
-                Log.d(TAG, "verify2 attempt $attempt: $bodyStr")
 
                 if (bodyStr.contains("\"statusup\":\"All Done\"") || bodyStr.contains("All Done")) {
                     val cookie = extractCookieFromHeaders(setCookieHeaders).ifEmpty {
@@ -1057,7 +1029,6 @@ class CNCVerseSource(
                             .orEmpty()
                     }
                     if (cookie.isNotEmpty()) {
-                        Log.i(TAG, "Acquired bypass cookie via verify2.php on attempt $attempt")
                         return cookie
                     }
                 }
@@ -1078,8 +1049,6 @@ class CNCVerseSource(
             }
 
             try {
-                Log.d(TAG, "Starting NetMirror bypass flow...")
-
                 val network = Injekt.get<NetworkHelper>()
                 val bypassClient = network.client.newBuilder()
                     .addInterceptor(CloudflareInterceptor(network.client, DEFAULT_USER_AGENT))
@@ -1092,11 +1061,9 @@ class CNCVerseSource(
                 val verifyPhpCookie = try {
                     acquireVerifyPhpCookie(bypassClient)
                 } catch (e: Exception) {
-                    Log.w(TAG, "verify.php bypass failed, trying verify2.php fallback", e)
                     ""
                 }
                 if (verifyPhpCookie.isNotEmpty()) {
-                    Log.i(TAG, "Successfully acquired bypass cookie via verify.php")
                     saveBypassCookie(verifyPhpCookie)
                     return verifyPhpCookie
                 }
@@ -1107,7 +1074,6 @@ class CNCVerseSource(
                     return verify2Cookie
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Error acquiring bypass cookie", e)
             }
 
             return cookieValue
@@ -1194,7 +1160,6 @@ class CNCVerseSource(
                     token
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "NewTV otp.php request failed: ${e.message}")
                 ""
             }
         }

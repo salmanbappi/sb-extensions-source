@@ -9,12 +9,12 @@ import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import extensions.utils.Source
-import extensions.utils.addEditTextPreference
-import extensions.utils.addListPreference
-import extensions.utils.parseAs
-import extensions.utils.toJsonBody
+import keiyoushi.utils.addEditTextPreference
+import keiyoushi.utils.addListPreference
 import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parallelCatchingMapNotNull
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.toJsonBody
 import okhttp3.Headers
 import okhttp3.Request
 import java.io.InputStream

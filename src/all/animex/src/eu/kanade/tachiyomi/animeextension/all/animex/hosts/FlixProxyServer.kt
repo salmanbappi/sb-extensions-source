@@ -1,6 +1,5 @@
 package eu.kanade.tachiyomi.animeextension.all.animex.hosts
 
-import android.util.Log
 import fi.iki.elonen.NanoHTTPD
 import fi.iki.elonen.NanoHTTPD.IHTTPSession
 import fi.iki.elonen.NanoHTTPD.Response
@@ -56,10 +55,10 @@ class FlixProxyServer(
     }
 
     fun wrapInDecApi(originalUrl: String, wPayload: String): String {
-        if (originalUrl.contains(encDecUrl)) return originalUrl
+        if (originalUrl.contains(ENC_DEC_URL)) return originalUrl
         val encodedUrl = URLEncoder.encode(originalUrl, "UTF-8").replace("+", "%20")
         val encodedWPayload = URLEncoder.encode(wPayload, "UTF-8").replace("+", "%20")
-        return "$decApi/parse-flixcloud?url=$encodedUrl&w_payload=$encodedWPayload"
+        return "$DEC_API/parse-flixcloud?url=$encodedUrl&w_payload=$encodedWPayload"
     }
 
     fun ensureToken(segmentUrl: String, parentUrl: String): String = try {
@@ -107,12 +106,12 @@ class FlixProxyServer(
                 .removeAll("Sec-Fetch-Dest").removeAll("Sec-Fetch-Mode")
                 .removeAll("Sec-Fetch-Site").removeAll("Accept-Encoding")
                 .apply {
-                    if (url.contains(encDecUrl)) {
-                        add("Origin", encDecUrl)
-                        add("Referer", "$encDecUrl/")
+                    if (url.contains(ENC_DEC_URL)) {
+                        add("Origin", ENC_DEC_URL)
+                        add("Referer", "$ENC_DEC_URL/")
                     } else {
-                        add("Origin", flixCloudUrl)
-                        add("Referer", "$flixCloudUrl/")
+                        add("Origin", FLIX_CLOUD_URL)
+                        add("Referer", "$FLIX_CLOUD_URL/")
                         add("Sec-Fetch-Dest", "empty")
                         add("Sec-Fetch-Mode", "cors")
                         add("Sec-Fetch-Site", "same-site")
@@ -140,8 +139,8 @@ class FlixProxyServer(
             .removeAll("Origin").removeAll("Referer")
             .removeAll("Sec-Fetch-Dest").removeAll("Sec-Fetch-Mode")
             .removeAll("Sec-Fetch-Site").removeAll("Accept-Encoding")
-            .add("Origin", flixCloudUrl)
-            .add("Referer", "$flixCloudUrl/")
+            .add("Origin", FLIX_CLOUD_URL)
+            .add("Referer", "$FLIX_CLOUD_URL/")
             .build()
 
         val request = Request.Builder().url(url).headers(proxyHeaders).build()
@@ -236,7 +235,6 @@ class FlixProxyServer(
             } catch (e: java.net.SocketTimeoutException) {
                 attempt++
                 if (attempt >= 3) throw e
-                Log.w("Animex", "Manifest timeout, retrying... (Attempt $attempt/3)")
             }
         }
 
@@ -253,7 +251,7 @@ class FlixProxyServer(
         val bodyText = response.body.string()
         response.close()
 
-        val parentHttpUrl = if (url.contains(encDecUrl)) {
+        val parentHttpUrl = if (url.contains(ENC_DEC_URL)) {
             url.toHttpUrl().queryParameter("url")?.toHttpUrl() ?: url.toHttpUrl()
         } else {
             url.toHttpUrl()
@@ -306,9 +304,9 @@ class FlixProxyServer(
     }
 
     companion object {
-        const val flixCloudUrl = "https://flixcloud.cc"
-        const val encDecUrl = "https://enc-dec.app"
-        const val decApi = "$encDecUrl/api"
+        const val FLIX_CLOUD_URL = "https://flixcloud.cc"
+        const val ENC_DEC_URL = "https://enc-dec.app"
+        const val DEC_API = "$ENC_DEC_URL/api"
         private val URI_REGEX = Regex("URI=\"(.*?)\"")
         private val BANDWIDTH_REGEX = Regex("""BANDWIDTH=(\d+)""")
         private val AVERAGE_BANDWIDTH_REGEX = Regex("""AVERAGE-BANDWIDTH=(\d+)""")

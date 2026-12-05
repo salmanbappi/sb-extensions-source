@@ -18,6 +18,7 @@ class VideasyExtractor(
     private val client: OkHttpClient,
     private val playlistUtils: PlaylistUtils,
     private val localProxy: LocalProxy = LocalProxy(client),
+    baseHeaders: Headers = Headers.Builder().build(),
 ) {
     companion object {
         private const val API_BASE = "https://api.speedracelight.com"
@@ -31,8 +32,7 @@ class VideasyExtractor(
         private val H = byteArrayOf(109, 118, 109, 49) // "mvm1"
     }
 
-    private val headers = Headers.Builder()
-        .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+    private val headers = baseHeaders.newBuilder()
         .set("Referer", "$PLAYER_ORIGIN/")
         .set("Origin", PLAYER_ORIGIN)
         .build()

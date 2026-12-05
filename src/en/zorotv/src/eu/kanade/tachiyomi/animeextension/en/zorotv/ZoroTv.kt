@@ -12,8 +12,8 @@ import eu.kanade.tachiyomi.lib.bloggerextractor.BloggerExtractor
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.network.GET
-import extensions.utils.Source
 import extensions.utils.asJsoup
+import keiyoushi.utils.Source
 import keiyoushi.utils.addListPreference
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -33,42 +33,15 @@ class ZoroTv : Source() {
 
     override val supportsLatest = true
 
-    private val unsafeClient: okhttp3.OkHttpClient by lazy {
-        try {
-            val trustAllCerts = arrayOf<javax.net.ssl.TrustManager>(
-                object : javax.net.ssl.X509TrustManager {
-                    override fun checkClientTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
-                    override fun checkServerTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
-                    override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
-                },
-            )
-            val sslContext = javax.net.ssl.SSLContext.getInstance("TLS")
-            sslContext.init(null, trustAllCerts, java.security.SecureRandom())
-            network.client.newBuilder()
-                .sslSocketFactory(sslContext.socketFactory, trustAllCerts[0] as javax.net.ssl.X509TrustManager)
-                .hostnameVerifier { _, _ -> true }
-                .build()
-        } catch (e: Exception) {
-            network.client
-        }
-    }
+    private fun okhttp3.Call.executeSafe(): Response = this.execute()
 
-    override val client: okhttp3.OkHttpClient by lazy { unsafeClient }
+    private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
-    private fun okhttp3.Call.executeSafe(): Response = try {
-        this.execute()
-    } catch (e: Exception) {
-        unsafeClient.newCall(this.request()).execute()
-    }
+    private val bloggerExtractor by lazy { BloggerExtractor(client) }
 
-    private val playlistUtils by lazy { PlaylistUtils(unsafeClient, headers) }
-
-    private val bloggerExtractor by lazy { BloggerExtractor(unsafeClient) }
-
-    private val universalExtractor by lazy { UniversalExtractor(unsafeClient) }
+    private val universalExtractor by lazy { UniversalExtractor(client) }
 
     override fun headersBuilder() = super.headersBuilder()
-        .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         .add("Referer", "$baseUrl/")
 
     // ============================== Popular ===============================
@@ -456,9 +429,9 @@ class ZoroTv : Source() {
 
     // ============================ Relation / Recommendations =============================
 
-    fun relatedAnimeListRequest(anime: SAnime): Request = GET("$baseUrl${anime.url}", headers)
+    override fun relatedAnimeListRequest(anime: SAnime): Request = GET("$baseUrl${anime.url}", headers)
 
-    fun relatedAnimeListParse(response: Response): List<SAnime> {
+    override fun relatedAnimeListParse(response: Response): List<SAnime> {
         val document = response.asJsoup()
         return document.select("div.bixbox:contains(Recommended) article.bs, div.bixbox:contains(recommend) article.bs").map { element ->
             SAnime.create().apply {

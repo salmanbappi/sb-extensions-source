@@ -10,7 +10,6 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import extensions.utils.Source
-import okhttp3.OkHttpClient
 import org.json.JSONObject
 
 class MangoLiveTV :
@@ -23,15 +22,6 @@ class MangoLiveTV :
     override val supportsLatest = false
     override val id: Long = 8519283712345678910L
 
-    override val client: OkHttpClient = network.client.newBuilder()
-        .addInterceptor { chain ->
-            val request = chain.request().newBuilder()
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-                .build()
-            chain.proceed(request)
-        }
-        .build()
-
     private val apiUrl = "http://tv.mango.com.bd/tv-server"
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = getSearchAnime(page, "", getFilterList())
@@ -39,7 +29,7 @@ class MangoLiveTV :
     override suspend fun getLatestUpdates(page: Int): AnimesPage = AnimesPage(emptyList(), false)
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
-        val response = client.newCall(GET(apiUrl)).execute()
+        val response = client.newCall(GET(apiUrl, headers)).execute()
         val jsonString = response.body?.string() ?: ""
         val json = JSONObject(jsonString)
 

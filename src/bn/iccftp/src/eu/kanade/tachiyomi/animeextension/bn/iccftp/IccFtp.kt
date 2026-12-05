@@ -2,7 +2,6 @@ package eu.kanade.tachiyomi.animeextension.bn.iccftp
 
 import android.app.Application
 import android.content.SharedPreferences
-import android.util.Log
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
@@ -15,12 +14,11 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.util.asJsoup
 import extensions.utils.Source
-import extensions.utils.addEditTextPreference
-import extensions.utils.delegate
-import extensions.utils.get
-import extensions.utils.parseAs
+import keiyoushi.utils.addEditTextPreference
+import keiyoushi.utils.delegate
+import keiyoushi.utils.get
+import keiyoushi.utils.parseAs
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import okhttp3.Cookie
 import okhttp3.FormBody
 import okhttp3.Headers
@@ -54,7 +52,6 @@ class IccFtp :
     override val supportsLatest = true
     override val id: Long = 84726193058274619L
 
-    override val json = Json { ignoreUnknownKeys = true }
     private var sessionId: String by preferences.delegate("session_id", "")
 
     private val unsafeTrustManager = object : X509TrustManager {
@@ -84,8 +81,6 @@ class IccFtp :
         val request = originalRequest.newBuilder()
             .apply {
                 val cookie = cm.getCookiesHeaders(urlString)
-                removeHeader("User-Agent")
-                addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
                 if (cookie.isNotBlank()) {
                     removeHeader("Cookie")
                     addHeader("Cookie", cookie)
@@ -128,7 +123,7 @@ class IccFtp :
     private fun fetchSessionId() {
         if (sessionId.isNotBlank()) return
         try {
-            val response = unsafeBaseClient.newCall(GET(baseUrl)).execute()
+            val response = unsafeBaseClient.newCall(GET(baseUrl, headers)).execute()
             val finalUrl = response.request.url
             response.close()
             val session = finalUrl.queryParameter("session")
@@ -162,7 +157,6 @@ class IccFtp :
 
             val req = Request.Builder()
                 .url(hostUrl)
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
                 .build()
             return try {
                 val res = client.newBuilder().followRedirects(false).build().newCall(req).execute()
@@ -178,7 +172,7 @@ class IccFtp :
     // Popular = Top Slider items (Page 1 only)
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         if (page > 1) return AnimesPage(emptyList(), false)
-        val response = client.newCall(GET("$baseUrl/dashboard.php?category=0")).execute()
+        val response = client.newCall(GET("$baseUrl/dashboard.php?category=0", headers)).execute()
         val doc = response.asJsoup()
         val items = doc.select("div#post-slider-multipost div.item")
         val animeList = items.mapNotNull { item ->
@@ -210,7 +204,7 @@ class IccFtp :
     // Latest = Grid items with working infinite scroll
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
         val request = if (page == 1) {
-            GET("$baseUrl/dashboard.php?category=0")
+            GET("$baseUrl/dashboard.php?category=0", headers)
         } else {
             val body = FormBody.Builder()
                 .add("cpage", page.toString())
@@ -255,7 +249,7 @@ class IccFtp :
 
         // Use dashboard.php for categories
         val request = if (page == 1) {
-            GET("$baseUrl/dashboard.php?category=$category")
+            GET("$baseUrl/dashboard.php?category=$category", headers)
         } else {
             val body = FormBody.Builder()
                 .add("cpage", page.toString())
@@ -318,7 +312,7 @@ class IccFtp :
         } else {
             "${anime.url}?session=$sessionId"
         }
-        val doc = client.newCall(GET("$baseUrl/$url")).execute().asJsoup()
+        val doc = client.newCall(GET("$baseUrl/$url", headers)).execute().asJsoup()
         val table = doc.select(".table > tbody:nth-child(1)")
         return anime.apply {
             description = table.select("tr:contains(Plot) td:last-child").text()
@@ -336,7 +330,7 @@ class IccFtp :
         } else {
             "${anime.url}?session=$sessionId"
         }
-        val doc = client.newCall(GET("$baseUrl/$url")).execute().asJsoup()
+        val doc = client.newCall(GET("$baseUrl/$url", headers)).execute().asJsoup()
         val downloadEpisode = doc.select(".btn-group > ul > li")
 
         if (downloadEpisode.isEmpty()) {

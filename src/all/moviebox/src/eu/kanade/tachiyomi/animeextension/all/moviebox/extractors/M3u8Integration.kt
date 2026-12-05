@@ -6,7 +6,6 @@
 
 package eu.kanade.tachiyomi.animeextension.all.moviebox.extractors
 
-import android.util.Log
 import eu.kanade.tachiyomi.animesource.model.Video
 import okhttp3.OkHttpClient
 
@@ -25,16 +24,12 @@ class M3u8Integration(
     private val serverManager: M3u8ServerManager = M3u8ServerManager(client, fallbackClient),
 ) {
 
-    private val tag by lazy { javaClass.simpleName }
-
     private fun initializeServer() {
         if (!serverManager.isRunning()) {
             try {
                 serverManager.startServer() // Uses random port by default
-                Log.d(tag, "M3U8 server initialized on port: ${serverManager.getServerUrl()}")
-            } catch (e: Exception) {
-                // Log error but don't crash
-                Log.e(tag, "Failed to start M3U8 server: ${e.message}")
+            } catch (_: Exception) {
+                // Ignore startup failure
             }
         }
     }

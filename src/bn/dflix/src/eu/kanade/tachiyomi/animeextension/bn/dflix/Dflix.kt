@@ -81,10 +81,9 @@ class Dflix : Source() {
         }
         .build()
 
-    private val cm by lazy { CookieManager(baseClient) }
+    private val cm by lazy { CookieManager(baseClient, super.headersBuilder().build()["User-Agent"]) }
 
     override fun headersBuilder() = super.headersBuilder()
-        .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         .add("Accept", "*/*")
         .add("Referer", "$baseUrl/")
         .add("X-Requested-With", "XMLHttpRequest")
@@ -224,7 +223,7 @@ class Dflix : Source() {
 
     override fun setupPreferenceScreen(screen: androidx.preference.PreferenceScreen) {}
 
-    fun relatedAnimeListParse(response: Response): List<SAnime> {
+    override fun relatedAnimeListParse(response: Response): List<SAnime> {
         val document = response.asJsoup()
         val currentUrl = response.request.url.encodedPath
 
@@ -411,7 +410,7 @@ class Dflix : Source() {
         val episodeNumber: Int = EPISODE_PATTERN.find(seasonEpisode)?.groupValues?.get(1)?.toIntOrNull() ?: 0
     }
 
-    class CookieManager(private val client: OkHttpClient) {
+    class CookieManager(private val client: OkHttpClient, private val userAgent: String? = null) {
         private val cookieUrl = "https://dflix.discoveryftp.net/login/demo".toHttpUrl()
 
         @Volatile
@@ -451,7 +450,9 @@ class Dflix : Source() {
 
             val req = Request.Builder()
                 .url(cookieUrl)
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+                .apply {
+                    if (!userAgent.isNullOrBlank()) header("User-Agent", userAgent)
+                }
                 .header("Referer", "https://dflix.discoveryftp.net/")
                 .build()
 

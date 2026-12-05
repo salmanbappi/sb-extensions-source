@@ -17,8 +17,8 @@ import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
-import extensions.utils.Source
-import extensions.utils.parseAs
+import keiyoushi.utils.Source
+import keiyoushi.utils.parseAs
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -60,7 +60,6 @@ class Anidap :
     private var proxy: LocalProxyServer? = null
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .add("User-Agent", USER_AGENT)
         .add("Referer", "$baseUrl/")
         .add("Origin", baseUrl)
 
@@ -76,7 +75,7 @@ class Anidap :
 
     private fun getProxyUrl(url: String, sourceHeaders: Headers? = null, fileName: String? = null): String {
         if (proxy == null) {
-            proxy = LocalProxyServer(client, json).apply { start() }
+            proxy = LocalProxyServer(client, json, headers["User-Agent"]).apply { start() }
         }
         val encodedUrl = Base64.encodeToString(url.toByteArray(), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
         val encodedHeaders = encodeHeaders(sourceHeaders)
@@ -484,8 +483,8 @@ class Anidap :
      */
     private fun buildSourceHeaders(providerId: String, apiHeaders: Map<String, String>): Headers {
         val builder = Headers.Builder()
-            .set("User-Agent", USER_AGENT)
             .set("Accept", "*/*")
+        headers["User-Agent"]?.let { builder.set("User-Agent", it) }
         for ((key, value) in apiHeaders) {
             if (key.isNotBlank() && value.isNotBlank()) builder.set(key, value)
         }
@@ -707,9 +706,6 @@ class Anidap :
     )
 
     companion object {
-        private const val USER_AGENT =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:134.0) Gecko/20100101 Firefox/134.0"
-
         /**
          * Providers that play straight from the API URL. Everything else goes through
          * the local proxy, so headers and segment filtering work properly.
@@ -731,6 +727,7 @@ class Anidap :
 private class LocalProxyServer(
     private val client: OkHttpClient,
     private val json: Json,
+    private val defaultUserAgent: String? = null,
 ) {
     private val http1Client by lazy {
         client.newBuilder()
@@ -808,7 +805,7 @@ private class LocalProxyServer(
 
     private fun decodeHeaders(encoded: String?): okhttp3.Headers {
         val fallback = okhttp3.Headers.Builder()
-            .set("User-Agent", UA)
+            .apply { defaultUserAgent?.let { set("User-Agent", it) } }
             .set("Referer", "https://anidap.lol/")
             .build()
         if (encoded.isNullOrEmpty()) return fallback
@@ -1013,9 +1010,5 @@ private class LocalProxyServer(
             }
         }
         return 0
-    }
-
-    companion object {
-        private const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:134.0) Gecko/20100101 Firefox/134.0"
     }
 }

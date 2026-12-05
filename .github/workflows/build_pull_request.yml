@@ -135,6 +135,8 @@ jobs:
     timeout-minutes: 60
     if: ${{ toJson(fromJson(needs.prepare.outputs.matrix).chunk) != '[]' }}
     strategy:
+      fail-fast: false
+      max-parallel: 2
       matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     steps:
       - name: Checkout PR
@@ -167,14 +169,26 @@ jobs:
           KAISVA: ${{ secrets.KAISVA }}
           TMDB_API: ${{ secrets.TMDB_API }}
         run: |
-          ./gradlew $(echo '${{ toJson(matrix.chunk.modules) }}' | jq -r 'join(" ")')
+          sleep $(( (${{ matrix.chunk.number }} - 1) % 2 * 10 ))
+          MODULES=$(echo '${{ toJson(matrix.chunk.modules) }}' | jq -r 'join(" ")')
+          for attempt in 1 2 3; do
+            if [ "$attempt" -eq 1 ]; then
+              ./gradlew $MODULES && exit 0
+            else
+              ./gradlew --refresh-dependencies $MODULES && exit 0
+            fi
+            [ "$attempt" -lt 3 ] && sleep $((attempt * 15))
+          done
+          exit 1
 
       - name: Upload APKs (${{ matrix.chunk.number }})
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: github.repository == github.event.pull_request.head.repo.full_name
         with:
           name: "individual-apks-${{ matrix.chunk.number }}"
-          path: "src/**/build/outputs/apk/**/*.apk"
+          path: |
+            src/**/build/outputs/apk/**/*.apk
+            src/**/build/keiyoushi-source-info.json
           retention-days: 1
           compression-level: 0
 
@@ -214,7 +228,6 @@ jobs:
         run: |
           cd PR
           python ./.github/scripts/move-built-apks.py
-          java -jar ./.github/scripts/Inspector.jar "repo/apk" "output.json" "tmp"
           python ./.github/scripts/create-repo.py
 
       - name: Checkout repo branch
@@ -229,6 +242,7 @@ jobs:
           DELETED_MODULES: ${{ needs.prepare.outputs.delete }}
         run: |
           cd repo
+          pip install --no-cache-dir "protobuf>=7.35.1,<8"
           python ../PR/.github/scripts/merge-repo.py "$DELETED_MODULES" 'PR/repo'
 
       # Showing which extensions are to be updated with this PR
