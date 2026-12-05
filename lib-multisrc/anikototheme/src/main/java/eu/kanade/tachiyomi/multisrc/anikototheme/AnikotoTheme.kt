@@ -748,6 +748,7 @@ abstract class AnikotoTheme : Source() {
                     val referer = audioStream.headers["Referer"].orEmpty()
                     "$THUMBNAILS_PREFIX$vttUrl\n$referer"
                 }.orEmpty()
+                logi("  stream[${audioStream.hosterName}/${audioStream.audioType}] thumb='${thumbnailsData.take(60)}'")
 
                 // Using named arguments as required by checklist
                 val video = Video(
@@ -858,21 +859,28 @@ abstract class AnikotoTheme : Source() {
     @OptIn(AnimiruOnly::class)
     override suspend fun getVideoThumbnails(video: Video): ThumbnailInfo? {
         val internal = video.internalData
+        logi("getVideoThumbnails: internal='${internal.take(80)}'")
         if (!internal.startsWith(THUMBNAILS_PREFIX)) return null
         val payload = internal.removePrefix(THUMBNAILS_PREFIX)
         val vttUrl = payload.substringBefore('\n')
         if (vttUrl.isBlank()) return null
         val referer = payload.substringAfter('\n', "")
         val vttHeaders = if (referer.isNotBlank()) {
-            val origin = referer.toHttpUrl().let { "${it.scheme}://${it.host}" }
-            Headers.Builder()
-                .add("Referer", referer)
-                .add("Origin", origin)
-                .build()
+            headers.newBuilder().set("Referer", referer).build()
         } else {
             headers
         }
-        val thumbnails = client.get(vttUrl, vttHeaders).use(VideoThumbnails::fromVtt) ?: return null
+        val thumbnails = try {
+            client.get(vttUrl, vttHeaders).use(VideoThumbnails::fromVtt)
+        } catch (e: Exception) {
+            loge("getVideoThumbnails: failed fetching $vttUrl", e)
+            return null
+        }
+        if (thumbnails == null) {
+            loge("getVideoThumbnails: fromVtt returned null for $vttUrl")
+            return null
+        }
+        logi("getVideoThumbnails: parsed ${thumbnails.tiles.size} tiles, ${thumbnails.imageUrls.size} images")
         imageTileHeaders = thumbnails.headers?.let { tileHeaders -> thumbnails.imageUrls.associateWith { tileHeaders } }.orEmpty()
         return ThumbnailInfo(
             tileInfo = thumbnails.tiles.map { TileInfo(it.imageIndex, it.timeMs, it.x, it.y, it.width, it.height) },
@@ -883,7 +891,16 @@ abstract class AnikotoTheme : Source() {
     @AnimiruOnly
     override suspend fun getImageTile(url: String): Bitmap? {
         val tileHeaders = imageTileHeaders[url] ?: headers
-        return client.get(url, tileHeaders).use { BitmapFactory.decodeStream(it.body.byteStream()) }
+        return try {
+            client.get(url, tileHeaders).use { resp ->
+                val bmp = BitmapFactory.decodeStream(resp.body.byteStream())
+                logi("getImageTile: url=${url.takeLast(32)} code=${resp.code} bmp=${bmp != null}")
+                bmp
+            }
+        } catch (e: Exception) {
+            loge("getImageTile: failed fetching $url", e)
+            null
+        }
     }
 
     private suspend fun reResolveStream(staleStream: LocalProxyServer.AudioStream): LocalProxyServer.AudioStream? {
