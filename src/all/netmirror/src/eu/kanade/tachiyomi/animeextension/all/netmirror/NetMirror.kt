@@ -22,6 +22,7 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.NetworkHelper
 import extensions.utils.Source
 import extensions.utils.UrlUtils
+import keiyoushi.annotation.AnimiruOnly
 import keiyoushi.network.get
 import keiyoushi.source.model.VideoThumbnails
 import kotlinx.coroutines.Dispatchers
@@ -683,8 +684,6 @@ class CNCVerseSource(
         val videos = mutableListOf<Video>()
         val seen = mutableSetOf<String>()
 
-        val thumbInternalData = thumbnailUrl?.let { "$THUMBNAILS_PREFIX$it" }.orEmpty()
-
         for ((label, sourceUrl) in sources) {
             val qualityParam = QUALITY_PARAM_REGEX.find(sourceUrl)?.groupValues?.get(1)?.takeIf { it.isNotEmpty() }
             val fallbackName = qualityParam ?: label.ifEmpty { "Video" }
@@ -872,6 +871,7 @@ class CNCVerseSource(
     @Volatile
     private var imageTileHeaders = emptyMap<String, Headers>()
 
+    @AnimiruOnly
     override suspend fun getVideoThumbnails(video: Video): ThumbnailInfo? = withContext(Dispatchers.IO) {
         val internal = video.internalData
         val vttUrl = when {
@@ -905,6 +905,7 @@ class CNCVerseSource(
         )
     }
 
+    @AnimiruOnly
     override suspend fun getImageTile(url: String): Bitmap? = withContext(Dispatchers.IO) {
         val tileHeaders = imageTileHeaders[url] ?: headers
         runCatching {

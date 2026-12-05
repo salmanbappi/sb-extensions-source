@@ -21,6 +21,7 @@ import eu.kanade.tachiyomi.lib.voeextractor.VoeExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
 import extensions.utils.UrlUtils
+import keiyoushi.annotation.AnimiruOnly
 import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.Source
 import keiyoushi.utils.parseAs
@@ -797,6 +798,7 @@ class Watchanimez : Source() {
         return map { it.copy(internalData = "$THUMBNAILS_PREFIX$vttUrl") }
     }
 
+    @AnimiruOnly
     override suspend fun getVideoThumbnails(video: Video): ThumbnailInfo? {
         val vttUrl = video.internalData
             .takeIf { it.startsWith(THUMBNAILS_PREFIX) }

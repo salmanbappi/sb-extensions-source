@@ -19,6 +19,7 @@ import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
 import extensions.utils.UrlUtils
+import extensions.utils.asJsoup
 import keiyoushi.annotation.AnimiruOnly
 import keiyoushi.network.get
 import keiyoushi.source.model.VideoThumbnails
@@ -650,6 +651,7 @@ class Anikura : Source() {
         )
     }
 
+    @OptIn(AnimiruOnly::class)
     override suspend fun getImageTile(url: String): Bitmap? {
         val tileHeaders = imageTileHeaders[url] ?: headers
         return network.client.get(url, tileHeaders).use { BitmapFactory.decodeStream(it.body.byteStream()) }

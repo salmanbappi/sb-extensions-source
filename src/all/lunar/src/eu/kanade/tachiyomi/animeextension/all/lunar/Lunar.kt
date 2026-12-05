@@ -28,6 +28,7 @@ import eu.kanade.tachiyomi.lib.voeextractor.VoeExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import extensions.utils.Source
+import keiyoushi.annotation.AnimiruOnly
 import keiyoushi.network.get
 import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.parallelCatchingFlatMap
@@ -955,6 +956,7 @@ class Lunar : Source() {
     @Volatile
     private var imageTileHeaders = emptyMap<String, Headers>()
 
+    @AnimiruOnly
     override suspend fun getVideoThumbnails(video: Video): ThumbnailInfo? {
         val vttUrl = video.internalData
             .takeIf { it.startsWith(THUMBNAILS_PREFIX) }
@@ -962,8 +964,8 @@ class Lunar : Source() {
             ?.toHttpUrlOrNull()
             ?: return null
         val flixHeaders = headers.newBuilder()
-            .set("Origin", FlixProxyServer.flixCloudUrl)
-            .set("Referer", "${FlixProxyServer.flixCloudUrl}/")
+            .set("Origin", FlixProxyServer.FLIX_CLOUD_URL)
+            .set("Referer", "${FlixProxyServer.FLIX_CLOUD_URL}/")
             .build()
         val vttBody = client.get(vttUrl, flixHeaders).use { it.body.string() }
         val imageBase = vttUrl.newBuilder().addPathSegment("").build()
@@ -975,6 +977,7 @@ class Lunar : Source() {
         )
     }
 
+    @AnimiruOnly
     override suspend fun getImageTile(url: String): Bitmap? {
         val tileHeaders = imageTileHeaders[url] ?: headers
         return client.get(url, tileHeaders).use { BitmapFactory.decodeStream(it.body.byteStream()) }

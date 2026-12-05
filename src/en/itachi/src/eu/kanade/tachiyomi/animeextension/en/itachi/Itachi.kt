@@ -467,6 +467,7 @@ class Itachi :
         )
     }
 
+    @OptIn(AnimiruOnly::class)
     override suspend fun getImageTile(url: String): Bitmap? {
         val tileHeaders = imageTileHeaders[url] ?: headers
         return client.get(url, tileHeaders).use { BitmapFactory.decodeStream(it.body.byteStream()) }
