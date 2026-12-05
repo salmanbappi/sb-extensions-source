@@ -756,43 +756,34 @@ abstract class ReAnime :
         }
         fun isAudioExcluded(dataType: String?, hardsub: Boolean = false): Boolean = excludedAudio.isNotEmpty() && audioTagOf(dataType, hardsub) in excludedAudio
 
-        val hosters = mutableListOf<Hoster>()
+        val streamGroups = linkedMapOf<String, MutableList<Pair<String, String>>>()
+        val downloadGroups = linkedMapOf<String, MutableList<Pair<String, String>>>()
 
         parsed.servers.forEach { server ->
             if (isAudioExcluded(server.dataType, server.hardsub)) return@forEach
             val dataLink = server.dataLink ?: return@forEach
-            val serverName = if (server.hardsub) "H-SUB" else server.serverName
-            val label = buildString {
+            val serverName = if (server.hardsub) "H-SUB" else server.serverName?.takeIf { it.isNotBlank() } ?: "Server"
+            val audioPrefix = buildString {
                 append(audioTagOf(server.dataType, server.hardsub))
-                serverName?.let { append(" $it") }
                 if (server.softsub) append(" [Softsub]")
             }.trim()
 
             if (!isExcluded(serverName)) {
-                hosters.add(
-                    Hoster(
-                        hosterName = label,
-                        internalData = "hls_flixcloud::$dataLink",
-                    ),
-                )
+                streamGroups.getOrPut(serverName) { mutableListOf() }.add(audioPrefix to dataLink)
+            }
+            if (includeDirectDownloads && !isExcluded(serverName, " Download") && EMBED_AID_REGEX.containsMatchIn(dataLink)) {
+                downloadGroups.getOrPut("$serverName Download") { mutableListOf() }.add(audioPrefix to dataLink)
             }
         }
 
-        if (includeDirectDownloads) {
-            parsed.servers.forEach { server ->
-                val serverName = if (server.hardsub) "H-SUB" else server.serverName
-                if (isAudioExcluded(server.dataType, server.hardsub) || isExcluded(serverName, " Download")) return@forEach
-                val dataLink = server.dataLink?.takeIf { EMBED_AID_REGEX.containsMatchIn(it) } ?: return@forEach
-
-                val label = buildString {
-                    append(audioTagOf(server.dataType, server.hardsub))
-                    serverName?.let { append(" $it") }
-                    if (server.softsub) append(" [Softsub]")
-                }.trim()
-
-                // The file's metadata is fetched when the hoster is opened
-                hosters.add(Hoster(hosterName = "$label Download", internalData = "mkv_flixcloud::$dataLink"))
-            }
+        val hosters = mutableListOf<Hoster>()
+        streamGroups.forEach { (serverName, entries) ->
+            val payload = entries.joinToString("\n") { (prefix, link) -> "$prefix|||$link" }
+            hosters.add(Hoster(hosterName = serverName, internalData = "hls_flixcloud_group::$payload"))
+        }
+        downloadGroups.forEach { (downloadName, entries) ->
+            val payload = entries.joinToString("\n") { (prefix, link) -> "$prefix|||$link" }
+            hosters.add(Hoster(hosterName = downloadName, internalData = "mkv_flixcloud_group::$payload"))
         }
 
         return hosters
@@ -827,32 +818,56 @@ abstract class ReAnime :
         if (hoster.internalData.isBlank()) return emptyList()
 
         return when {
-            hoster.internalData.startsWith("hls_flixcloud::") -> {
-                val dataLink = hoster.internalData.removePrefix("hls_flixcloud::")
-                extractFromServer(dataLink, hoster.hosterName)
+            hoster.internalData.startsWith("hls_flixcloud_group::") -> {
+                val entries = hoster.internalData.removePrefix("hls_flixcloud_group::")
+                    .lines()
+                    .mapNotNull { line ->
+                        val sep = line.indexOf("|||")
+                        if (sep <= 0) null else line.substring(0, sep) to line.substring(sep + 3)
+                    }
+                coroutineScope {
+                    entries.map { (audioPrefix, dataLink) ->
+                        async {
+                            val label = "$audioPrefix ${hoster.hosterName}".trim()
+                            extractFromServer(dataLink, label).map { video ->
+                                video.copy(videoTitle = "$audioPrefix ${video.videoTitle}".trim())
+                            }
+                        }
+                    }.flatMap { it.await() }
+                }
             }
 
-            hoster.internalData.startsWith("mkv_flixcloud::") -> {
-                val dataLink = hoster.internalData.removePrefix("mkv_flixcloud::")
-                val aid = EMBED_AID_REGEX.find(dataLink)?.groupValues?.get(1) ?: return emptyList()
-                val ddlData = FlixCloudDdl.fetchMetadata(client, ddlHeaders, aid, dataLink) ?: return emptyList()
-                val rawResolution = ddlData.resolution?.takeIf { it != "null" && it.isNotBlank() }
-                val videoTitle = if (rawResolution != null) "$rawResolution MKV" else "MKV"
+            hoster.internalData.startsWith("mkv_flixcloud_group::") -> {
+                val entries = hoster.internalData.removePrefix("mkv_flixcloud_group::")
+                    .lines()
+                    .mapNotNull { line ->
+                        val sep = line.indexOf("|||")
+                        if (sep <= 0) null else line.substring(0, sep) to line.substring(sep + 3)
+                    }
+                coroutineScope {
+                    entries.map { (audioPrefix, dataLink) ->
+                        async {
+                            val aid = EMBED_AID_REGEX.find(dataLink)?.groupValues?.get(1) ?: return@async null
+                            val ddlData = FlixCloudDdl.fetchMetadata(client, ddlHeaders, aid, dataLink) ?: return@async null
+                            val rawResolution = ddlData.resolution?.takeIf { it != "null" && it.isNotBlank() }
+                            val baseTitle = if (rawResolution != null) "$rawResolution MKV" else "MKV"
+                            val videoTitle = "$audioPrefix $baseTitle".trim()
 
-                val video = Video(
-                    videoUrl = "",
-                    videoTitle = videoTitle,
-                    internalData = "mkv_flixcloud_res::${ddlData.base}|||${ddlData.fileId}|||${ddlData.token}|||${ddlData.resolution}",
-                    initialized = false,
-                )
+                            val video = Video(
+                                videoUrl = "",
+                                videoTitle = videoTitle,
+                                internalData = "mkv_flixcloud_res::${ddlData.base}|||${ddlData.fileId}|||${ddlData.token}|||${ddlData.resolution}",
+                                initialized = false,
+                            )
 
-                val isPreferredAudio = hoster.hosterName.matchesAudio(preferredAudio)
-                val isPreferredServer = getServerKey(hoster.hosterName) == preferredServer
-                val hasPreferredQuality = rawResolution?.contains(preferredQuality, true) ?: true
+                            val isPreferredAudio = audioPrefix.matchesAudio(preferredAudio)
+                            val isPreferredServer = getServerKey(hoster.hosterName) == preferredServer
+                            val hasPreferredQuality = rawResolution?.contains(preferredQuality, true) ?: true
 
-                val isPreferred = isPreferredAudio && isPreferredServer && hasPreferredQuality
-
-                listOf(video.copy(preferred = isPreferred))
+                            video.copy(preferred = isPreferredAudio && isPreferredServer && hasPreferredQuality)
+                        }
+                    }.mapNotNull { it.await() }
+                }
             }
 
             else -> emptyList()

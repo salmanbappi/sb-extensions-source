@@ -612,7 +612,10 @@ class Anidap :
         val internal = video.internalData
         if (!internal.startsWith(THUMBNAILS_PREFIX)) return null
         val vttUrl = internal.removePrefix(THUMBNAILS_PREFIX).toHttpUrlOrNull() ?: return null
-        val thumbnails = VideoThumbnails.fromVtt(client.get(vttUrl, headers)) ?: return null
+        val vttHeaders = (video.headers ?: headers).newBuilder()
+            .removeAll("Origin")
+            .build()
+        val thumbnails = VideoThumbnails.fromVtt(client.get(vttUrl, vttHeaders)) ?: return null
         imageTileHeaders = thumbnails.headers?.let { tileHeaders -> thumbnails.imageUrls.associateWith { tileHeaders } }.orEmpty()
         return ThumbnailInfo(
             tileInfo = thumbnails.tiles.map { TileInfo(it.imageIndex, it.timeMs, it.x, it.y, it.width, it.height) },

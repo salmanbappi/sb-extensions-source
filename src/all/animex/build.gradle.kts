@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "Animex"
     className = "Animex"
-    versionCode = 1064
+    versionCode = 1065
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
