@@ -1,7 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.en.mkissa.extractors
 
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.lib.playlistutils.parseHlsMasterPlaylist
+import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import keiyoushi.network.get
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.decodeHex
@@ -96,25 +96,17 @@ class UniExtractor(private val client: OkHttpClient, private val headers: Header
             throw IOException("Uni returned an invalid HLS playlist")
         }
         val playlistUrl = response.request.url.toString()
-        val variants = parseHlsMasterPlaylist(playlistUrl, playlist)
-        if (variants == null) {
-            // An error or empty manifest must not prevent trying the next CDN.
-            if (!playlist.contains("#EXTINF:") || playlist.lineSequence().none { it.isNotBlank() && !it.startsWith('#') }) {
-                return@use emptyList()
-            }
-            return@use listOf(Video(videoUrl = playlistUrl, videoTitle = "Original", headers = headers))
+        if (!playlist.contains("#EXT-X-STREAM-INF") &&
+            (!playlist.contains("#EXTINF:") || playlist.lineSequence().none { it.isNotBlank() && !it.startsWith('#') })
+        ) {
+            return@use emptyList()
         }
-        variants.map { variant ->
-            val height = variant.attributes["RESOLUTION"]?.substringAfter('x')?.toIntOrNull()
-            Video(
-                videoUrl = variant.url,
-                videoTitle = height?.let { "${it}p" } ?: "Original",
-                resolution = height,
-                headers = headers,
-                subtitleTracks = variant.subtitleTracks,
-                audioTracks = variant.audioTracks,
-            )
-        }
+        PlaylistUtils(client, headers).extractFromHls(
+            playlistUrl = playlistUrl,
+            masterHeaders = headers,
+            videoHeaders = headers,
+            videoNameGen = { quality -> if (quality.equals("Video", ignoreCase = true)) "Original" else quality },
+        )
     }
 
     private fun normalizeNetwork(name: String): String = when (name.lowercase()) {
