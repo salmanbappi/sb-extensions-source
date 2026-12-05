@@ -208,7 +208,9 @@ class GotakuStreamInterceptor(
         val trimmed = line.trim()
         when {
             trimmed.isEmpty() -> line
+
             trimmed.startsWith("#") -> rewriteTagLine(trimmed, parent, state)
+
             else -> {
                 val resolved = parent.resolve(trimmed)?.toString() ?: trimmed
                 registerChild(resolved, state, isPlaylist = childrenArePlaylists)
@@ -224,6 +226,7 @@ class GotakuStreamInterceptor(
 
         when {
             line.startsWith("#EXT-X-KEY") || line.startsWith("#EXT-X-SESSION-KEY") -> keyUrls += resolved
+
             line.startsWith("#EXT-X-MEDIA") || line.startsWith("#EXT-X-I-FRAME-STREAM-INF") -> {
                 // Rendition playlists; subtitles pass through unencrypted.
                 val isSubtitles = line.startsWith("#EXT-X-MEDIA") && line.contains("TYPE=SUBTITLES")
@@ -233,6 +236,7 @@ class GotakuStreamInterceptor(
                     isPlaylist = true,
                 )
             }
+
             else -> {
                 registerChild(resolved, state, isPlaylist = false)
             }

@@ -80,7 +80,9 @@ class StreamResolver(
         val bridge = Bridge(token) { kind, value ->
             when (kind) {
                 Bridge.RESULT -> finish(Result.success(value))
+
                 Bridge.CAPTCHA -> state.sawCaptcha.set(true)
+
                 Bridge.API_ERROR -> if (CAPTCHA_ERROR in value) {
                     state.sawCaptcha.set(true)
                 } else if (state.apiError.getAndSet(value) == null) {

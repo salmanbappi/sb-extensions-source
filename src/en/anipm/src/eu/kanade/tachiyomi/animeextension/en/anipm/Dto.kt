@@ -517,11 +517,13 @@ object FlexibleStringListSerializer : KSerializer<List<String>> {
         return element.mapNotNull { item ->
             when (item) {
                 is JsonPrimitive -> item.contentOrNull?.takeIf(String::isNotBlank)
+
                 is JsonObject -> {
                     (item["name"] ?: item["tag"] ?: item["title"] ?: item["label"] ?: item["genre"] ?: item["studio"])
                         ?.let { if (it is JsonPrimitive) it.contentOrNull else null }
                         ?.takeIf(String::isNotBlank)
                 }
+
                 else -> null
             }
         }

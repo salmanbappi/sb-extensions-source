@@ -876,6 +876,7 @@ class CNCVerseSource(
         val internal = video.internalData
         val vttUrl = when {
             internal.startsWith(THUMBNAILS_PREFIX) -> internal.removePrefix(THUMBNAILS_PREFIX)
+
             internal.startsWith(EPISODE_PREFIX) -> {
                 val epId = internal.removePrefix(EPISODE_PREFIX)
                 val path = if (ottPath.isEmpty()) "playlist.php" else "$ottPath/playlist.php"
@@ -887,6 +888,7 @@ class CNCVerseSource(
                 }.getOrNull() ?: return@withContext null
                 extractThumbnailUrl(playlist) ?: return@withContext null
             }
+
             else -> return@withContext null
         }
 

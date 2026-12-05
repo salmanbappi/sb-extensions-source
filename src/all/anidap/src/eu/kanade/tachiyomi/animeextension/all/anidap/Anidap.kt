@@ -45,16 +45,10 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import java.io.OutputStream
-import java.io.OutputStream
-import java.net.InetAddress
 import java.net.InetAddress
 import java.net.ServerSocket
-import java.net.ServerSocket
-import java.net.Socket
 import java.net.Socket
 import java.util.concurrent.Executors
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicBoolean
 
 class Anidap :
@@ -813,6 +807,7 @@ class Anidap :
 
     companion object {
         private const val THUMBNAILS_PREFIX = "thumbnails:"
+
         /**
          * Providers that play straight from the API URL. Everything else goes through
          * the local proxy, so headers and segment filtering work properly.

@@ -223,32 +223,44 @@ abstract class ReAnime :
             filters.forEach { filter ->
                 when (filter) {
                     is Filters.SortFilter -> filter.getValue()?.let { addQueryParameter("sort", it) }
+
                     is Filters.FormatFilter -> filter.getValue()?.let { addQueryParameter("format", it) }
+
                     is Filters.StatusFilter -> filter.getValue()?.let { addQueryParameter("status", it) }
+
                     is Filters.SeasonFilter -> filter.getValue()?.let { addQueryParameter("season", it) }
+
                     is Filters.OriginFilter -> filter.getValue()?.let { addQueryParameter("country", it) }
+
                     is Filters.RatingFilter -> filter.getValue()?.let { addQueryParameter("rating", it) }
+
                     is Filters.YearFilter -> filter.getValue()?.let { addQueryParameter("year", it) }
+
                     is Filters.GenreFilter -> {
                         val genres = filter.getSelectedValues()
                         if (genres.isNotEmpty()) addQueryParameter("genre", genres)
                     }
+
                     is Filters.CharacterFilter -> {
                         val characters = filter.getSelectedValues()
                         if (characters.isNotEmpty()) addQueryParameter("character", characters)
                     }
+
                     is Filters.StaffFilter -> {
                         val staff = filter.getSelectedValues()
                         if (staff.isNotEmpty()) addQueryParameter("staff", staff)
                     }
+
                     is Filters.StudioFilter -> {
                         val studios = filter.getSelectedValues()
                         if (studios.isNotEmpty()) addQueryParameter("studio", studios)
                     }
+
                     is Filters.TagFilter -> {
                         val tags = filter.getSelectedValues()
                         if (tags.isNotEmpty()) addQueryParameter("tag", tags)
                     }
+
                     else -> {}
                 }
             }
@@ -398,7 +410,9 @@ abstract class ReAnime :
                     infoLines.add("**Airing**: From $startDateStr to $endDateStr")
                 }
             }
+
             startDateStr != null -> infoLines.add("**Start Date**: $startDateStr")
+
             endDateStr != null -> infoLines.add("**End Date**: $endDateStr")
         }
 
@@ -661,6 +675,7 @@ abstract class ReAnime :
                 }.build()
                 client.get(url, apiHeaders(referer))
             }
+
             else -> {
                 // Fallback to HTML page if API completely failed
                 client.get("$detailsUrl/$slug?_ep=$epNumber")
@@ -816,6 +831,7 @@ abstract class ReAnime :
                 val dataLink = hoster.internalData.removePrefix("hls_flixcloud::")
                 extractFromServer(dataLink, hoster.hosterName)
             }
+
             hoster.internalData.startsWith("mkv_flixcloud::") -> {
                 val dataLink = hoster.internalData.removePrefix("mkv_flixcloud::")
                 val aid = EMBED_AID_REGEX.find(dataLink)?.groupValues?.get(1) ?: return emptyList()
@@ -838,6 +854,7 @@ abstract class ReAnime :
 
                 listOf(video.copy(preferred = isPreferred))
             }
+
             else -> emptyList()
         }
     }
@@ -1048,8 +1065,10 @@ abstract class ReAnime :
         val data = video.internalData
         val vttUrl = when {
             data.startsWith(THUMBNAILS_PREFIX) -> data.removePrefix(THUMBNAILS_PREFIX)
+
             data.startsWith("mkv_flixcloud_res::") -> data.removePrefix("mkv_flixcloud_res::").split("|||")
                 .takeIf { it.size >= 3 }?.let { FlixCloudDdl.DdlData(it[0], it[1], it[2], null).thumbnailsVtt }
+
             else -> null
         }?.toHttpUrlOrNull() ?: return null
         // The site's player resolves sprite paths against the vtt url as a directory

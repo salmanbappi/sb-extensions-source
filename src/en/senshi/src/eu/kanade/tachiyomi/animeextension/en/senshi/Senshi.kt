@@ -183,15 +183,22 @@ abstract class Senshi :
         filters.forEach { filter ->
             when (filter) {
                 is Filters.SortFilter -> sortBy = filter.getValue()
+
                 is Filters.FormatFilter -> types = filter.getSelectedValues()
+
                 is Filters.StatusFilter -> status = filter.getSelectedValues()
+
                 is Filters.LanguageFilter -> languages = filter.getSelectedValues()
+
                 is Filters.SeasonFilter -> seasons = filter.getSelectedValues()
+
                 is Filters.YearFilter -> year = filter.getValue()
+
                 is Filters.GenreFilter -> {
                     genres = filter.getIncluded()
                     excludedGenres = filter.getExcluded()
                 }
+
                 else -> {}
             }
         }

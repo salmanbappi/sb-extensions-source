@@ -83,11 +83,13 @@ class EM3u8Proxy(
             val line = raw.trimEnd('\r')
             when {
                 line.isEmpty() -> ""
+
                 line.startsWith("#") -> line.replace(URI_REGEX) { m ->
                     val resolved = parent.resolve(m.groupValues[1])?.toString() ?: return@replace m.value
                     val childPlaylist = isMaster && line.startsWith("#EXT-X-MEDIA")
                     "URI=\"${if (childPlaylist) proxyUrl(resolved) else resolved}\""
                 }
+
                 else -> {
                     val resolved = parent.resolve(line)?.toString() ?: line
                     if (isMaster) proxyUrl(resolved) else resolved // segment: player-direct

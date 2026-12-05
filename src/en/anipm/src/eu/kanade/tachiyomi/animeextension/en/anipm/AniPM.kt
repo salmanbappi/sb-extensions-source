@@ -90,24 +90,32 @@ abstract class AniPM :
         filters.forEach { f ->
             when (f) {
                 is Filters.SortFilter -> f.getValue().let { url.addQueryParameter("sort", it) }
+
                 is Filters.FormatFilter -> f.getValue()?.let { url.addQueryParameter("format", it) }
+
                 is Filters.StatusFilter -> f.getValue()?.let { url.addQueryParameter("status", it) }
+
                 is Filters.SeasonFilter -> f.getValue()?.let { url.addQueryParameter("season", it) }
+
                 is Filters.YearFilter -> f.getValue()?.let { url.addQueryParameter("year", it) }
+
                 is Filters.LanguageFilter -> f.getValue()?.let { url.addQueryParameter("audio", it) }
 
                 is Filters.GenreFilter -> {
                     f.getIncluded().forEach { url.addQueryParameter("genre", it) }
                     f.getExcluded().forEach { url.addQueryParameter("excludeGenre", it) }
                 }
+
                 is Filters.TagFilter -> {
                     f.getIncluded().forEach { url.addQueryParameter("tag", it) }
                     f.getExcluded().forEach { url.addQueryParameter("excludeTag", it) }
                 }
+
                 is Filters.StudioFilter -> {
                     f.getIncluded().forEach { url.addQueryParameter("studio", it) }
                     f.getExcluded().forEach { url.addQueryParameter("excludeStudio", it) }
                 }
+
                 else -> {}
             }
         }
@@ -508,10 +516,12 @@ abstract class AniPM :
                     add(apiPath(useAniEndpoint = true, key = clean))
                     numericTail?.let { add(apiPath(useAniEndpoint = true, key = it)) }
                 }
+
                 handle.startsWith("set-") -> {
                     add(apiPath(useAniEndpoint = false, key = clean))
                     numericTail?.let { add(apiPath(useAniEndpoint = false, key = it)) }
                 }
+
                 else -> {
                     // Legacy raw routeId handles: family unknown, try clean first, then numeric tail
                     add(apiPath(useAniEndpoint = false, key = clean))
@@ -528,7 +538,9 @@ abstract class AniPM :
         val tail = clean.substringAfterLast('-').toLongOrNull()
         return when {
             isAniHandle(handle) -> dto.anilistId?.toLongOrNull() == tail || dto.routeId == clean
+
             handle.startsWith("set-") -> dto.id == tail || dto.routeId == clean
+
             else -> {
                 if (dto.routeId == clean) return true
                 val matchesTail = tail != null && (dto.id == tail || dto.anilistId?.toLongOrNull() == tail)

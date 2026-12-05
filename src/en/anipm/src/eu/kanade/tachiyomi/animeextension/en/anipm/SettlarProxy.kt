@@ -174,11 +174,13 @@ class SettlarProxy(
         val line = rawLine.trim()
         when {
             line.isEmpty() -> ""
+
             line.startsWith("#") ->
                 // URI="..." attributes (EXT-X-MEDIA subtitles, EXT-X-MAP init segments)
                 URI_REGEX.find(line)?.let { m ->
                     line.replace(URI_REGEX, "URI=\"${proxyUrl(resolveUrl(parentUrl, m.groupValues[1]))}\"")
                 } ?: line
+
             else -> proxyUrl(resolveUrl(parentUrl, line))
         }
     }
