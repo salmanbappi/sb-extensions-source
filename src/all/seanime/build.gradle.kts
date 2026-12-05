@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "Seanime"
     className = "Seanime"
-    versionCode = 40
+    versionCode = 41
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

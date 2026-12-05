@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "Bijoy"
     className = "JellyfinBijoy"
-    versionCode = 1011
+    versionCode = 1012
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
     theme = "jellyfin"

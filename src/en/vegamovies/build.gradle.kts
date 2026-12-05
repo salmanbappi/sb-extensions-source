@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "Vegamovies"
     className = "Vegamovies"
-    versionCode = 35
+    versionCode = 36
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

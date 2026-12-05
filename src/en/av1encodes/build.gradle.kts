@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "AV1Encodes"
     className = "AV1Encodes"
-    versionCode = 15
+    versionCode = 16
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

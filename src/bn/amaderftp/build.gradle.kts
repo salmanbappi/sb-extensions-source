@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "Amader FTP"
     className = "AmaderFtp"
-    versionCode = 1015
+    versionCode = 1016
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
     theme = "jellyfin"

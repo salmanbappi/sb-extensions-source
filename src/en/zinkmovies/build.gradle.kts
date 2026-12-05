@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "ZinkMovies"
     className = "ZinkMovies"
-    versionCode = 9
+    versionCode = 10
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

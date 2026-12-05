@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "ZoroTv"
     className = "ZoroTv"
-    versionCode = 45
+    versionCode = 46
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

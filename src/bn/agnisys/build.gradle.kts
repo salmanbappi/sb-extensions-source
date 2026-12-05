@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "AgniSYS"
     className = "AgniSYS"
-    versionCode = 11012
+    versionCode = 11013
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
     theme = "jellyfin"

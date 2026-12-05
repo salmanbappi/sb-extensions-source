@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "Castle TV"
     className = "CastleTv"
-    versionCode = 10
+    versionCode = 11
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

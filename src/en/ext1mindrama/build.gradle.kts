@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "1MinDrama"
     className = "Onemindrama"
-    versionCode = 4
+    versionCode = 5
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

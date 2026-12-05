@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "Nowhdtime"
     className = "Nowhdtime"
-    versionCode = 11
+    versionCode = 12
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

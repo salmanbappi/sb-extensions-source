@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "FlixHub"
     className = "FlixHub"
-    versionCode = 6
+    versionCode = 7
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "Moviewala"
     className = "Moviewala"
-    versionCode = 13
+    versionCode = 14
     contentWarning = ContentWarning.NSFW
     libVersion = "16"
 

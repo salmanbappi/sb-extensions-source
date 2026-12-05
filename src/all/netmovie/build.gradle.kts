@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "NetMovie"
     className = "NetMovie"
-    versionCode = 6
+    versionCode = 7
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
