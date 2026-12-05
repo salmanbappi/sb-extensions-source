@@ -10,16 +10,30 @@ pluginManagement {
         }
     }
     repositories {
-        google()
-        maven(url = "https://maven-central.storage-download.googleapis.com/maven2")
-        maven(url = "https://repo1.maven.org/maven2")
+        google {
+            content {
+                excludeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264)(\\..*)?")
+            }
+        }
+        maven(url = "https://maven-central.storage-download.googleapis.com/maven2") {
+            content {
+                excludeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264)(\\..*)?")
+            }
+        }
         maven(url = "https://plugins.gradle.org/m2/") {
             metadataSources {
                 mavenPom()
                 artifact()
             }
+            content {
+                excludeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264)(\\..*)?")
+            }
         }
-        maven(url = "https://www.jitpack.io")
+        maven(url = "https://www.jitpack.io") {
+            content {
+                includeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264)(\\..*)?")
+            }
+        }
     }
 }
 
@@ -33,10 +47,21 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     @Suppress("UnstableApiUsage")
     repositories {
-        google()
-        maven(url = "https://maven-central.storage-download.googleapis.com/maven2")
-        maven(url = "https://repo1.maven.org/maven2")
-        maven(url = "https://www.jitpack.io")
+        google {
+            content {
+                excludeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264)(\\..*)?")
+            }
+        }
+        maven(url = "https://maven-central.storage-download.googleapis.com/maven2") {
+            content {
+                excludeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264)(\\..*)?")
+            }
+        }
+        maven(url = "https://www.jitpack.io") {
+            content {
+                includeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264)(\\..*)?")
+            }
+        }
     }
 }
 
