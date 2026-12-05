@@ -1,6 +1,5 @@
 package eu.kanade.tachiyomi.animeextension.en.aniwave
 
-import android.util.Log
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -24,7 +23,6 @@ import kotlin.math.min
  */
 class AniWaveProxyServer(private val client: OkHttpClient) {
 
-    private val tag = "AniWaveProxy"
     private var serverSocket: ServerSocket? = null
     private val executor = Executors.newCachedThreadPool { runnable ->
         Thread(runnable, "AniWaveProxy-Worker").apply { isDaemon = true }
@@ -44,7 +42,6 @@ class AniWaveProxyServer(private val client: OkHttpClient) {
                 val s = ServerSocket(0, 64, InetAddress.getByName("127.0.0.1"))
                 serverSocket = s
                 isRunning = true
-                Log.d(tag, "AniWave local proxy server started on 127.0.0.1:${s.localPort}")
                 executor.execute {
                     while (isRunning && !s.isClosed) {
                         try {
@@ -56,7 +53,6 @@ class AniWaveProxyServer(private val client: OkHttpClient) {
                     }
                 }
             } catch (e: Exception) {
-                Log.e(tag, "Failed to start AniWave proxy: ${e.message}")
                 isRunning = false
             }
         }
@@ -69,7 +65,6 @@ class AniWaveProxyServer(private val client: OkHttpClient) {
         } catch (_: Exception) {
         }
         serverSocket = null
-        Log.d(tag, "AniWave local proxy server stopped")
     }
 
     fun isServerRunning(): Boolean = isRunning && serverSocket?.isClosed == false
@@ -158,7 +153,6 @@ class AniWaveProxyServer(private val client: OkHttpClient) {
                 respond(socket, 200, "application/vnd.apple.mpegurl", bytes, isHead)
             }
         } catch (e: Exception) {
-            Log.e(tag, "Error processing playlist $url: ${e.message}")
             respond(socket, 502, "text/plain", "Failed to fetch playlist: ${e.message}".toByteArray(), isHead)
         }
     }
@@ -187,7 +181,6 @@ class AniWaveProxyServer(private val client: OkHttpClient) {
                 respond(socket, response.code, "video/mp2t", cleanBytes, isHead)
             }
         } catch (e: Exception) {
-            Log.e(tag, "Error processing segment $url: ${e.message}")
             respond(socket, 502, "text/plain", "Failed to fetch segment: ${e.message}".toByteArray(), isHead)
         }
     }

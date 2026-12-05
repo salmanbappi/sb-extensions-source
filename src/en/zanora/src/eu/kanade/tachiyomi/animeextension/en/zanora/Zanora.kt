@@ -14,8 +14,8 @@ import eu.kanade.tachiyomi.lib.megacloudextractor.MegaCloudExtractor
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.network.GET
-import extensions.utils.Source
 import extensions.utils.asJsoup
+import keiyoushi.utils.Source
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import kotlinx.serialization.Serializable
@@ -45,7 +45,6 @@ class Zanora : Source() {
     private val m3u8Integration by lazy { M3u8Integration(client) }
 
     override fun headersBuilder() = super.headersBuilder()
-        .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         .add("Referer", "$baseUrl/")
 
     private fun ajaxHeaders(refererUrl: String): Headers = headers.newBuilder()
@@ -438,9 +437,9 @@ class Zanora : Source() {
 
     // ============================ Recommendations =============================
 
-    fun relatedAnimeListRequest(anime: SAnime): Request = GET("$baseUrl${anime.url}", headers)
+    override fun relatedAnimeListRequest(anime: SAnime): Request = GET("$baseUrl${anime.url}", headers)
 
-    fun relatedAnimeListParse(response: Response): List<SAnime> {
+    override fun relatedAnimeListParse(response: Response): List<SAnime> {
         val doc = response.asJsoup()
         val relatedElements = doc.select("div.film-related div.flw-item, div.related-anime a, div.flw-item")
         return relatedElements.mapNotNull { el ->

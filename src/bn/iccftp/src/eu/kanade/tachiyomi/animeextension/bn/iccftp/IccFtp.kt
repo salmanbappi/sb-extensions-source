@@ -13,7 +13,7 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.util.asJsoup
-import keiyoushi.utils.Source
+import extensions.utils.Source
 import keiyoushi.utils.addEditTextPreference
 import keiyoushi.utils.delegate
 import keiyoushi.utils.get

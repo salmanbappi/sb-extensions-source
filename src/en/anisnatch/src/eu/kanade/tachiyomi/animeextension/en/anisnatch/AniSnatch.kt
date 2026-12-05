@@ -14,12 +14,11 @@ import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.POST
-import extensions.utils.Source
+import keiyoushi.utils.Source
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.addSwitchPreference
 import keiyoushi.utils.parallelCatchingFlatMap
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -70,7 +69,7 @@ class AniSnatch :
             try {
                 val request = okhttp3.Request.Builder()
                     .url(baseUrl)
-                    .headers(headers.newBuilder().set("User-Agent", USER_AGENT).build())
+                    .headers(headers)
                     .build()
                 val response = client.newCall(request).execute()
                 val html = response.body.string()
@@ -94,7 +93,7 @@ class AniSnatch :
                     (tBytes[i].toInt() xor xorKey[i % xorKey.size].toInt()).toByte()
                 }
 
-                val jsonObj = Json.parseToJsonElement(String(decrypted, Charsets.UTF_8)).jsonObject
+                val jsonObj = json.parseToJsonElement(String(decrypted, Charsets.UTF_8)).jsonObject
                 smcAlphabet = jsonObj["key"]?.jsonPrimitive?.content
                 val markArr = jsonObj["mark"]?.jsonArray
                 if (markArr != null) {
@@ -233,9 +232,6 @@ class AniSnatch :
             Pair("DUB", "2"),
         )
 
-        const val USER_AGENT =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-
         private const val MEGAPLAY_AES_KEY = "i?LMTAx0Q6,:}50U"
         private const val MEGAPLAY_AES_IV = "W0;27ToaUpl_P%'c"
 
@@ -285,7 +281,7 @@ class AniSnatch :
                 javax.crypto.spec.IvParameterSpec(ivBytes),
             )
             val plain = cipher.doFinal(raw).toString(Charsets.UTF_8)
-            val plainObj = Json.parseToJsonElement(plain).jsonObject
+            val plainObj = json.parseToJsonElement(plain).jsonObject
             plainObj["file"]?.jsonPrimitive?.content ?: ""
         } catch (_: Exception) {
             ""
@@ -402,7 +398,6 @@ class AniSnatch :
         val requestHeaders = headers.newBuilder()
             .set("Content-Type", "application/json")
             .set("Accept", "*/*")
-            .set("User-Agent", USER_AGENT)
             .set("Referer", "$baseUrl/")
             .build()
         val requestBody = payloadJson.toRequestBody("application/json".toMediaType())
@@ -422,7 +417,7 @@ class AniSnatch :
                 }
                 return null
             }
-            val jsonObj = Json.parseToJsonElement(String(decrypted, Charsets.UTF_8)).jsonObject
+            val jsonObj = json.parseToJsonElement(String(decrypted, Charsets.UTF_8)).jsonObject
             val success = jsonObj["success"]?.jsonPrimitive?.booleanOrNull ?: true
             val msg = jsonObj["message"]?.jsonPrimitive?.content ?: ""
             if (!success && msg.contains("Session expired", ignoreCase = true) && !isRetry) {
@@ -878,7 +873,6 @@ class AniSnatch :
                 .url(videoUrl)
                 .headers(
                     headers.newBuilder()
-                        .set("User-Agent", USER_AGENT)
                         .set("Referer", "$baseUrl/")
                         .build(),
                 )
@@ -907,7 +901,6 @@ class AniSnatch :
                     .url(targetUrl)
                     .headers(
                         headers.newBuilder()
-                            .set("User-Agent", USER_AGENT)
                             .set("Referer", videoUrl)
                             .build(),
                     )
@@ -937,7 +930,6 @@ class AniSnatch :
 
         val origin = targetUrl.toHttpUrlOrNull()?.let { "${it.scheme}://${it.host}" } ?: ""
         val streamHeaders = headers.newBuilder()
-            .set("User-Agent", USER_AGENT)
             .set("Referer", targetUrl)
             .apply {
                 if (origin.isNotEmpty()) set("Origin", origin)
@@ -1141,7 +1133,7 @@ class AniSnatch :
                     .url(playerUrl)
                     .headers(
                         headers.newBuilder()
-                            .set("User-Agent", USER_AGENT)
+                            .set("User-Agent", headers["User-Agent"] ?: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
                             .set("Referer", "$baseUrl/")
                             .build(),
                     )
@@ -1155,7 +1147,6 @@ class AniSnatch :
 
             val origin = playerUrl.toHttpUrlOrNull()?.let { "${it.scheme}://${it.host}" } ?: ""
             val streamHeaders = headers.newBuilder()
-                .set("User-Agent", USER_AGENT)
                 .set("Referer", playerUrl)
                 .apply {
                     if (origin.isNotEmpty()) set("Origin", origin)

@@ -135,19 +135,19 @@ class WebViewFetcher(
                         settings.blockNetworkImage = true
                         webViewClient = object : WebViewClient() {
                             override fun onPageFinished(view: WebView?, url: String?) {
-                                        Log.i(logTag, "origin page loaded: $url")
-                                        webViewReady = true
-                                    }
-                                }
-                                addJavascriptInterface(JSInterface(), "Android")
+                                Log.i(logTag, "origin page loaded: $url")
+                                webViewReady = true
                             }
-                            Log.i(logTag, "loading origin: $originUrl")
-                            webView?.loadUrl(originUrl)
-                        } catch (e: Exception) {
-                            Log.e(logTag, "failed to create WebView", e)
-                            webViewReady = true
                         }
+                        addJavascriptInterface(JSInterface(), "Android")
                     }
+                    Log.i(logTag, "loading origin: $originUrl")
+                    webView?.loadUrl(originUrl)
+                } catch (e: Exception) {
+                    Log.e(logTag, "failed to create WebView", e)
+                    webViewReady = true
+                }
+            }
             val deadline = System.currentTimeMillis() + 30_000
             while (!webViewReady && System.currentTimeMillis() < deadline) {
                 Thread.sleep(200)

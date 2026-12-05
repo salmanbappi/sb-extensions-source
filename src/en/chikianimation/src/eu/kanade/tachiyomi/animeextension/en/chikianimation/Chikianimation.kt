@@ -12,9 +12,9 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.dailymotionextractor.DailymotionExtractor
 import eu.kanade.tachiyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.network.GET
-import extensions.utils.Source
 import extensions.utils.UrlUtils
 import extensions.utils.asJsoup
+import keiyoushi.utils.Source
 import keiyoushi.utils.addListPreference
 import okhttp3.OkHttpClient
 import okhttp3.Response

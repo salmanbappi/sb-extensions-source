@@ -15,10 +15,10 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
-import keiyoushi.utils.Source
+import extensions.utils.Source
+import extensions.utils.toRequestBody
 import keiyoushi.utils.delegate
 import keiyoushi.utils.parseAs
-import keiyoushi.utils.toRequestBody
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -1006,7 +1006,7 @@ class Seanime :
         return "\"$escaped\""
     }
 
-    fun relatedAnimeListRequest(anime: SAnime): okhttp3.Request {
+    override fun relatedAnimeListRequest(anime: SAnime): okhttp3.Request {
         val url = anime.url
         val mediaId = when {
             url.startsWith("library:") -> url.removePrefix("library:").toIntOrNull()
@@ -1074,7 +1074,7 @@ class Seanime :
             .build()
     }
 
-    fun relatedAnimeListParse(response: Response): List<SAnime> {
+    override fun relatedAnimeListParse(response: Response): List<SAnime> {
         if (!response.isSuccessful) {
             response.close()
             return emptyList()

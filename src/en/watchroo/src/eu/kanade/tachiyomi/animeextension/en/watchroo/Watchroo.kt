@@ -13,9 +13,9 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import extensions.utils.Source
-import extensions.utils.addListPreference
-import extensions.utils.parseAs
+import keiyoushi.utils.Source
+import keiyoushi.utils.addListPreference
+import keiyoushi.utils.parseAs
 import okhttp3.Headers
 import okhttp3.OkHttpClient
 import kotlin.time.Duration.Companion.seconds
@@ -49,12 +49,11 @@ class Watchroo :
     private val xPlayerKey = "3a67e8866ae1d2bb9e81fe7f73315a56eb3bdf5e3e755c7554c8be6910aa6b13"
 
     private val moviesApiHeaders: Headers by lazy {
-        Headers.Builder()
-            .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36")
-            .add("Referer", "$moviesApiBaseUrl/")
-            .add("Origin", moviesApiBaseUrl)
-            .add("x-player-key", xPlayerKey)
-            .add("Accept", "application/json, text/plain, */*")
+        headers.newBuilder()
+            .set("Referer", "$moviesApiBaseUrl/")
+            .set("Origin", moviesApiBaseUrl)
+            .set("x-player-key", xPlayerKey)
+            .set("Accept", "application/json, text/plain, */*")
             .build()
     }
 

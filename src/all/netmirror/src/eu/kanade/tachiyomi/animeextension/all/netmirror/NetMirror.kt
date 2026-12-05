@@ -16,8 +16,8 @@ import eu.kanade.tachiyomi.lib.cloudflareinterceptor.CloudflareInterceptor
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.NetworkHelper
-import keiyoushi.utils.Source
-import keiyoushi.utils.UrlUtils
+import extensions.utils.Source
+import extensions.utils.UrlUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
@@ -1021,7 +1021,6 @@ class CNCVerseSource(
                     "" to emptyList<String>()
                 }
 
-
                 if (bodyStr.contains("\"statusup\":\"All Done\"") || bodyStr.contains("All Done")) {
                     val cookie = extractCookieFromHeaders(setCookieHeaders).ifEmpty {
                         pollClient.cookieJar.loadForRequest(verifyRequest.url)
@@ -1050,7 +1049,6 @@ class CNCVerseSource(
             }
 
             try {
-
                 val network = Injekt.get<NetworkHelper>()
                 val bypassClient = network.client.newBuilder()
                     .addInterceptor(CloudflareInterceptor(network.client, DEFAULT_USER_AGENT))

@@ -1,6 +1,5 @@
 package eu.kanade.tachiyomi.animeextension.en.gotaku
 
-import android.util.Log
 import okhttp3.ConnectionPool
 import okhttp3.Headers
 import okhttp3.HttpUrl
@@ -152,7 +151,6 @@ class ProxyServer(
                 } catch (e: SocketTimeoutException) {
                     attempt++
                     if (attempt >= 3) throw e
-                    Log.w(TAG, "Manifest timeout, retrying ($attempt/3)")
                 }
             }
 
@@ -188,11 +186,6 @@ class ProxyServer(
                     String(bodyBytes, Charsets.UTF_8)
                 }
             } catch (e: Exception) {
-                Log.w(
-                    TAG,
-                    "Playlist GCM decrypt failed: len=${bodyBytes.size} key=${keySeed.isNotBlank()} " +
-                        "token=${runCatching { url.toHttpUrl().pathSegments.getOrNull(3) }.getOrNull()} - ${e.message}",
-                )
                 val asText = String(bodyBytes, Charsets.UTF_8)
                 if (asText.removePrefix("\uFEFF").trimStart().startsWith("#EXTM3U")) {
                     // Body was plaintext after all — serve it as-is.
@@ -304,7 +297,6 @@ class ProxyServer(
                 val decrypted = Crypto.decryptPrefix(head, url, key, candidate, segmentBytes) ?: continue
                 if (Crypto.looksLikeMedia(decrypted)) {
                     counterFullPath = candidate
-                    Log.i(TAG, "Counter interpretation: ${if (candidate) "full URL" else "path only"}")
                     break
                 }
             }
@@ -408,7 +400,6 @@ class ProxyServer(
     }
 
     companion object {
-        private const val TAG = "GotakuProxy"
         private val URI_REGEX = Regex("URI=\"(.*?)\"")
         private val RANGE_START_REGEX = Regex("""bytes=(\d+)-""")
     }

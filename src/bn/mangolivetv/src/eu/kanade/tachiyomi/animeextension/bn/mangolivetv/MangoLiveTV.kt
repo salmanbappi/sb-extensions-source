@@ -9,7 +9,7 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
-import keiyoushi.utils.Source
+import extensions.utils.Source
 import org.json.JSONObject
 
 class MangoLiveTV :
