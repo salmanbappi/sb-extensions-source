@@ -1,13 +1,11 @@
 package aniyomi.lib.youtubeextractor
 
-import aniyomi.lib.playlistutils.PlaylistUtils
-import aniyomi.lib.playlistutils.parseHlsMasterPlaylist
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.network.post
-import keiyoushi.utils.bodyString
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonRequestBody
 import okhttp3.Headers
@@ -125,13 +123,15 @@ class YoutubeExtractor(private val client: OkHttpClient, headers: Headers = Head
             }
         if (directVideos.isNotEmpty()) return directVideos
         streamingData.hlsManifestUrl?.let {
-            val masterPlaylist = client.newCall(GET(it, hlsHeaders)).awaitSuccess().bodyString()
-            val hlsVideos = parseHlsMasterPlaylist(it, masterPlaylist)
-                ?.toDetailedVideos(hlsHeaders, playlistUtils::standardQuality) { quality -> "$prefix - $quality" }
-                ?: listOf(Video(videoUrl = it, videoTitle = "$prefix - Video", headers = hlsHeaders))
-            val videos = hlsVideos.map { video ->
-                if (video.audioTracks.isEmpty()) video.copy(audioTracks = audioTracks) else video
-            }.distinctBy { video -> video.videoTitle.substringBeforeLast(" ~") }
+            val hlsVideos = playlistUtils.extractFromHls(
+                playlistUrl = it,
+                referer = "https://www.youtube.com/",
+                masterHeaders = hlsHeaders,
+                videoHeaders = hlsHeaders,
+                videoNameGen = { quality -> "$prefix - $quality" },
+                audioList = audioTracks,
+            )
+            val videos = hlsVideos.distinctBy { video -> video.videoTitle.substringBeforeLast(" ~") }
             if (videos.isEmpty()) return@let
             if (preferredCodecs.isEmpty()) return videos
             return videos.groupBy { video ->
