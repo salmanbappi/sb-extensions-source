@@ -360,11 +360,11 @@ class AnimePahe :
     override fun latestUpdatesRequest(page: Int) = throw UnsupportedOperationException()
 
     // ======================== Relation/Suggestions ========================
-    val disableRelatedAnimesBySearch = true
+    override val disableRelatedAnimesBySearch = true
 
-    fun relatedAnimeListRequest(anime: SAnime) = animeDetailsRequest(anime)
+    override fun relatedAnimeListRequest(anime: SAnime) = animeDetailsRequest(anime)
 
-    fun relatedAnimeListParse(response: Response): List<SAnime> {
+    override fun relatedAnimeListParse(response: Response): List<SAnime> {
         val document = response.useAsJsoup()
         val relationAnimes = document.select("div.anime-content div.anime-relation .mx-n1")
         val recommendationAnimes = document.select("div.anime-content div.anime-recommendation .mx-n1")

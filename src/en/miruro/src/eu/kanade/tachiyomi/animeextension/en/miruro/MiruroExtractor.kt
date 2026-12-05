@@ -1,7 +1,6 @@
 package eu.kanade.tachiyomi.animeextension.en.miruro
 
 import android.util.Base64
-import android.util.Log
 import aniyomi.lib.m3u8server.M3u8Integration
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -33,8 +32,6 @@ internal class MiruroExtractor(
 ) {
 
     companion object {
-        private const val TAG = "MiruroExtractor"
-
         /**
          * Host patterns that signal a Zoro-style embed (MegaCloud / RapidCloud
          * / ChillX family). Pre-routed to their dedicated extractors instead of
@@ -200,19 +197,16 @@ internal class MiruroExtractor(
         val bodyStr = response.body?.string()?.trim() ?: ""
 
         if (obfuscated != "2") {
-            Log.d(TAG, "decryptResponse: not obfuscated (header=$obfuscated), ${bodyStr.length} chars")
             return bodyStr
         }
 
         if (bodyStr.isEmpty()) {
-            Log.e(TAG, "Empty response body from server")
             return ""
         }
 
         return try {
             val key = envProvider().pipeKey
             if (key.isEmpty()) {
-                Log.e(TAG, "decryptResponse: no pipe key available")
                 return ""
             }
             val decoded = Base64.decode(bodyStr, Base64.URL_SAFE)
@@ -221,13 +215,10 @@ internal class MiruroExtractor(
                 data[i] = (data[i].toInt() xor key[i % key.size].toInt()).toByte()
             }
 
-            val result = GZIPInputStream(java.io.ByteArrayInputStream(data)).use { gzipStream ->
+            GZIPInputStream(java.io.ByteArrayInputStream(data)).use { gzipStream ->
                 gzipStream.bufferedReader(Charsets.UTF_8).readText()
             }
-            Log.d(TAG, "decryptResponse: decrypted ${bodyStr.length} → ${result.length} chars")
-            result
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to decrypt response from server: ${e.message}")
+        } catch (_: Exception) {
             ""
         }
     }
@@ -241,24 +232,19 @@ internal class MiruroExtractor(
     ): List<Video> {
         val json = try {
             response.use(::decryptResponse)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to decrypt stream response: ${e.message}")
+        } catch (_: Exception) {
             return emptyList()
         }
 
         val sourcesDto = try {
             SourcesResponseDto.parse(json)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to parse sources response: ${e.message}")
+        } catch (_: Exception) {
             return emptyList()
         }
 
         if (sourcesDto.streams.isEmpty()) {
-            Log.w(TAG, "Empty streams array in response (subType=$subType, provider=$providerKey)")
             return emptyList()
         }
-
-        Log.d(TAG, "parseStreamsFromResponse: ${sourcesDto.streams.size} streams, ${sourcesDto.subtitles.size} subtitles (subType=$subType, provider=$providerKey)")
 
         val subTypeLabel = when (subType) {
             "sub" -> "Sub"
@@ -310,9 +296,6 @@ internal class MiruroExtractor(
                         referer = proxyReferer,
                         proxySeed = proxySeed,
                     )
-                    if (proxiedUrl != stream.url) {
-                        Log.d(TAG, "HLS proxy-wrapped: ${stream.url.take(60)} → ${proxiedUrl.take(60)}")
-                    }
                     val proxyHeaders = headers.newBuilder()
                         .set("Referer", "${mirrorBaseUrl.trimEnd('/')}/")
                         .set("Origin", mirrorBaseUrl.trimEnd('/'))
@@ -329,7 +312,6 @@ internal class MiruroExtractor(
                 }
 
                 "embed" -> {
-                    Log.d(TAG, "parseStreams: extracting embed: ${stream.url.take(80)}")
                     val embedVideos = extractPreRoutedEmbed(
                         embedUrl = stream.url,
                         qualityLabel = qualityLabel,
@@ -337,20 +319,12 @@ internal class MiruroExtractor(
                     )
                     if (embedVideos.isNotEmpty()) {
                         videos.addAll(embedVideos)
-                    } else {
-                        Log.w(TAG, "Failed to extract from embed: ${stream.url.take(80)}")
                     }
-                }
-
-                else -> {
-                    Log.w(TAG, "Unknown stream type '${stream.type}', skipping: ${stream.url.take(80)}")
                 }
             }
         }
 
-        val proxied = m3u8Integration.processVideoList(videos)
-        Log.d(TAG, "parseStreamsFromResponse: built ${videos.size} videos from ${sourcesDto.streams.size} streams, ${proxied.size} proxied via m3u8server")
-        return proxied
+        return m3u8Integration.processVideoList(videos)
     }
 
     private fun extractPreRoutedEmbed(
@@ -369,14 +343,10 @@ internal class MiruroExtractor(
                     name = qualityLabel,
                     withM3u8Server = false,
                 )
-            }.onFailure {
-                Log.w(TAG, "MegaCloud extraction failed: ${it.message}")
             }.getOrDefault(emptyList())
 
             RAPID_CLOUD_HOSTS.any { lowerHost.contains(it) } -> runCatching {
                 rapidCloudExtractor.getVideosFromUrl(embedUrl, type = "Multi", name = qualityLabel)
-            }.onFailure {
-                Log.w(TAG, "RapidCloud extraction failed: ${it.message}")
             }.getOrDefault(emptyList())
 
             else -> runCatching {
@@ -386,8 +356,6 @@ internal class MiruroExtractor(
                     .map { video ->
                         if (video.subtitleTracks.isEmpty()) video.copy(subtitleTracks = subtitles) else video
                     }
-            }.onFailure {
-                Log.w(TAG, "Generic embed extraction failed for ${embedUrl.take(80)}: ${it.message}")
             }.getOrDefault(emptyList())
         }
     }

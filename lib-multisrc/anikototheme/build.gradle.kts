@@ -1,11 +1,12 @@
-import keiyoushi.gradle.extensions.baseVersionCode
-
 plugins {
     alias(kei.plugins.multisrc)
 }
 
-baseVersionCode = 12
+yuzono {
+    baseVersionCode = 12
+    libVersion = "16"
+}
 
 dependencies {
-    implementation(project(":lib:episode-metadata-fetcher"))
+    implementation(project(":lib:episodemetadatafetcher"))
 }

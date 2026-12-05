@@ -10,8 +10,8 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
-import extensions.utils.Source
 import extensions.utils.asJsoup
+import keiyoushi.utils.Source
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import okhttp3.CookieJar
@@ -38,7 +38,6 @@ class AnimeHeaven : Source() {
     }
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .add("User-Agent", DEFAULT_USER_AGENT)
         .add("Referer", "$baseUrl/")
 
     // ============================== Popular ===============================
@@ -310,11 +309,9 @@ class AnimeHeaven : Source() {
         }
 
         val excludedServers = preferences.getStringSet(PREF_EXCLUDE_SERVERS_KEY, emptySet()) ?: emptySet()
-        val videoHeaders = Headers.headersOf(
-            "Referer", "$baseUrl/",
-            "Origin", baseUrl,
-            "User-Agent", DEFAULT_USER_AGENT,
-        )
+        val videoHeaders = headersBuilder()
+            .add("Origin", baseUrl)
+            .build()
 
         // Deduplicate URLs while prioritizing URLs without &error
         val validUrls = sourceUrls.distinct().sortedBy { if (it.contains("&error")) 1 else 0 }
@@ -345,12 +342,12 @@ class AnimeHeaven : Source() {
     }
 
     // ============================ Recommendations ========================
-    fun relatedAnimeListRequest(anime: SAnime): Request {
+    override fun relatedAnimeListRequest(anime: SAnime): Request {
         val path = if (anime.url.startsWith("/")) anime.url else "/${anime.url}"
         return GET("$baseUrl$path", headers)
     }
 
-    fun relatedAnimeListParse(response: Response): List<SAnime> {
+    override fun relatedAnimeListParse(response: Response): List<SAnime> {
         val doc = response.asJsoup()
         return doc.select("div.info3 div.similarimg").mapNotNull { element ->
             parseSimilarElement(element)
@@ -388,7 +385,6 @@ class AnimeHeaven : Source() {
     private fun String.encodeForQuery(): String = java.net.URLEncoder.encode(this, "UTF-8")
 
     companion object {
-        private const val DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         private const val PREF_SERVER_KEY = "pref_server"
         private const val PREF_SERVER_DEFAULT = "auto"
         private const val PREF_EXCLUDE_SERVERS_KEY = "pref_exclude_servers"

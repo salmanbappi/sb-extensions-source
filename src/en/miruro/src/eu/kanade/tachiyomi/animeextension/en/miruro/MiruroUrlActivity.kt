@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Bundle
-import android.util.Log
 import kotlin.system.exitProcess
 
 /**
@@ -12,8 +11,6 @@ import kotlin.system.exitProcess
  * and redirects them to the main Aniyomi process.
  */
 class MiruroUrlActivity : Activity() {
-
-    private val tag = javaClass.simpleName
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -26,8 +23,7 @@ class MiruroUrlActivity : Activity() {
 
         try {
             startActivity(mainIntent)
-        } catch (e: ActivityNotFoundException) {
-            Log.e(tag, "Unable to launch activity", e)
+        } catch (_: ActivityNotFoundException) {
         }
 
         finish()

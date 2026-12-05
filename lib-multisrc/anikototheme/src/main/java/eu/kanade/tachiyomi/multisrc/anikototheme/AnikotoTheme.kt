@@ -30,8 +30,8 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimitHost
-import extensions.utils.Source
 import extensions.utils.asJsoup
+import keiyoushi.utils.Source
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -833,8 +833,6 @@ abstract class AnikotoTheme : Source() {
     }
 
     override suspend fun getVideoList(hoster: Hoster): List<Video> = hoster.videoList ?: emptyList()
-
-    override suspend fun getVideoList(episode: SEpisode): List<Video> = getHosterList(episode).flatMap { it.videoList ?: emptyList() }
 
     override suspend fun resolveVideo(video: Video): Video {
         activeProxyServer?.onQualitySwitch()

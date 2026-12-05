@@ -126,8 +126,8 @@ object ZenResolver : HostResolver {
     ): List<Video> {
         val flixHeaders = baseHeaders.newBuilder()
             .set("Accept", "*/*")
-            .set("Origin", FlixProxyServer.flixCloudUrl)
-            .set("Referer", "${FlixProxyServer.flixCloudUrl}/")
+            .set("Origin", FlixProxyServer.FLIX_CLOUD_URL)
+            .set("Referer", "${FlixProxyServer.FLIX_CLOUD_URL}/")
             .build()
 
         val decHeaders = baseHeaders.newBuilder()
@@ -148,7 +148,7 @@ object ZenResolver : HostResolver {
             var xorMask: ByteArray? = null
             val scriptPath = HLS_SCRIPT_REGEX.find(html)?.groupValues?.get(1)
             if (scriptPath != null) {
-                val scriptUrl = if (scriptPath.startsWith("http")) scriptPath else "${FlixProxyServer.flixCloudUrl}$scriptPath"
+                val scriptUrl = if (scriptPath.startsWith("http")) scriptPath else "${FlixProxyServer.FLIX_CLOUD_URL}$scriptPath"
                 runCatching {
                     val jsContent = client.newCall(GET(scriptUrl, flixHeaders)).execute().use { it.body.string() }
                     xorMask = XOR_MASK_REGEX.find(jsContent)?.groupValues?.get(1)
@@ -182,7 +182,7 @@ object ZenResolver : HostResolver {
             val tokenPayload = """{"data":$embedData}"""
             val tokenDto = client.newCall(
                 Request.Builder()
-                    .url("${FlixProxyServer.decApi}/dec-flixcloud?type=token")
+                    .url("${FlixProxyServer.DEC_API}/dec-flixcloud?type=token")
                     .post(tokenPayload.toRequestBody("application/json".toMediaTypeOrNull()))
                     .headers(decHeaders)
                     .build(),
@@ -194,7 +194,7 @@ object ZenResolver : HostResolver {
             if (tokenDto.status != 200 || tokenDto.result == null) return emptyList()
 
             val m3u8Body = client.newCall(
-                GET("${FlixProxyServer.flixCloudUrl}/api/m3u8/${tokenDto.result.token}", flixHeaders),
+                GET("${FlixProxyServer.FLIX_CLOUD_URL}/api/m3u8/${tokenDto.result.token}", flixHeaders),
             ).execute().use { resp ->
                 if (!resp.isSuccessful) return emptyList()
                 resp.body.string()
@@ -210,7 +210,7 @@ object ZenResolver : HostResolver {
 
             val streamDto = client.newCall(
                 Request.Builder()
-                    .url("${FlixProxyServer.decApi}/dec-flixcloud?type=stream")
+                    .url("${FlixProxyServer.DEC_API}/dec-flixcloud?type=stream")
                     .post(streamPayload.toRequestBody("application/json".toMediaTypeOrNull()))
                     .headers(decHeaders)
                     .build(),

@@ -1,49 +1,29 @@
 plugins {
-    id("com.android.library")
-    id("kotlinx-serialization")
+    alias(libs.plugins.android.library)
+    alias(libs.plugins.kotlin.serialization)
+
+    alias(kei.plugins.android.base)
+    alias(kei.plugins.spotless)
 }
 
 android {
-    compileSdk = 34
-
-    defaultConfig {
-        minSdk = 24
-    }
-
-    namespace = "extensions.core"
-
-    sourceSets {
-        named("main") {
-            manifest.srcFile("AndroidManifest.xml")
-            res.srcDirs("src/main/res")
-        }
-    }
+    namespace = "keiyoushi.core"
 
     buildFeatures {
         resValues = false
     }
 
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    kotlin {
-        jvmToolchain(17)
-        compilerOptions {
-            freeCompilerArgs.add("-opt-in=kotlinx.serialization.ExperimentalSerializationApi")
-        }
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 }
 
 dependencies {
-    compileOnly(versionCatalogs.named("libs").findBundle("common").get())
-    testImplementation(versionCatalogs.named("libs").findBundle("common").get())
-    testImplementation(versionCatalogs.named("libs").findLibrary("junit").get())
-    testImplementation(versionCatalogs.named("libs").findLibrary("injekt-core").get())
-    testImplementation(versionCatalogs.named("libs").findLibrary("kotlin-json").get())
-    testImplementation(versionCatalogs.named("libs").findLibrary("okhttp").get())
-    testImplementation(kotlin("test"))
-    testImplementation(versionCatalogs.named("libs").findBundle("common").get())
-    testImplementation(kotlin("test-junit"))
+    compileOnly(libs.bundles.common)
+    compileOnly(project(":extensions-lib"))
+    implementation(libs.nanohttpd.fork)
+
+    testImplementation(libs.bundles.common)
+    testImplementation(project(":extensions-lib"))
+    testImplementation(libs.junit)
 }

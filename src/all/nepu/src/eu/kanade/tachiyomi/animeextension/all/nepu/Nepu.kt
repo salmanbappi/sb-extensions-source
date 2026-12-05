@@ -46,9 +46,6 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
-private const val DEFAULT_USER_AGENT =
-    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36"
-
 class Nepu : Source() {
 
     override val name = "Nepu"
@@ -60,8 +57,9 @@ class Nepu : Source() {
     override val supportsLatest = true
 
     override fun headersBuilder(): okhttp3.Headers.Builder = super.headersBuilder()
-        .set("User-Agent", DEFAULT_USER_AGENT)
         .set("Referer", "$baseUrl/")
+
+    private val userAgent: String by lazy { headers["User-Agent"].orEmpty() }
 
     private val cfCookie = listOf("cf", "clearance").joinToString("_")
 
@@ -95,7 +93,7 @@ class Nepu : Source() {
 
     private fun solveCloudflare(url: String) {
         try {
-            val cfInterceptor = CloudflareInterceptor(network.client, DEFAULT_USER_AGENT)
+            val cfInterceptor = CloudflareInterceptor(network.client, userAgent)
             cfInterceptor.resolveWithWebView(GET(url, headers), network.client)
         } catch (_: Exception) {
             try {
@@ -110,24 +108,25 @@ class Nepu : Source() {
 
     override val id: Long = 5181466391484419855L
 
-    override val client: OkHttpClient = network.client.newBuilder()
-        .addInterceptor { chain ->
-            val request = chain.request()
-            val builder = request.newBuilder()
-            if (request.url.host.contains("tmdb.org")) {
-                return@addInterceptor chain.proceed(builder.removeHeader("Referer").build())
-            }
-            if (request.url.host.endsWith("nepu.io")) {
-                val cookie = getBestCookie()
-                if (cookie.isNotBlank()) {
-                    builder.header("Cookie", cookie)
+    override val client: OkHttpClient by lazy {
+        network.client.newBuilder()
+            .addInterceptor { chain ->
+                val request = chain.request()
+                val builder = request.newBuilder()
+                if (request.url.host.contains("tmdb.org")) {
+                    return@addInterceptor chain.proceed(builder.removeHeader("Referer").build())
                 }
-                builder.header("User-Agent", DEFAULT_USER_AGENT)
+                if (request.url.host.endsWith("nepu.io")) {
+                    val cookie = getBestCookie()
+                    if (cookie.isNotBlank()) {
+                        builder.header("Cookie", cookie)
+                    }
+                }
+                chain.proceed(builder.build())
             }
-            chain.proceed(builder.build())
-        }
-        .addInterceptor(CloudflareInterceptor(network.client, DEFAULT_USER_AGENT))
-        .build()
+            .addInterceptor(CloudflareInterceptor(network.client, userAgent))
+            .build()
+    }
 
     // ============================== Popular ===============================
 
@@ -443,7 +442,6 @@ class Nepu : Source() {
             .set("Referer", referer)
             .set("Origin", origin)
             .set("Accept", "*/*")
-            .set("User-Agent", DEFAULT_USER_AGENT)
 
         val isVideoOnBaseUrl = try {
             val videoHost = videoUrl.toHttpUrl().host
@@ -587,7 +585,9 @@ class Nepu : Source() {
                 wv.settings.domStorageEnabled = true
                 wv.settings.databaseEnabled = true
                 wv.settings.mediaPlaybackRequiresUserGesture = false
-                wv.settings.userAgentString = DEFAULT_USER_AGENT
+                if (userAgent.isNotBlank()) {
+                    wv.settings.userAgentString = userAgent
+                }
 
                 val cookieManager = CookieManager.getInstance()
                 cookieManager.setAcceptCookie(true)

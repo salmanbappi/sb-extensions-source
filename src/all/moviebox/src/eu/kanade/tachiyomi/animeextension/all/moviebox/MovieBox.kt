@@ -18,9 +18,9 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
+import eu.kanade.tachiyomi.lib.episodemetadatafetcher.EpisodeMetadataFetcher
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
-import eu.kanade.tachiyomi.lib.episodemetadatafetcher.EpisodeMetadataFetcher
 import extensions.utils.Source
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,7 +28,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -123,7 +122,9 @@ class MovieBox : Source() {
                     ""
                 }
                 Triple(sid, lang, dp)
-            } else null
+            } else {
+                null
+            }
         }
 
         val excluded = preferences.getStringSet(PREF_AUDIO_EXCLUDE_KEY, emptySet()) ?: emptySet()
@@ -202,7 +203,7 @@ class MovieBox : Source() {
     // reject desktop browser UAs with HTTP 428 Forbidden; only the Android app's
     // Cronet UA is served. Video and API requests must both carry this UA
     // (verified live 2026-09).
-    private val MOVIEBOX_APP_UA =
+    private val movieboxAppUa =
         "com.community.mbox.in/50020130 (Linux; U; Android 14; en_IN; SM-S918B; Build/UD1A.230803.041; Cronet/145.0.7582.0)"
 
     private fun saveToken(token: String?) {
@@ -248,7 +249,6 @@ class MovieBox : Source() {
     }
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
         .add("Referer", "https://moviebox.ph/")
         .add("Origin", "https://moviebox.ph")
         .add("Accept", "application/json")
@@ -258,7 +258,7 @@ class MovieBox : Source() {
         val contentType = if (method == "POST") "application/json; charset=utf-8" else "application/json"
 
         return Headers.Builder()
-            .add("user-agent", MOVIEBOX_APP_UA)
+            .add("user-agent", movieboxAppUa)
             .add("accept", "application/json")
             .add("content-type", contentType)
             .add("connection", "keep-alive")
@@ -892,14 +892,17 @@ class MovieBox : Source() {
     private fun getLangSuffix(lang: String): String {
         val cleanLang = when {
             lang.contains("original", ignoreCase = true) -> "Original"
+
             lang.contains("sub", ignoreCase = true) -> {
                 val base = lang.replace("(?i)sub(bed)?".toRegex(), "").trim()
                 if (base.isNotBlank()) "$base Sub" else "Sub"
             }
+
             lang.contains("dub", ignoreCase = true) -> {
                 val base = lang.replace("(?i)dub(bed)?".toRegex(), "").trim()
                 if (base.isNotBlank()) "$base Dub" else "Dub"
             }
+
             else -> lang.trim()
         }
         return if (cleanLang.isNotBlank()) " - $cleanLang" else ""
@@ -913,8 +916,7 @@ class MovieBox : Source() {
             val url = "https://movie-box.co/wefeed-h5api-bff/detail?subjectId=$sid"
             val req = GET(
                 url,
-                Headers.Builder()
-                    .add("User-Agent", "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Mobile Safari/537.36")
+                super.headersBuilder()
                     .add("Origin", "https://movie-box.co")
                     .add("Accept", "application/json")
                     .build(),
@@ -964,8 +966,7 @@ class MovieBox : Source() {
             val subDomain = "https://movie-box.co"
             val mbUrl = "$subDomain/wefeed-h5api-bff/subject/play?subjectId=$sid&se=$se&ep=$ep&detailPath=$activeDetailPath&streamSignType=1&supportCodecs%5Bhevc%5D=1&supportCodecs%5Bh264%5D=1"
             val token = getCachedToken()
-            val mbHeaders = Headers.Builder()
-                .add("User-Agent", "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Mobile Safari/537.36")
+            val mbHeaders = super.headersBuilder()
                 .add("Origin", subDomain)
                 .add("Referer", "$subDomain/movies/$activeDetailPath?id=$sid&type=/movie/detail&detailSe=&detailEp=&lang=en")
                 .add("Accept", "application/json")
@@ -1000,7 +1001,7 @@ class MovieBox : Source() {
                             val streamId = s["id"]?.str ?: ""
                             val headers = Headers.Builder()
                                 .add("Referer", "https://movie-box.co/")
-                                .add("User-Agent", MOVIEBOX_APP_UA)
+                                .add("User-Agent", movieboxAppUa)
                                 .build()
 
                             val subTracks = mutableListOf<Track>()
@@ -1038,7 +1039,7 @@ class MovieBox : Source() {
                                 val headers = Headers.Builder()
                                     .add("Origin", subDomain)
                                     .add("Referer", "$subDomain/movies/$activeDetailPath?id=$sid&type=/movie/detail&detailSe=&detailEp=&lang=en")
-                                    .add("User-Agent", MOVIEBOX_APP_UA)
+                                    .add("User-Agent", movieboxAppUa)
                                     .apply {
                                         if (!signCookie.isNullOrBlank()) {
                                             add(signHeaderKey, signCookie)
@@ -1098,7 +1099,7 @@ class MovieBox : Source() {
             val res = obj["resolutions"]?.str ?: "Auto"
             val streamId = obj["id"]?.str ?: ""
             val headers = Headers.Builder()
-                .add("User-Agent", MOVIEBOX_APP_UA)
+                .add("User-Agent", movieboxAppUa)
                 .add("Referer", "https://moviebox.ph/")
                 .apply { if (!cleanCookie.isNullOrBlank()) add("Cookie", cleanCookie) }
                 .build()
@@ -1149,7 +1150,7 @@ class MovieBox : Source() {
         val langSuffix = getLangSuffix(lang)
 
         val fallbackHeaders = Headers.Builder()
-            .add("User-Agent", MOVIEBOX_APP_UA)
+            .add("User-Agent", movieboxAppUa)
             .add("Referer", "https://moviebox.ph/")
             .build()
 

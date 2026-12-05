@@ -21,7 +21,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -124,7 +123,6 @@ class DhakaFlix2(
             val parentFolder = if (url.contains("/")) url.substringBeforeLast("/") + "/" else baseUrl
 
             val imageHeaders = request.headers.newBuilder()
-                .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36")
                 .set("Referer", parentFolder)
                 .build()
 
@@ -188,9 +186,6 @@ class DhakaFlix2(
 
     private val searchCache = mutableMapOf<String, List<SAnime>>()
     private val cacheTime = mutableMapOf<String, Long>()
-
-    override fun headersBuilder() = super.headersBuilder()
-        .add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36")
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         EditTextPreference(screen.context).apply {

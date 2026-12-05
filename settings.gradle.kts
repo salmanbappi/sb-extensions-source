@@ -2,11 +2,38 @@
 
 pluginManagement {
     includeBuild("gradle/build-logic")
+    resolutionStrategy {
+        eachPlugin {
+            if (requested.id.id == "com.diffplug.spotless") {
+                useModule("com.diffplug.spotless:spotless-plugin-gradle:${requested.version}")
+            }
+        }
+    }
     repositories {
-        google()
-        mavenCentral()
-        gradlePluginPortal()
-        maven(url = "https://www.jitpack.io")
+        google {
+            content {
+                excludeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264)(\\..*)?")
+            }
+        }
+        maven(url = "https://maven-central.storage-download.googleapis.com/maven2") {
+            content {
+                excludeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264)(\\..*)?")
+            }
+        }
+        maven(url = "https://plugins.gradle.org/m2/") {
+            metadataSources {
+                mavenPom()
+                artifact()
+            }
+            content {
+                excludeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264)(\\..*)?")
+            }
+        }
+        maven(url = "https://www.jitpack.io") {
+            content {
+                includeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264)(\\..*)?")
+            }
+        }
     }
 }
 
@@ -20,15 +47,27 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     @Suppress("UnstableApiUsage")
     repositories {
-        google()
-        mavenCentral()
-        maven(url = "https://www.jitpack.io")
+        google {
+            content {
+                excludeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264)(\\..*)?")
+            }
+        }
+        maven(url = "https://maven-central.storage-download.googleapis.com/maven2") {
+            content {
+                excludeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264)(\\..*)?")
+            }
+        }
+        maven(url = "https://www.jitpack.io") {
+            content {
+                includeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264)(\\..*)?")
+            }
+        }
     }
 }
 
 enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
 
-rootProject.name = "AniZen-Extensions"
+rootProject.name = "Yuzono-Anime"
 
 /**
  * Add or remove modules to load as needed for local development here.
@@ -40,6 +79,8 @@ loadAllIndividualExtensions()
  * ===================================== COMMON CONFIGURATION ======================================
  */
 include(":core")
+include(":extensions-lib")
+include(":compiler")
 
 // Load all modules under /lib
 File(rootDir, "lib").eachDir { include("lib:${it.name}") }

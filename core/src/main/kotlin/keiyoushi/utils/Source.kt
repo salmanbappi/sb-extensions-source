@@ -5,22 +5,18 @@ import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
+import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
-import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.model.Hoster
-import eu.kanade.tachiyomi.animesource.model.AnimesPage
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import okhttp3.Request
 import okhttp3.Response
 import uy.kohesive.injekt.injectLazy
-import kotlin.getValue
 
+@Deprecated("Use keiyoushi.source.AniSource, which runs on both Anikku and Animiru")
 abstract class Source :
     AnimeHttpSource(),
     ConfigurableAnimeSource {
@@ -30,7 +26,9 @@ abstract class Source :
 
     open val json: Json by injectLazy()
 
-    val preferences: SharedPreferences by getPreferencesLazy { migration }
+    // Invoked inside the lambda: passing `migration` itself would read it in this constructor,
+    // before a subclass has initialized its override
+    val preferences: SharedPreferences by getPreferencesLazy { migration() }
 
     protected val handler by lazy { Handler(Looper.getMainLooper()) }
 
@@ -40,46 +38,30 @@ abstract class Source :
         }
     }
 
-    // TODO: Remove with ext lib 16
-    override fun popularAnimeRequest(page: Int): Request = throw UnsupportedOperationException()
-    override fun popularAnimeParse(response: Response): AnimesPage = throw UnsupportedOperationException()
-    override fun latestUpdatesRequest(page: Int): Request = throw UnsupportedOperationException()
-    override fun latestUpdatesParse(response: Response): AnimesPage = throw UnsupportedOperationException()
+    // A concrete default, so code generated for a `source { }` mirror or custom URL can call super
+    override fun setupPreferenceScreen(screen: PreferenceScreen) {}
+
+    override fun popularAnimeRequest(page: Int) = throw UnsupportedOperationException()
+    override fun popularAnimeParse(response: Response) = throw UnsupportedOperationException()
+    override fun latestUpdatesRequest(page: Int) = throw UnsupportedOperationException()
+    override fun latestUpdatesParse(response: Response) = throw UnsupportedOperationException()
     override fun searchAnimeRequest(
         page: Int,
         query: String,
         filters: AnimeFilterList,
-    ): Request = throw UnsupportedOperationException()
-    override fun searchAnimeParse(response: Response): AnimesPage = throw UnsupportedOperationException()
-    override fun animeDetailsRequest(anime: SAnime): Request = throw UnsupportedOperationException()
-    override fun animeDetailsParse(response: Response): SAnime = throw UnsupportedOperationException()
-    override fun episodeListRequest(anime: SAnime): Request = throw UnsupportedOperationException()
-    override fun episodeListParse(response: Response): List<SEpisode> = throw UnsupportedOperationException()
-
-    override fun seasonListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
-    override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException()
-
-    open fun videoListRequest(episode: SEpisode): Request = throw UnsupportedOperationException()
-    open fun videoListParse(response: Response): List<Video> = throw UnsupportedOperationException()
-
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
-        return listOf(Hoster(hosterName = "Default", hosterUrl = episode.url))
-    }
-
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
-        val episode = SEpisode.create().apply {
-            url = hoster.hosterUrl
-        }
-        return getVideoList(episode)
-    }
-
-    open suspend fun getVideoList(episode: SEpisode): List<Video> {
-        val request = videoListRequest(episode)
-        val response = client.newCall(request).await()
-        return videoListParse(response)
-    }
-
-    override suspend fun resolveVideo(video: Video): Video = video
-
-    private suspend fun okhttp3.Call.await(): Response = withContext(Dispatchers.IO) { execute() }
+    ) = throw UnsupportedOperationException()
+    override fun searchAnimeParse(response: Response) = throw UnsupportedOperationException()
+    override fun animeDetailsRequest(anime: SAnime) = throw UnsupportedOperationException()
+    override fun animeDetailsParse(response: Response) = throw UnsupportedOperationException()
+    override fun episodeListRequest(anime: SAnime) = throw UnsupportedOperationException()
+    override fun episodeListParse(response: Response) = throw UnsupportedOperationException()
+    override fun seasonListRequest(anime: SAnime) = throw UnsupportedOperationException()
+    override fun seasonListParse(response: Response) = throw UnsupportedOperationException()
+    override fun hosterListRequest(episode: SEpisode) = throw UnsupportedOperationException()
+    override fun hosterListParse(response: Response) = throw UnsupportedOperationException()
+    override fun videoListRequest(hoster: Hoster) = throw UnsupportedOperationException()
+    override fun videoListParse(
+        response: Response,
+        hoster: Hoster,
+    ) = throw UnsupportedOperationException()
 }

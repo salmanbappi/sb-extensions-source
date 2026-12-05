@@ -16,3 +16,5 @@ __pycache__/
 *.pyc
 scratch/
 /scripts/
+AGENT.md
+AGENTS.md

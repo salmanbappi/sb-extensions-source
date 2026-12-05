@@ -1,6 +1,5 @@
 package eu.kanade.tachiyomi.animeextension.en.reanime
 
-import android.util.Log
 import fi.iki.elonen.NanoHTTPD
 import fi.iki.elonen.NanoHTTPD.IHTTPSession
 import fi.iki.elonen.NanoHTTPD.Response
@@ -262,7 +261,6 @@ class FlixProxyServer(
             } catch (e: java.net.SocketTimeoutException) {
                 attempt++
                 if (attempt >= 3) throw e
-                Log.w("ReAnime", "Manifest timeout, retrying... (Attempt $attempt/3)")
             }
         }
 

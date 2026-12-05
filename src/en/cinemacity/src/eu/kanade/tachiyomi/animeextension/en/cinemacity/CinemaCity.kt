@@ -39,7 +39,7 @@ class CinemaCity : Source() {
     override val supportsLatest = true
 
     private val defaultUserAgentString by lazy {
-        runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull() ?: DEFAULT_USER_AGENT
+        runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull() ?: CloudflareInterceptor.DEFAULT_USER_AGENT
     }
 
     override val client: OkHttpClient by lazy {
@@ -64,10 +64,13 @@ class CinemaCity : Source() {
 
     override fun headersBuilder(): Headers.Builder {
         val customUa = preferences.getString(PREF_USER_AGENT_KEY, "")?.trim()
-        val userAgent = if (!customUa.isNullOrBlank()) customUa else defaultUserAgentString
 
         return super.headersBuilder()
-            .add("User-Agent", userAgent)
+            .apply {
+                if (!customUa.isNullOrBlank()) {
+                    set("User-Agent", customUa)
+                }
+            }
             .add("Referer", "$baseUrl/")
     }
 
@@ -458,6 +461,5 @@ class CinemaCity : Source() {
         private const val PREF_QUALITY_DEFAULT = "1080p"
 
         private const val PREF_USER_AGENT_KEY = "pref_user_agent"
-        private const val DEFAULT_USER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Mobile Safari/537.36"
     }
 }

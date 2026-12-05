@@ -2,7 +2,6 @@ package eu.kanade.tachiyomi.animeextension.en.aniwave
 
 import android.content.SharedPreferences
 import android.util.Base64
-import android.util.Log
 import androidx.preference.ListPreference
 import androidx.preference.MultiSelectListPreference
 import androidx.preference.PreferenceScreen
@@ -438,7 +437,7 @@ class AniWave : Source() {
 
     // ============================== Related ===============================
 
-    fun relatedAnimeListRequest(anime: SAnime): Request {
+    override fun relatedAnimeListRequest(anime: SAnime): Request {
         val animeUrl = anime.url.substringBefore("#")
         val animeId = anime.url.substringAfter("#", "")
         return if (animeId.isNotEmpty()) {
@@ -449,7 +448,7 @@ class AniWave : Source() {
         }
     }
 
-    fun relatedAnimeListParse(response: Response): List<SAnime> {
+    override fun relatedAnimeListParse(response: Response): List<SAnime> {
         return try {
             val document = response.asJsoup()
             val currentAnimePath = response.request.url.encodedPath
@@ -503,7 +502,6 @@ class AniWave : Source() {
             }
             resultList
         } catch (e: Exception) {
-            Log.e("AniWave", "Failed to parse related anime", e)
             emptyList()
         }
     }
@@ -553,7 +551,6 @@ class AniWave : Source() {
                 .map { episodeFromElement(it, animeUrl) }
                 .reversed()
         } catch (e: Exception) {
-            Log.e("AniWave", "Failed to parse episodes: ${e.message}")
             emptyList()
         }
     }
@@ -622,7 +619,6 @@ class AniWave : Source() {
         val document = try {
             response.parseAs<ResultResponse>().toDocument()
         } catch (e: Exception) {
-            Log.e("AniWave", "Failed to parse hoster list: ${e.message}")
             return emptyList()
         }
 
@@ -668,7 +664,6 @@ class AniWave : Source() {
             }
             videos.sortHosterVideos()
         } catch (e: Exception) {
-            Log.e("AniWave", "Failed to parse hoster payload: ${e.message}")
             emptyList()
         }
     }
@@ -979,7 +974,6 @@ class AniWave : Source() {
                 }.apply()
             }
         } catch (e: Exception) {
-            Log.e("AniWave", "Failed to clear old prefs", e)
         }
         return this
     }

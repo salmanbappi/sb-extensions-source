@@ -1,7 +1,5 @@
 package eu.kanade.tachiyomi.animeextension.bn.basplay
 
-import android.app.Application
-import android.content.SharedPreferences
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
@@ -13,25 +11,17 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
 import extensions.utils.Source
-import extensions.utils.get
+import keiyoushi.utils.parseAs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.OkHttpClient
-import okhttp3.Response
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
-import java.io.IOException
 import java.net.URLEncoder
 
 class BasPlay :
@@ -43,15 +33,6 @@ class BasPlay :
     override val lang = "bn"
     override val supportsLatest = true
     override val id: Long = 5181466391484419847L
-
-    override val client: OkHttpClient = network.client.newBuilder()
-        .addInterceptor { chain ->
-            val request = chain.request().newBuilder()
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-                .build()
-            chain.proceed(request)
-        }
-        .build()
 
     private val cursorCache = mutableMapOf<Int, String>()
 
@@ -71,7 +52,7 @@ class BasPlay :
             val url = "$baseUrl/fetch_more.php?cursor=$cursor"
             val response = client.newCall(GET(url).newBuilder().addHeader("X-Requested-With", "fetch").build()).execute()
             try {
-                val jsonObject = json.decodeFromString<JsonObject>(response.body.string())
+                val jsonObject = response.parseAs<JsonObject>()
                 val html = jsonObject["html"]?.jsonPrimitive?.content ?: ""
                 val nextCursor = jsonObject["next_cursor"]?.jsonPrimitive?.contentOrNull
                 if (!nextCursor.isNullOrBlank()) cursorCache[page + 1] = nextCursor
