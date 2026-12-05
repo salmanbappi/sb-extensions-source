@@ -29,6 +29,7 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import extensions.utils.Source
+import keiyoushi.annotation.AnimiruOnly
 import keiyoushi.network.get
 import keiyoushi.source.model.VideoThumbnails
 import kotlinx.coroutines.Dispatchers
@@ -697,6 +698,7 @@ class Animex : Source() {
     @Volatile
     private var imageTileHeaders = emptyMap<String, Headers>()
 
+    @AnimiruOnly
     override suspend fun getVideoThumbnails(video: Video): ThumbnailInfo? {
         val internal = video.internalData
         if (!internal.startsWith(THUMBNAILS_PREFIX)) return null
@@ -710,6 +712,7 @@ class Animex : Source() {
         )
     }
 
+    @AnimiruOnly
     override suspend fun getImageTile(url: String): Bitmap? {
         val tileHeaders = imageTileHeaders[url] ?: headers
         return client.get(url, tileHeaders).use { BitmapFactory.decodeStream(it.body.byteStream()) }

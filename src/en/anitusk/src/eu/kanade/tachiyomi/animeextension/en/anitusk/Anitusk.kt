@@ -22,6 +22,7 @@ import eu.kanade.tachiyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import extensions.utils.Source
+import keiyoushi.annotation.AnimiruOnly
 import keiyoushi.network.get
 import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.addListPreference
@@ -675,6 +676,7 @@ class Anitusk :
     @Volatile
     private var imageTileHeaders = emptyMap<String, Headers>()
 
+    @AnimiruOnly
     override suspend fun getVideoThumbnails(video: Video): ThumbnailInfo? {
         val internal = video.internalData
         if (!internal.startsWith(THUMBNAILS_PREFIX)) return null
@@ -688,6 +690,7 @@ class Anitusk :
         )
     }
 
+    @AnimiruOnly
     override suspend fun getImageTile(url: String): Bitmap? {
         val tileHeaders = imageTileHeaders[url] ?: headers
         return client.get(url, tileHeaders).use { BitmapFactory.decodeStream(it.body.byteStream()) }

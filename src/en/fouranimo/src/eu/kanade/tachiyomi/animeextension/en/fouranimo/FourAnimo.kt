@@ -17,6 +17,7 @@ import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import extensions.utils.Source
+import extensions.utils.asJsoup
 import keiyoushi.annotation.AnimiruOnly
 import keiyoushi.network.get
 import keiyoushi.source.model.VideoThumbnails
@@ -399,6 +400,7 @@ class FourAnimo : Source() {
         )
     }
 
+    @AnimiruOnly
     override suspend fun getImageTile(url: String): Bitmap? {
         val tileHeaders = imageTileHeaders[url] ?: headers
         return network.client.get(url, tileHeaders).use { BitmapFactory.decodeStream(it.body.byteStream()) }
