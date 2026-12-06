@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "DhakaFlix 2"
     className = "DhakaFlixFactory"
-    versionCode = 1229
+    versionCode = 1230
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -15,8 +15,4 @@ yuzono {
         lang = "bn"
         baseUrl = "http://172.16.50.10"
     }
-}
-
-dependencies {
-    implementation(libs.coroutines.core)
 }
