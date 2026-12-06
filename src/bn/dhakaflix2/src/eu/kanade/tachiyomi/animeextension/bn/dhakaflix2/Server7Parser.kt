@@ -39,8 +39,12 @@ object Server7Parser {
 
             val anime = SAnime.create().apply {
                 this.title = title
-                val finalHref = if (href.endsWith("/") || isFolder) (if (href.endsWith("/")) href else "$href/") else href
-                this.url = "$hostUrl$finalHref"
+                val rawUrl = when {
+                    href.startsWith("http://") || href.startsWith("https://") -> href
+                    href.startsWith("/") -> "$hostUrl$href"
+                    else -> "$hostUrl/$href"
+                }
+                this.url = if (isFolder && !rawUrl.endsWith("/")) "$rawUrl/" else rawUrl
                 // Only set thumbnail for folders, files will use TMDb enrichment if enabled
                 this.thumbnail_url = if (this.url.endsWith("/")) (this.url + "a_AL_.jpg").replace(" ", "%20").replace("&", "%26") else ""
             }

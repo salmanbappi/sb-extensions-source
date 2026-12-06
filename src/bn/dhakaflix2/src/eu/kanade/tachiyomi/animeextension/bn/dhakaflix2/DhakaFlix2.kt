@@ -86,9 +86,10 @@ private val COVER_NAME_REGEX = Regex(
     """(?i)(?:a_al|000|a_vl|a11|a_v1|a\._v1|a0_al|a06|a07|a607|aer|url|a22|aal|a20|ater|a08|images|age|a00|a720|alg|ar2|a606|aster|aer2|a_a1|a18|av1|aull|a608|a01|a\._al|00|aver|a04|aurl|a19|a5_al|axlg|mv5bz|a02|a14|a15|a-1|aer3|aad|a10|a-2|ane|aon|a00_|arl|aoster|a13|a9_al|mv5z|arge|aan|a03|a1|aer4|ar3|ae|aes|a09|a014|aed|aie|a16|a80|a2|a015|url1|aay|a50|aer1|anz|a24|ad|ar4|a500|a88|ang|a_3|a00_al|a918|a68|iko|aoad|a40|download|a_hq|a-3|and|azz|aaer|a39|a801|a0_vl|a4e|afull|poster|cover)""",
 )
 
-private val IP_HTTP_REGEX = Regex("""(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\s*http""")
+private val IP_HTTP_REGEX = Regex("""(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\s*https?(?=/|$)""")
 private val DOUBLE_PROTOCOL_REGEX = Regex("""http(s)?://http(s)?://""")
 private val MULTI_SLASH_REGEX = Regex("""(?<!:)/{2,}""")
+private val BARE_IP_REGEX = Regex("""^\d{1,3}(?:\.\d{1,3}){3}(?:[:/]|$)""")
 
 private val FILE_EXT_REGEX = Regex("""\.(mkv|mp4|avi|flv)$""", RegexOption.IGNORE_CASE)
 private val SEPARATOR_REGEX = Regex("""[._]""", RegexOption.IGNORE_CASE)
@@ -222,7 +223,29 @@ class DhakaFlix2(
 
     private fun fixUrl(url: String): String {
         if (url.isBlank()) return url
-        val u = url.trim()
+        var u = url.trim()
+
+        while (DOUBLE_PROTOCOL_REGEX.containsMatchIn(u)) {
+            u = DOUBLE_PROTOCOL_REGEX.replace(u, "http$2://")
+        }
+
+        val queryStart = u.indexOf('?').let { if (it == -1) u.length else it }
+        val pathPart = u.substring(0, queryStart)
+        val embeddedIdx = maxOf(
+            pathPart.lastIndexOf("http://"),
+            pathPart.lastIndexOf("https://"),
+        )
+        if (embeddedIdx > 0) {
+            u = u.substring(embeddedIdx)
+        }
+
+        u = IP_HTTP_REGEX.replace(u, "$1")
+        if (u.startsWith("//")) {
+            u = "http:$u"
+        } else if (!u.startsWith("http://") && !u.startsWith("https://") && BARE_IP_REGEX.containsMatchIn(u)) {
+            u = "http://$u"
+        }
+        u = MULTI_SLASH_REGEX.replace(u, "/")
 
         val sb = StringBuilder()
         for (c in u) {
@@ -479,8 +502,12 @@ class DhakaFlix2(
 
                 val anime = SAnime.create().apply {
                     this.title = title
-                    val finalHref = if (href.startsWith("/")) href else "/$href"
-                    this.url = "$baseUrl$finalHref"
+                    val rawUrl = when {
+                        href.startsWith("http://") || href.startsWith("https://") -> href
+                        href.startsWith("/") -> "$baseUrl$href"
+                        else -> "$baseUrl/$href"
+                    }
+                    this.url = fixUrl(rawUrl)
                     this.thumbnail_url = if (this.url.endsWith("/")) getFolderThumb(this.url) else ""
                 }
                 results.add(anime)
@@ -741,7 +768,7 @@ class DhakaFlix2(
             val titleElement = element.selectFirst("h5") ?: return@mapNotNull null
             val rawName = titleElement.ownText()
             val name = rawName.split("&nbsp;", "\u00A0").first().trim()
-            val url = titleElement.selectFirst("a")?.attr("abs:href") ?: ""
+            val url = fixUrl(titleElement.selectFirst("a")?.attr("abs:href").orEmpty())
             val q = element.selectFirst("h5 .badge-fill")?.text()?.let {
                 Regex("""(\d+\.\d+ [GM]B|\d+ [GM]B).*""").replace(it, "$1")
             } ?: ""
@@ -752,7 +779,12 @@ class DhakaFlix2(
     }
 
     private fun getMovieMedia(document: Document): List<SEpisode> {
-        val url = document.select("div.col-md-12 a.btn, .movie-buttons a, a[href*=/m/lazyload/], a[href*=/s/lazyload/], .download-link a").lastOrNull()?.attr("abs:href")?.replace(" ", "%20") ?: ""
+        val url = fixUrl(
+            document.select("div.col-md-12 a.btn, .movie-buttons a, a[href*=/m/lazyload/], a[href*=/s/lazyload/], .download-link a")
+                .lastOrNull()
+                ?.attr("abs:href")
+                .orEmpty(),
+        )
         val q = document.select(".badge-wrapper .badge-fill").lastOrNull()?.text()?.replace("|", "")?.trim() ?: ""
         return listOf(
             SEpisode.create().apply {
@@ -770,7 +802,7 @@ class DhakaFlix2(
     private suspend fun parseDir(url: String, depth: Int, initialDoc: Document? = null): List<SEpisode> {
         if (depth < 0) return emptyList()
         val doc = initialDoc ?: try {
-            client.newCall(GET(url, headers)).execute().asJsoup()
+            client.newCall(GET(fixUrl(url), headers)).execute().asJsoup()
         } catch (e: Exception) {
             return emptyList()
         }
@@ -781,7 +813,7 @@ class DhakaFlix2(
             val href = element.attr("href")
             val text = element.text().trim()
             if (href.contains("..") || href.startsWith("?") || isIgnored(text)) return@forEach
-            val absUrl = currentHttpUrl.resolve(href)?.toString() ?: return@forEach
+            val absUrl = fixUrl(currentHttpUrl.resolve(href)?.toString() ?: return@forEach)
             if (isVideoFile(href)) {
                 fileEpisodes.add(
                     SEpisode.create().apply {

@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "DhakaFlix 2"
     className = "DhakaFlixFactory"
-    versionCode = 1228
+    versionCode = 1229
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
