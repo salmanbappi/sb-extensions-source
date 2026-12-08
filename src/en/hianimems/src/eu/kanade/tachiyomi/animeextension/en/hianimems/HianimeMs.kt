@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.FetchType
@@ -30,6 +31,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -90,16 +92,49 @@ class HianimeMs : Source() {
     // =============================== Search ===============================
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val url = if (query.isNotBlank()) {
-            val encodedQuery = URLEncoder.encode(query, "UTF-8")
-            "$baseUrl/search?keyword=$encodedQuery&page=$page"
+            "$baseUrl/search".toHttpUrl().newBuilder()
+                .addQueryParameter("keyword", query)
+                .addQueryParameter("page", page.toString())
+                .build()
+                .toString()
         } else {
-            "$baseUrl/browse?page=$page"
+            buildBrowseUrl(page, filters)
         }
         val response = client.newCall(GET(url, headers)).execute()
         return parseAnimeListPage(response)
     }
 
-    override fun getFilterList(): AnimeFilterList = AnimeFilterList()
+    private fun buildBrowseUrl(page: Int, filters: AnimeFilterList): String {
+        val urlBuilder = "$baseUrl/browse".toHttpUrl().newBuilder()
+            .addQueryParameter("page", page.toString())
+
+        filters.forEach { filter ->
+            when (filter) {
+                is Filters.UriPartFilter -> filter.toUriPart().takeIf { it.isNotBlank() }?.let {
+                    urlBuilder.addQueryParameter(filter.queryParam, it)
+                }
+                is Filters.GenreFilter -> filter.getSelectedValues().forEach { genre ->
+                    urlBuilder.addQueryParameter("genres[]", genre)
+                }
+                else -> Unit
+            }
+        }
+
+        return urlBuilder.build().toString()
+    }
+
+    override fun getFilterList(): AnimeFilterList = AnimeFilterList(
+        AnimeFilter.Header("Note: Filters are ignored when searching by keyword"),
+        Filters.SortFilter(),
+        Filters.TypeFilter(),
+        Filters.StatusFilter(),
+        Filters.SeasonFilter(),
+        Filters.YearFilter(),
+        Filters.ScoreFilter(),
+        Filters.LanguageFilter(),
+        Filters.AgeFilter(),
+        Filters.GenreFilter(),
+    )
 
     private fun parseAnimeListPage(response: Response): AnimesPage {
         val doc = response.asJsoup()

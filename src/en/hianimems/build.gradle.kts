@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "HiAnime (ms)"
     className = "HianimeMs"
-    versionCode = 5
+    versionCode = 6
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
