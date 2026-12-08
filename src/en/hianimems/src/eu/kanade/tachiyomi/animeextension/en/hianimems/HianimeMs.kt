@@ -113,9 +113,11 @@ class HianimeMs : Source() {
                 is Filters.UriPartFilter -> filter.toUriPart().takeIf { it.isNotBlank() }?.let {
                     urlBuilder.addQueryParameter(filter.queryParam, it)
                 }
+
                 is Filters.GenreFilter -> filter.getSelectedValues().forEach { genre ->
                     urlBuilder.addQueryParameter("genres[]", genre)
                 }
+
                 else -> Unit
             }
         }
