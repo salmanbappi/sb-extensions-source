@@ -910,6 +910,77 @@ class AV1Encodes : Source() {
                     doc = client.newCall(GET(downloadPageUrl, pageHeaders, cache = CacheControl.FORCE_NETWORK)).awaitSuccess().useAsJsoup()
                 }
 
+                "loading" -> {
+                    val linksPath = doc.selectFirst("#main-content[data-links-url]")?.attr("data-links-url")
+                    val linksUrl = resolveUrl(linksPath, doc.location())
+                        ?: throw IOException("The download links endpoint is missing.")
+                    var adsOk = doc.selectFirst("#main-content[data-ad-check-key]")
+                        ?.attr("data-ad-check-key")?.isNotBlank() == true
+                    var shouldReload = false
+                    while (true) {
+                        val body = FormBody.Builder().apply {
+                            if (adsOk) add("ads_ok", "1")
+                        }.build()
+                        val response = client.newCall(
+                            POST(
+                                linksUrl,
+                                pageHeaders.newBuilder()
+                                    .set("Accept", "application/json")
+                                    .set("Referer", downloadPageUrl)
+                                    .set("Origin", baseUrl)
+                                    .set("Sec-Fetch-Dest", "empty")
+                                    .set("Sec-Fetch-Mode", "cors")
+                                    .build(),
+                                body,
+                            ),
+                        ).await()
+                        if (response.code == 429) {
+                            response.close()
+                            throw IOException("Too many requests. Please wait a minute, then retry.")
+                        }
+                        if (!response.isSuccessful) {
+                            val code = response.code
+                            response.close()
+                            throw IOException("HTTP error $code")
+                        }
+                        val links = response.bodyString().parseAs<DownloadLinksResponse>()
+                        when (links.state) {
+                            "ready" -> {
+                                links.playerHtml?.takeIf { it.isNotBlank() }?.let { html ->
+                                    doc.selectFirst(".dl-watch")?.prepend(html) ?: doc.body().append(html)
+                                }
+                                links.detailsHtml?.takeIf { it.isNotBlank() }?.let { html ->
+                                    doc.selectFirst(".dl-side")?.prepend(html) ?: doc.body().append(html)
+                                }
+                                return doc
+                            }
+                            "preparing" -> {
+                                if (++reloads > MAX_PREPARE_RELOADS) {
+                                    throw IOException("The website is still preparing this video. Please retry shortly.")
+                                }
+                                delay(DOWNLOAD_PREPARE_DELAY_MS)
+                            }
+                            "adcheck" -> {
+                                if (++adChecks > MAX_ADCHECK_SUBMITS) {
+                                    throw IOException("The download verification failed. Allow website cookies in WebView and retry.")
+                                }
+                                if (!adsOk) {
+                                    adsOk = true
+                                } else {
+                                    shouldReload = true
+                                    break
+                                }
+                            }
+                            "human_check" -> throw IOException("Website verification required. Open the episode in WebView, complete verification, then retry.")
+                            else -> throw IOException(links.message ?: "The website could not prepare this video.")
+                        }
+                    }
+                    if (shouldReload) {
+                        doc = client.newCall(GET(downloadPageUrl, pageHeaders, cache = CacheControl.FORCE_NETWORK))
+                            .awaitSuccess().useAsJsoup()
+                    }
+                }
+
                 "adblock", "error" -> throw IOException(doc.selectFirst("#error-message")?.text() ?: "The website could not prepare this video.")
 
                 else -> return doc

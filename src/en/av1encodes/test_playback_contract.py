@@ -97,6 +97,13 @@ class PlaybackContractTests(unittest.TestCase):
         self.assertIn('val token: String? = null', MODELS)
         self.assertIn("parseAs<Av1TokenResponseDto>()", SOURCE)
 
+    def test_loading_state_fetches_download_links_via_post(self):
+        body = function("loadDownloadPage")
+        self.assertIn('"loading" ->', body)
+        self.assertIn("#main-content[data-links-url]", body)
+        self.assertIn("parseAs<DownloadLinksResponse>()", body)
+        self.assertIn("data class DownloadLinksResponse", MODELS)
+
 
 if __name__ == "__main__":
     unittest.main()

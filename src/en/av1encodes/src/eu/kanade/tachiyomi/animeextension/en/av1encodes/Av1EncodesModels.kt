@@ -69,3 +69,11 @@ internal data class EpisodeItem(
     // May already contain the resolved DDL links – use as a fast path in getVideoList.
     @SerialName("ddl") val ddl: DdlResponse? = null,
 )
+
+@Serializable
+internal data class DownloadLinksResponse(
+    @SerialName("state") val state: String? = null,
+    @SerialName("message") val message: String? = null,
+    @SerialName("player_html") val playerHtml: String? = null,
+    @SerialName("details_html") val detailsHtml: String? = null,
+)
