@@ -954,12 +954,14 @@ class AV1Encodes : Source() {
                                 }
                                 return doc
                             }
+
                             "preparing" -> {
                                 if (++reloads > MAX_PREPARE_RELOADS) {
                                     throw IOException("The website is still preparing this video. Please retry shortly.")
                                 }
                                 delay(DOWNLOAD_PREPARE_DELAY_MS)
                             }
+
                             "adcheck" -> {
                                 if (++adChecks > MAX_ADCHECK_SUBMITS) {
                                     throw IOException("The download verification failed. Allow website cookies in WebView and retry.")
@@ -971,7 +973,9 @@ class AV1Encodes : Source() {
                                     break
                                 }
                             }
+
                             "human_check" -> throw IOException("Website verification required. Open the episode in WebView, complete verification, then retry.")
+
                             else -> throw IOException(links.message ?: "The website could not prepare this video.")
                         }
                     }
