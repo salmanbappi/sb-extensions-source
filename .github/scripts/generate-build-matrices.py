@@ -36,7 +36,7 @@ def get_dependencies_from_dir(directory: Path) -> set[str]:
                 content = filepath.read_text(encoding="utf-8")
                 for match in re.findall(r"project\(\s*['\"]([^'\"]+)['\"]\s*\)", content):
                     dependencies.add(match)
-                for match in re.findall(r"""(?:ext\.)?themePkg\s*=\s*['"]([^'"]+)['"]""", content):
+                for match in re.findall(r"""(?:(?:ext\.)?themePkg|theme)\s*=\s*['"]([^'"]+)['"]""", content):
                     dependencies.add(f":lib-multisrc:{match}")
             except Exception:
                 pass

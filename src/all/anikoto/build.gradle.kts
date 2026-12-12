@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "Anikoto"
     className = "Anikoto"
-    versionCode = 65
+    versionCode = 66
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
     theme = "anikototheme"

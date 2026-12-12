@@ -8,7 +8,7 @@ import subprocess
 import sys
 from collections import deque # Add this import
 
-VERSION_REGEX = re.compile(r"(?m)^(?![ \t]*//)(.*?(?:extVersionCode|overrideVersionCode|baseVersionCode)\s*=\s*)(\d+)")
+VERSION_REGEX = re.compile(r"(?m)^(?![ \t]*//)(.*?(?:extVersionCode|overrideVersionCode|baseVersionCode|versionCode)\s*=\s*)(\d+)")
 BUMPED_FILES: list[Path] = []
 
 def has_match(query: str, file: Path) -> tuple[Path, bool]:
@@ -19,7 +19,7 @@ def has_match(query: str, file: Path) -> tuple[Path, bool]:
             return (file, bool(re.search(pattern, content)))
         if query.startswith("themePkg:"):
             theme = query.split(":", 1)[1]
-            pattern = rf"""(?:ext\.)?themePkg\s*=\s*['"]{re.escape(theme)}['"]"""
+            pattern = rf"""(?:(?:ext\.)?themePkg|theme)\s*=\s*['"]{re.escape(theme)}['"]"""
             return (file, bool(re.search(pattern, content)))
         return (file, query in content)
     except Exception:
@@ -37,7 +37,10 @@ def find_libs_with_match(query: str, lib_name_regex: re.Pattern) -> list[str]:
         return [match.group(1) for match in filter(None, (lib_name_regex.search(str(lib_path_obj)) for lib_path_obj in lib_path_list))]
 
 def find_files_with_match(query: str, include_multisrc: bool = True) -> list[Path]:
-    files = Path("src").glob("*/*/build.gradle")
+    files = itertools.chain(
+        Path("src").glob("*/*/build.gradle"),
+        Path("src").glob("*/*/build.gradle.kts"),
+    )
     if include_multisrc:
         files = itertools.chain(files, Path("lib-multisrc").glob("*/build.gradle.kts"))
 
