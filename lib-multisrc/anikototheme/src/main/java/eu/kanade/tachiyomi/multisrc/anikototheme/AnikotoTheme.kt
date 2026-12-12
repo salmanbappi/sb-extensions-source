@@ -733,7 +733,7 @@ abstract class AnikotoTheme : Source() {
         server.start()
         val proxyUrl = server.baseUrl
         logi("getHosterList: proxy started at $proxyUrl (prefetch=${server.prefetchCount}%)")
-        swapProxyServer(server)
+        registerProxyServer(server)
 
         logi("getHosterList: building Video objects (grouped by server)...")
         val linkedHashMap = mutableMapOf<String, MutableList<Video>>()
@@ -849,7 +849,7 @@ abstract class AnikotoTheme : Source() {
     override suspend fun getVideoList(hoster: Hoster): List<Video> = hoster.videoList ?: emptyList()
 
     override suspend fun resolveVideo(video: Video): Video {
-        activeProxyServer?.onQualitySwitch()
+        findProxyServer(video.videoUrl)?.onQualitySwitch()
         return video
     }
 
@@ -1535,15 +1535,25 @@ abstract class AnikotoTheme : Source() {
 
         private val HOSTER_PRIORITY = listOf("Kiwi-Stream", "VidCloud-1", "VidPlay-1", "Vidstream-2", "HD-1")
 
-        @Volatile
-        private var activeProxyServer: LocalProxyServer? = null
+        private const val MAX_ACTIVE_PROXIES = 3
+
+        private val activeProxyServers = ArrayDeque<LocalProxyServer>()
 
         @Synchronized
-        private fun swapProxyServer(newServer: LocalProxyServer): LocalProxyServer {
-            activeProxyServer?.let { runCatching { it.stop() } }
-            activeProxyServer = newServer
+        private fun registerProxyServer(newServer: LocalProxyServer): LocalProxyServer {
+            activeProxyServers.removeAll { !it.isRunning }
+            activeProxyServers.addLast(newServer)
+            while (activeProxyServers.size > MAX_ACTIVE_PROXIES) {
+                val oldest = activeProxyServers.removeFirst()
+                runCatching { oldest.stop() }
+            }
             return newServer
         }
+
+        @Synchronized
+        private fun findProxyServer(videoUrl: String): LocalProxyServer? =
+            activeProxyServers.lastOrNull { it.isRunning && videoUrl.startsWith("${it.baseUrl}/") }
+                ?: activeProxyServers.lastOrNull { it.isRunning }
     }
 }
 

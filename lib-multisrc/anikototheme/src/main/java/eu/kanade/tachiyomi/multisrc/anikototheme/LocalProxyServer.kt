@@ -49,8 +49,11 @@ class LocalProxyServer(
 
         /** Statuses that mean "the CDN wants a real browser" rather than a bad URL. */
         private val BROWSER_FALLBACK_CODES = setOf(403, 429, 503)
+
+        private val instanceCounter = AtomicLong(0L)
     }
 
+    private val instanceId = instanceCounter.incrementAndGet()
     private val fetchClient: OkHttpClient = client
 
     var prefetchCount: Int = 10
@@ -70,7 +73,7 @@ class LocalProxyServer(
         } catch (_: Exception) {
             File(System.getProperty("java.io.tmpdir") ?: "/tmp")
         }
-        File(baseDir, "anikoto_proxy_cache").apply { mkdirs() }
+        File(baseDir, "anikoto_proxy_cache/s_$instanceId").apply { mkdirs() }
     }
 
     private data class CachedSegment(
@@ -106,6 +109,9 @@ class LocalProxyServer(
 
     val baseUrl: String
         get() = "http://127.0.0.1:$port"
+
+    val isRunning: Boolean
+        get() = running.get()
 
     private fun logi(msg: String) = Log.i(TAG, msg)
     private fun logw(msg: String) = Log.w(TAG, msg)
@@ -212,6 +218,7 @@ class LocalProxyServer(
             runCatching { executor.shutdownNow() }
             reResolveStream = null
             clearCache()
+            runCatching { proxyCacheDir.delete() }
             fetching.clear()
             variantStates.clear()
             prefetchGeneration.incrementAndGet()
