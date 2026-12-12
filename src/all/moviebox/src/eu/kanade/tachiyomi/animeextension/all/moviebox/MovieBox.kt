@@ -22,6 +22,7 @@ import eu.kanade.tachiyomi.lib.episodemetadatafetcher.EpisodeMetadataFetcher
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import extensions.utils.Source
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -178,18 +179,27 @@ class MovieBox : Source() {
     }
 
     private val apiHosts = listOf(
+        "https://api3.aoneroom.com",
+        "https://api4sg.aoneroom.com",
+        "https://api6.aoneroom.com",
+        "https://api4.aoneroom.com",
+        "https://netfilm.world",
         "https://apig.inmoviebox.com",
         "https://api.inmoviebox.com",
-        "https://api-in.inmoviebox.com",
-        "https://api3.aoneroom.com",
-        "https://api6.aoneroom.com",
-        "https://api5.aoneroom.com",
-        "https://api4.aoneroom.com",
-        "https://api7.aoneroom.com",
-        "https://api4sg.aoneroom.com",
-        "https://netfilm.world",
-        "https://h5-api.aoneroom.com",
     )
+
+    @Volatile
+    private var lastWorkingHost: String? = null
+
+    private fun getOrderedCandidateHosts(): List<String> {
+        val preferredHost = getPreferredHost()
+        val sticky = lastWorkingHost
+        return buildList {
+            add(preferredHost)
+            if (!sticky.isNullOrBlank() && sticky != preferredHost) add(sticky)
+            apiHosts.forEach { if (it != preferredHost && it != sticky) add(it) }
+        }
+    }
 
     private val signingKeyDefault = "NzZpUmwwN3MweFNOOWpxbUVXQXQ3OUVCSlp1bElRSXNWNjRGWnIyTw=="
 
@@ -204,7 +214,7 @@ class MovieBox : Source() {
     // Cronet UA is served. Video and API requests must both carry this UA
     // (verified live 2026-09).
     private val movieboxAppUa =
-        "com.community.mbox.in/50020130 (Linux; U; Android 14; en_IN; SM-S918B; Build/UD1A.230803.041; Cronet/145.0.7582.0)"
+        "com.community.oneroom/50020130 (Linux; U; Android 14; en_IN; SM-S918B; Build/UD1A.230803.041; Cronet/145.0.7582.0)"
 
     private fun saveToken(token: String?) {
         if (!token.isNullOrBlank() && isTokenValid(token)) {
@@ -222,8 +232,7 @@ class MovieBox : Source() {
                 return saved!!
             }
 
-            val preferredHost = getPreferredHost()
-            val candidateHosts = listOf(preferredHost) + apiHosts.filter { it != preferredHost }
+            val candidateHosts = getOrderedCandidateHosts()
             for (host in candidateHosts) {
                 val url = "$host/wefeed-mobile-bff/tab/ranking-list?tabId=0&categoryType=4516404531735022304&page=1&perPage=1"
                 val request = GET(url, getApiHeaders(url, forceNoToken = true))
@@ -281,8 +290,8 @@ class MovieBox : Source() {
 
     private fun getClientInfo(): String = JsonObject(
         mapOf(
-            "package_name" to kotlinx.serialization.json.JsonPrimitive("com.community.mbox.in"),
-            "version_name" to kotlinx.serialization.json.JsonPrimitive("4.0.03.0920.03"),
+            "package_name" to kotlinx.serialization.json.JsonPrimitive("com.community.oneroom"),
+            "version_name" to kotlinx.serialization.json.JsonPrimitive("4.0.04.1127.03"),
             "version_code" to kotlinx.serialization.json.JsonPrimitive(50020130),
             "os" to kotlinx.serialization.json.JsonPrimitive("android"),
             "os_version" to kotlinx.serialization.json.JsonPrimitive("14"),
@@ -417,8 +426,7 @@ class MovieBox : Source() {
     }
 
     private fun safeGetJsonWithHeaders(urlPath: String, isPost: Boolean = false, bodyData: String? = null, token: String? = null, isDetails: Boolean = false, isPlayback: Boolean = false): Pair<JsonElement, Headers>? {
-        val preferredHost = getPreferredHost()
-        val candidateHosts = listOf(preferredHost) + apiHosts.filter { it != preferredHost }
+        val candidateHosts = getOrderedCandidateHosts()
         // Throttled-but-valid response kept as a last resort: if every host
         // reports cdnThrottleLevel=1 we still hand back something playable.
         var throttledFallback: Pair<JsonElement, Headers>? = null
@@ -443,7 +451,7 @@ class MovieBox : Source() {
             val url = host + adaptivePath
 
             // Signature rejection / key rotation: retry the same host once with
-            // the alternate signing key before moving to the next host.
+            // the alternate signing key only on auth/signature status codes.
             for (useAltKey in listOf(false, true)) {
                 val request = if (isPost) {
                     val body = bodyData.orEmpty().toRequestBody("application/json; charset=utf-8".toMediaType())
@@ -452,41 +460,54 @@ class MovieBox : Source() {
                     GET(url, getApiHeaders(url, token = token, isDetails = isDetails, isPlayback = isPlayback, useAltKey = useAltKey))
                 }
                 try {
-                    val response = client.newCall(request).execute()
-                    val body = response.body.string().trim()
-                    if (body.isEmpty() || body.contains("<html", ignoreCase = true) || !body.startsWith("{")) continue
-                    val jsonRes = json.parseToJsonElement(body)
-                    if (jsonRes.obj?.get("code")?.jsonPrimitive?.intOrNull != 0) continue
-                    if (isPlayback && urlPath.contains("play-info")) {
-                        val dataObj = jsonRes.obj?.get("data")?.obj
-                        val streams = dataObj?.get("streams")?.arr
-                        if (streams.isNullOrEmpty()) continue
-                        // Hosts report cdnThrottleLevel=1 when they front the
-                        // throttled sbcdn Edge-Cache CDN (~0.6 MB/s aggregate —
-                        // constant buffering) and 0 for the unthrottled
-                        // sacdn/CloudFront CDN (~6.7 MB/s). Prefer the fast
-                        // CDN; a throttled response is only a last resort.
-                        if (dataObj?.get("cdnThrottleLevel")?.jsonPrimitive?.intOrNull == 1) {
-                            if (throttledFallback == null) throttledFallback = Pair(jsonRes, response.headers)
+                    client.newCall(request).execute().use { response ->
+                        val code = response.code
+                        // Parameter error (e.g. invalid resource id): trying other hosts won't help.
+                        if (code == 400) return null
+                        // Auth/signature rejection: allow retry with alternate key.
+                        if (code == 401 || code == 403 || code == 407) {
                             continue
                         }
-                        // sacdn.hakunaymatata.com is a WORKING CDN: its URL is
-                        // derived from the stream's signCookie (CloudFront-Policy
-                        // resource) and plays fine with the full cookie + app UA
-                        // (verified live 2026-09). Only genuinely dead hosts
-                        // disqualify a response.
-                        val onlyBrokenCdn = streams.all {
-                            val u = it.obj?.get("url")?.str.orEmpty()
-                            val cookie = it.obj?.get("signCookie")?.str.orEmpty()
-                            val resolved = extractRealStreamUrl(u, cookie)
-                            resolved.contains("b164fbfb43477929") ||
-                                resolved.contains("macdn.aoneroom.com/other/")
+                        // Missing/unacceptable content on this host: move to next host without alt-key retry.
+                        if (code == 404 || code == 406) break
+
+                        val body = response.body.string().trim()
+                        if (body.isEmpty() || body.contains("<html", ignoreCase = true) || !body.startsWith("{")) break
+                        val jsonRes = json.parseToJsonElement(body)
+                        if (jsonRes.obj?.get("code")?.jsonPrimitive?.intOrNull != 0) break
+                        if (isPlayback && urlPath.contains("play-info")) {
+                            val dataObj = jsonRes.obj?.get("data")?.obj
+                            val streams = dataObj?.get("streams")?.arr
+                            if (streams.isNullOrEmpty()) break
+                            // Hosts report cdnThrottleLevel=1 when they front the
+                            // throttled sbcdn Edge-Cache CDN (~0.6 MB/s aggregate —
+                            // constant buffering) and 0 for the unthrottled
+                            // sacdn/CloudFront CDN (~6.7 MB/s). Prefer the fast
+                            // CDN; a throttled response is only a last resort.
+                            if (dataObj?.get("cdnThrottleLevel")?.jsonPrimitive?.intOrNull == 1) {
+                                if (throttledFallback == null) throttledFallback = Pair(jsonRes, response.headers)
+                                break
+                            }
+                            // sacdn.hakunaymatata.com is a WORKING CDN: its URL is
+                            // derived from the stream's signCookie (CloudFront-Policy
+                            // resource) and plays fine with the full cookie + app UA
+                            // (verified live 2026-09). Only genuinely dead hosts
+                            // disqualify a response.
+                            val onlyBrokenCdn = streams.all {
+                                val u = it.obj?.get("url")?.str.orEmpty()
+                                val cookie = it.obj?.get("signCookie")?.str.orEmpty()
+                                val resolved = extractRealStreamUrl(u, cookie)
+                                resolved.contains("b164fbfb43477929") ||
+                                    resolved.contains("macdn.aoneroom.com/other/")
+                            }
+                            if (onlyBrokenCdn) break
                         }
-                        if (onlyBrokenCdn) continue
+                        lastWorkingHost = host
+                        return Pair(jsonRes, response.headers)
                     }
-                    return Pair(jsonRes, response.headers)
-                } catch (e: Exception) {
-                    continue
+                } catch (_: Exception) {
+                    // Network/timeout failure on this host: move to the next host immediately.
+                    break
                 }
             }
         }
@@ -983,11 +1004,15 @@ class MovieBox : Source() {
             activeDetailPath = getDetailPathForSubject(sid)
         }
 
+        val captionCache = HashMap<String, List<Track>>()
+
         // 1. Try web/H5 play endpoint (matches CNCVerse MovieBoxProviderIN)
         if (activeDetailPath.isNotBlank()) {
             val subDomain = "https://movie-box.co"
             val mbUrl = "$subDomain/wefeed-h5api-bff/subject/play?subjectId=$sid&se=$se&ep=$ep&detailPath=$activeDetailPath&streamSignType=1&supportCodecs%5Bhevc%5D=1&supportCodecs%5Bh264%5D=1"
-            val token = getCachedToken()
+            val token = bearerToken?.takeIf { isTokenValid(it) }
+                ?: preferences.getString("moviebox_bearer_token", null)?.takeIf { isTokenValid(it) }
+                ?: ""
             val mbHeaders = super.headersBuilder()
                 .add("Origin", subDomain)
                 .add("Referer", "$subDomain/movies/$activeDetailPath?id=$sid&type=/movie/detail&detailSe=&detailEp=&lang=en")
@@ -1028,7 +1053,12 @@ class MovieBox : Source() {
 
                             val subTracks = mutableListOf<Track>()
                             if (streamId.isNotBlank()) {
-                                subTracks.addAll(fetchExternalCaptions(sid, streamId, se, ep, s["resourceId"]?.str))
+                                val resId = s["resourceId"]?.str
+                                val capKey = "$streamId|${resId.orEmpty()}"
+                                val cachedCaps = captionCache[capKey] ?: fetchExternalCaptions(sid, streamId, se, ep, resId).also {
+                                    captionCache[capKey] = it
+                                }
+                                subTracks.addAll(cachedCaps)
                             }
                             val distinctSubs = subTracks.distinctBy { it.url }
 
@@ -1072,7 +1102,12 @@ class MovieBox : Source() {
 
                                 val subTracks = mutableListOf<Track>()
                                 if (streamId.isNotBlank()) {
-                                    subTracks.addAll(fetchExternalCaptions(sid, streamId, se, ep, d["resourceId"]?.str))
+                                    val resId = d["resourceId"]?.str
+                                    val capKey = "$streamId|${resId.orEmpty()}"
+                                    val cachedCaps = captionCache[capKey] ?: fetchExternalCaptions(sid, streamId, se, ep, resId).also {
+                                        captionCache[capKey] = it
+                                    }
+                                    subTracks.addAll(cachedCaps)
                                 }
                                 val distinctSubs = subTracks.distinctBy { it.url }
 
@@ -1131,7 +1166,12 @@ class MovieBox : Source() {
             subtitleTracks.addAll(parseCaptionTracks(obj))
             if (streamId.isNotBlank()) {
                 val dataResourceId = dataObj?.get("resourceId")?.str
-                subtitleTracks.addAll(fetchExternalCaptions(sid, streamId, se, ep, obj["resourceId"]?.str ?: dataResourceId))
+                val resId = obj["resourceId"]?.str ?: dataResourceId
+                val capKey = "$streamId|${resId.orEmpty()}"
+                val cachedCaps = captionCache[capKey] ?: fetchExternalCaptions(sid, streamId, se, ep, resId).also {
+                    captionCache[capKey] = it
+                }
+                subtitleTracks.addAll(cachedCaps)
             }
             val distinctSubs = subtitleTracks.distinctBy { it.url }
 
@@ -1231,22 +1271,36 @@ class MovieBox : Source() {
     }
 
     private suspend fun fetchExternalCaptions(sid: String, streamId: String, se: String, ep: String, resourceId: String?): List<Track> = coroutineScope {
-        val paths = mutableListOf(
-            "/wefeed-mobile-bff/subject-api/get-stream-captions?subjectId=$sid&streamId=$streamId",
-        )
-        if (!resourceId.isNullOrBlank()) {
-            paths.add("/wefeed-mobile-bff/subject-api/get-ext-captions?subjectId=$sid&resourceId=$resourceId&episode=$ep")
-            paths.add("/wefeed-mobile-bff/subject-api/get-ext-captions?subjectId=$sid&resourceId=$resourceId&se=$se&ep=$ep")
+        val streamCapPath = "/wefeed-mobile-bff/subject-api/get-stream-captions?subjectId=$sid&streamId=$streamId"
+        if (resourceId.isNullOrBlank()) {
+            return@coroutineScope runCatching {
+                safeGetJsonWithHeaders(streamCapPath, isPlayback = true)?.first?.obj?.get("data")?.obj
+            }.getOrNull()?.let { parseCaptionTracks(it) } ?: emptyList()
         }
-        paths.add("/wefeed-mobile-bff/subject-api/get-ext-captions?subjectId=$sid&streamId=$streamId&episode=$ep")
-        val results = paths.map { path ->
-            async(Dispatchers.IO) {
-                runCatching {
+
+        val paths = listOf(
+            streamCapPath,
+            "/wefeed-mobile-bff/subject-api/get-ext-captions?subjectId=$sid&resourceId=$resourceId&episode=$ep",
+            "/wefeed-mobile-bff/subject-api/get-ext-captions?subjectId=$sid&resourceId=$resourceId&se=$se&ep=$ep",
+        )
+        val winner = CompletableDeferred<List<Track>>()
+        val jobs = paths.map { path ->
+            launch(Dispatchers.IO) {
+                val tracks = runCatching {
                     safeGetJsonWithHeaders(path, isPlayback = true)?.first?.obj?.get("data")?.obj
                 }.getOrNull()?.let { parseCaptionTracks(it) } ?: emptyList()
+                if (tracks.isNotEmpty()) {
+                    winner.complete(tracks)
+                }
             }
-        }.awaitAll()
-        results.firstOrNull { it.isNotEmpty() } ?: emptyList()
+        }
+        launch {
+            jobs.forEach { it.join() }
+            winner.complete(emptyList())
+        }
+        val result = winner.await()
+        jobs.forEach { it.cancel() }
+        result
     }
 
     private val blockedKeywords = listOf(
@@ -1505,29 +1559,21 @@ class MovieBox : Source() {
         private const val PREF_HOST_DEFAULT = "https://api3.aoneroom.com"
         private val PREF_HOST_ENTRIES = arrayOf(
             "api3.aoneroom.com (Recommended)",
-            "api6.aoneroom.com",
-            "api5.aoneroom.com",
-            "api4.aoneroom.com",
-            "api7.aoneroom.com",
             "api4sg.aoneroom.com",
+            "api6.aoneroom.com",
+            "api4.aoneroom.com",
+            "netfilm.world",
             "apig.inmoviebox.com (slow CDN)",
             "api.inmoviebox.com (slow CDN)",
-            "api-in.inmoviebox.com (slow CDN)",
-            "netfilm.world",
-            "h5-api.aoneroom.com",
         )
         private val PREF_HOST_VALUES = arrayOf(
             "https://api3.aoneroom.com",
-            "https://api6.aoneroom.com",
-            "https://api5.aoneroom.com",
-            "https://api4.aoneroom.com",
-            "https://api7.aoneroom.com",
             "https://api4sg.aoneroom.com",
+            "https://api6.aoneroom.com",
+            "https://api4.aoneroom.com",
+            "https://netfilm.world",
             "https://apig.inmoviebox.com",
             "https://api.inmoviebox.com",
-            "https://api-in.inmoviebox.com",
-            "https://netfilm.world",
-            "https://h5-api.aoneroom.com",
         )
 
         private const val PREF_QUALITY_KEY = "preferred_quality"
