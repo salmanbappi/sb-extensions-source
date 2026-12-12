@@ -912,7 +912,7 @@ class AV1Encodes : Source() {
 
                 "loading" -> {
                     val linksPath = doc.selectFirst("#main-content[data-links-url]")?.attr("data-links-url")
-                    val linksUrl = resolveUrl(linksPath, doc.location())
+                    val linksUrl = linksPath?.let { resolveUrl(it, doc.location()) }
                         ?: throw IOException("The download links endpoint is missing.")
                     var adsOk = doc.selectFirst("#main-content[data-ad-check-key]")
                         ?.attr("data-ad-check-key")?.isNotBlank() == true
