@@ -96,11 +96,7 @@ class AV1Encodes : Source() {
     // POPULAR
     // ══════════════════════════════════════════════════════════════════════════
 
-    override fun popularAnimeRequest(page: Int): Request = if (page == 1) {
-        GET(baseUrl, headers)
-    } else {
-        GET("$baseUrl/anime?page=$page", headers)
-    }
+    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/anime?page=$page", headers)
 
     override fun popularAnimeParse(response: Response): AnimesPage {
         val doc = response.useAsJsoup()
@@ -246,28 +242,9 @@ class AV1Encodes : Source() {
     // LATEST
     // ══════════════════════════════════════════════════════════════════════════
 
-    override fun latestUpdatesRequest(page: Int): Request = GET(baseUrl, headers)
+    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/airing/sub", headers)
 
-    override fun latestUpdatesParse(response: Response): AnimesPage {
-        val doc = response.useAsJsoup()
-        val animes = doc.select("article.anime-card").mapNotNull { card ->
-            val a = card.selectFirst("h4 > a, .card-body a") ?: return@mapNotNull null
-            val href = a.attr("href").let {
-                if (it.startsWith("http")) it.removePrefix(baseUrl) else it
-            }
-            if (!href.startsWith("/anime/") || href == "/anime/") return@mapNotNull null
-            SAnime.create().apply {
-                setUrlWithoutDomain(href)
-                title = a.text().trim()
-                thumbnail_url = card.selectFirst("div.poster-wrap > img, img")?.let { img: Element ->
-                    img.attr("abs:data-src").ifBlank { null }
-                        ?: img.attr("abs:data-lazy-src").ifBlank { null }
-                        ?: img.attr("abs:src").ifBlank { null }
-                }
-            }
-        }.distinctBy { it.url }
-        return AnimesPage(animes, false)
-    }
+    override fun latestUpdatesParse(response: Response): AnimesPage = parseCardList(response.useAsJsoup())
 
     // ══════════════════════════════════════════════════════════════════════════
     // SEARCH
@@ -284,25 +261,32 @@ class AV1Encodes : Source() {
 
         var sortValue = ""
         var typeValue = ""
-        var genreValue = ""
+        val selectedGenres = mutableListOf<String>()
+        var yearFrom = ""
+        var yearTo = ""
         filters.forEach { filter ->
             when (filter) {
                 is SortFilter -> sortValue = SORT_VALUES.getOrElse(filter.state) { "" }
                 is TypeFilter -> typeValue = TYPE_VALUES.getOrElse(filter.state) { "" }
-                is GenreFilter -> genreValue = GENRE_VALUES.getOrElse(filter.state) { "" }
+                is GenreFilter -> filter.state.filter { it.state }.forEach { selectedGenres.add(it.value) }
+                is YearFromFilter -> yearFrom = filter.state.trim().filter(Char::isDigit).take(4)
+                is YearToFilter -> yearTo = filter.state.trim().filter(Char::isDigit).take(4)
                 else -> {}
             }
         }
 
-        // Genre takes priority — uses path-based route
-        // With this:
+        if (typeValue.isNotBlank()) {
+            return GET("$baseUrl/airing/$typeValue", headers)
+        }
+
         val url = "$baseUrl/anime".toHttpUrl().newBuilder()
             .addQueryParameter("page", page.toString())
-        if (genreValue.isNotBlank()) {
-            url.addQueryParameter("genres", genreValue)
+        if (selectedGenres.isNotEmpty()) {
+            url.addQueryParameter("genres", selectedGenres.joinToString(","))
         }
         if (sortValue.isNotBlank()) url.addQueryParameter("sort", sortValue)
-        if (typeValue.isNotBlank()) url.addQueryParameter("type", typeValue)
+        if (yearFrom.length == 4) url.addQueryParameter("year_from", yearFrom)
+        if (yearTo.length == 4) url.addQueryParameter("year_to", yearTo)
         return GET(url.build().toString(), headers)
     }
 
@@ -331,22 +315,24 @@ class AV1Encodes : Source() {
 
     private fun parseCardList(doc: Document): AnimesPage {
         // Try article cards first (same structure as latestUpdatesParse)
-        var animes = doc.select("article.anime-card, article[class*='card'], article[class*='anime'], div.anime-item, .anime-item")
+        var animes = doc.select(
+            "a.search-card, div.episodes-card, article.anime-card, article[class*='card'], article[class*='anime'], div.anime-item, .anime-item",
+        )
             .mapNotNull { card ->
                 val a = if (card.tagName() == "a") {
                     card
                 } else {
-                    card.selectFirst("h3 > a, h4 > a, .card-body a, a.anime-link, a[href*='/anime/']")
+                    card.selectFirst("h3 > a.airing-title-link, h3 > a, h4 > a, .card-body a, a.anime-link, a[href*='/anime/']")
                         ?: return@mapNotNull null
                 }
                 val href = a.attr("href").let {
                     if (it.startsWith("http")) it.removePrefix(baseUrl) else it
                 }
                 if (!href.startsWith("/anime/") || href == "/anime/") return@mapNotNull null
-                val img = card.selectFirst("div.poster-wrap > img, img")
+                val img = card.selectFirst("img.search-card-image, a.airing-thumb > img, div.poster-wrap > img, img")
                 SAnime.create().apply {
                     setUrlWithoutDomain(href)
-                    title = (card.selectFirst("h3, h4")?.text() ?: a.text()).trim()
+                    title = (card.selectFirst("h3.search-card-title, h3, h4")?.text() ?: a.text()).trim()
                     thumbnail_url = img?.let { it: Element ->
                         it.attr("abs:data-src").ifBlank { null }
                             ?: it.attr("abs:data-lazy-src").ifBlank { null }
@@ -384,7 +370,7 @@ class AV1Encodes : Source() {
         }
 
         val hasNextPage = doc.selectFirst(
-            ".pagination a[rel=next], .pagination .next:not(.disabled), " +
+            "nav.browse-pager a[rel=next], .pagination a[rel=next], .pagination .next:not(.disabled), " +
                 "nav.pagination a:contains(Next), [aria-label=Next page]",
         ) != null
         return AnimesPage(animes, hasNextPage)
@@ -395,23 +381,47 @@ class AV1Encodes : Source() {
     // ══════════════════════════════════════════════════════════════════════════
 
     private fun parseAnimeListPage(doc: Document): AnimesPage {
-        val animes = doc.select("li.anime-index-item > a, li > a[href*='/anime/']").mapNotNull { a ->
+        val browseItems = doc.select("li.browse-item").mapNotNull { item ->
+            val a = item.selectFirst("a.browse-preview-inner[href*='/anime/'], a[href*='/anime/']")
+                ?: return@mapNotNull null
             val href = a.attr("href").let {
                 if (it.startsWith("http")) it.removePrefix(baseUrl) else it
             }
             if (!href.startsWith("/anime/") || href == "/anime/" || href == "/anime/list") return@mapNotNull null
-            val titleText = a.text().trim().ifBlank { return@mapNotNull null }
+            val titleText = (
+                item.selectFirst(".browse-preview-title, .browse-row-title")?.text()
+                    ?: a.text()
+                ).trim().ifBlank { return@mapNotNull null }
+            val imgUrl = extractImgUrl(item.selectFirst(".browse-preview-media img, img"))
             SAnime.create().apply {
                 setUrlWithoutDomain(href)
                 title = titleText
+                thumbnail_url = imgUrl
             }
-        }.distinctBy { it.url }
+        }
+
+        val animes = (
+            browseItems.ifEmpty {
+                doc.select("li.anime-index-item > a, li > a[href*='/anime/']").mapNotNull { a ->
+                    val href = a.attr("href").let {
+                        if (it.startsWith("http")) it.removePrefix(baseUrl) else it
+                    }
+                    if (!href.startsWith("/anime/") || href == "/anime/" || href == "/anime/list") return@mapNotNull null
+                    val titleText = a.text().trim().ifBlank { return@mapNotNull null }
+                    SAnime.create().apply {
+                        setUrlWithoutDomain(href)
+                        title = titleText
+                    }
+                }
+            }
+            ).distinctBy { it.url }
 
         val hasNextPage = doc.selectFirst(
-            "a.next-page, a[rel=next], .pagination .next, a:contains(Next)",
+            "nav.browse-pager a[rel=next], a.next-page, a[rel=next], .pagination .next, a:contains(Next)",
         ) != null
 
-        return AnimesPage(animes.fetchMissingCovers(), hasNextPage)
+        val resolved = if (animes.any { it.thumbnail_url == null }) animes.fetchMissingCovers() else animes
+        return AnimesPage(resolved, hasNextPage)
     }
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -1214,10 +1224,11 @@ class AV1Encodes : Source() {
     // ══════════════════════════════════════════════════════════════════════════
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
-        AnimeFilter.Header("Note: Genre overrides Sort and Type"),
         SortFilter(),
         TypeFilter(),
         GenreFilter(),
+        YearFromFilter(),
+        YearToFilter(),
     )
 
     // ══════════════════════════════════════════════════════════════════════════
