@@ -1551,9 +1551,8 @@ abstract class AnikotoTheme : Source() {
         }
 
         @Synchronized
-        private fun findProxyServer(videoUrl: String): LocalProxyServer? =
-            activeProxyServers.lastOrNull { it.isRunning && videoUrl.startsWith("${it.baseUrl}/") }
-                ?: activeProxyServers.lastOrNull { it.isRunning }
+        private fun findProxyServer(videoUrl: String): LocalProxyServer? = activeProxyServers.lastOrNull { it.isRunning && videoUrl.startsWith("${it.baseUrl}/") }
+            ?: activeProxyServers.lastOrNull { it.isRunning }
     }
 }
 
