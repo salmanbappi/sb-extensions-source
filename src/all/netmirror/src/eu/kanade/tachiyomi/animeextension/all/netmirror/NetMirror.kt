@@ -596,12 +596,14 @@ class CNCVerseSource(
         val internal = video.internalData
         val vttUrl = when {
             internal.startsWith(THUMBNAILS_PREFIX) -> internal.removePrefix(THUMBNAILS_PREFIX)
+
             internal.startsWith(EPISODE_PREFIX) -> {
                 val epId = internal.removePrefix(EPISODE_PREFIX)
                 attempt(null) { fetchPlaylist(epId) }
                     ?.flatMap { it.tracks.orEmpty() }
                     ?.thumbnailsUrl()
             }
+
             else -> null
         }?.toHttpUrlOrNull() ?: return null
         val vttHeaders = headers.newBuilder().set("Cookie", "hd=on").build()
