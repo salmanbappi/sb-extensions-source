@@ -120,6 +120,6 @@ class NewTvOtpResponse(
 
 @Serializable
 class NewTvPlayerResponse(
-    val url: String? = null,
+    val video_link: String? = null,
     val referer: String? = null,
 )

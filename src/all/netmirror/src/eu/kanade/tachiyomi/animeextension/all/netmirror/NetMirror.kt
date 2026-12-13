@@ -465,6 +465,7 @@ class CNCVerseSource(
     }
 
     private fun fetchNewTvVideos(episodeId: String): List<Video> {
+        if (episodeId.isBlank()) return emptyList()
         return try {
             val apiBase = resolveNewTvApiBase()
             var userToken = getNewTvUserToken(apiBase, forceRefresh = false)
@@ -474,85 +475,80 @@ class CNCVerseSource(
             var playerData = fetchNewTvPlayer(apiBase, episodeId, newTvOtt, userToken)
             if (playerData == null) {
                 userToken = getNewTvUserToken(apiBase, forceRefresh = true)
-                if (userToken.isEmpty()) return emptyList()
-                playerData = fetchNewTvPlayer(apiBase, episodeId, newTvOtt, userToken)
+                if (userToken.isNotEmpty()) {
+                    playerData = fetchNewTvPlayer(apiBase, episodeId, newTvOtt, userToken)
+                }
             }
-            val masterUrl = playerData?.first?.takeIf { it.isNotBlank() } ?: return emptyList()
-            val playerReferer = playerData.second.ifBlank { BASE_URL }.trimEnd('/') + "/"
-
-            val mediaHeaders = Headers.Builder()
-                .set("User-Agent", DEFAULT_USER_AGENT)
+            val videoLink = playerData?.first?.takeIf { it.isNotBlank() && !it.isDecoy() } ?: return emptyList()
+            val effectiveReferer = playerData.second.ifBlank { BASE_URL }
+            val newTvHeaders = Headers.Builder()
                 .set("Accept", "*/*")
-                .set("Referer", playerReferer)
+                .set("Referer", effectiveReferer)
+                .set("Origin", effectiveReferer.trimEnd('/'))
+                .set("User-Agent", NEWTV_PLAYER_USER_AGENT)
                 .build()
 
-            val masterBody = newTvClient.newCall(
-                Request.Builder()
-                    .url(masterUrl)
-                    .headers(mediaHeaders)
-                    .build(),
-            ).execute().use { resp ->
-                if (!resp.isSuccessful) return emptyList()
-                resp.body.string()
+            val playlistUtils = PlaylistUtils(network.client, newTvHeaders)
+            val masterHeadersGen: (Headers, String) -> Headers = { baseHeaders, _ ->
+                baseHeaders.newBuilder()
+                    .set("Accept", "*/*")
+                    .set("Referer", effectiveReferer)
+                    .set("Origin", effectiveReferer.trimEnd('/'))
+                    .set("User-Agent", NEWTV_PLAYER_USER_AGENT)
+                    .set("X-Requested-With", NEWTV_REQUESTED_WITH)
+                    .build()
             }
-            if (!masterBody.contains("#EXTM3U")) return emptyList()
-
-            val masterHttpUrl = masterUrl.toHttpUrlOrNull()
-            val subtitles = mutableListOf<Track>()
-            val variants = mutableListOf<Pair<String, String>>()
-            val seenSubtitles = mutableSetOf<String>()
-
-            var pendingVariantTitle = ""
-            for (rawLine in masterBody.lineSequence()) {
-                val line = rawLine.trim()
-                if (line.isEmpty()) continue
-                if (line.startsWith("#EXT-X-MEDIA:") && line.contains("TYPE=SUBTITLES")) {
-                    val uri = Regex("""URI="([^"]+)"""").find(line)?.groupValues?.get(1).orEmpty()
-                    val lang = Regex("""NAME="([^"]+)"""").find(line)?.groupValues?.get(1)
-                        ?: Regex("""LANGUAGE="([^"]+)"""").find(line)?.groupValues?.get(1)
-                        ?: "Subtitle"
-                    val resolvedSub = masterHttpUrl?.resolve(uri)?.toString() ?: uri
-                    val directSub = if (resolvedSub.endsWith(".m3u8")) {
-                        resolvedSub.removeSuffix(".m3u8") + ".vtt"
-                    } else {
-                        resolvedSub
-                    }
-                    if (directSub.startsWith("http") && seenSubtitles.add(directSub)) {
-                        subtitles.add(Track(directSub, lang))
-                    }
-                    continue
-                }
-                if (line.startsWith("#EXT-X-STREAM-INF:")) {
-                    val height = Regex("""RESOLUTION=\d+x(\d+)""").find(line)?.groupValues?.get(1)
-                    pendingVariantTitle = if (height != null) "${height}p" else "Auto"
-                    continue
-                }
-                if (!line.startsWith("#") && pendingVariantTitle.isNotEmpty()) {
-                    val resolvedVariant = masterHttpUrl?.resolve(line)?.toString() ?: line
-                    if (resolvedVariant.startsWith("http")) {
-                        variants.add(pendingVariantTitle to resolvedVariant)
-                    }
-                    pendingVariantTitle = ""
-                }
+            val videoHeadersGen: (Headers, String, String) -> Headers = { baseHeaders, _, _ ->
+                baseHeaders.newBuilder()
+                    .set("Accept", "*/*")
+                    .set("Referer", effectiveReferer)
+                    .set("Origin", effectiveReferer.trimEnd('/'))
+                    .set("User-Agent", NEWTV_PLAYER_USER_AGENT)
+                    .build()
             }
 
-            if (variants.isNotEmpty()) {
-                variants.distinctBy { it.second }.map { (title, url) ->
+            val extracted = attempt(emptyList()) {
+                playlistUtils.extractFromHls(
+                    playlistUrl = videoLink,
+                    referer = effectiveReferer,
+                    masterHeadersGen = masterHeadersGen,
+                    videoHeadersGen = videoHeadersGen,
+                )
+            }
+
+            val epInternalData = "$EPISODE_PREFIX$episodeId"
+            val normalized = extracted
+                .filterNot { it.videoUrl.isDecoy() }
+                .map { video ->
+                    val vttSubtitles = video.subtitleTracks
+                        .map { track ->
+                            val normalizedUrl = if (track.url.contains("subscdn.top/subs/") && track.url.endsWith(".m3u8")) {
+                                track.url.removeSuffix(".m3u8") + ".vtt"
+                            } else {
+                                track.url
+                            }
+                            Track(normalizedUrl, track.lang)
+                        }
+                        .distinctBy { it.url }
+
                     Video(
-                        videoUrl = url,
-                        videoTitle = title,
-                        resolution = title.resolution(),
-                        headers = mediaHeaders,
-                        subtitleTracks = subtitles,
+                        videoUrl = video.videoUrl,
+                        videoTitle = video.videoTitle,
+                        resolution = video.videoTitle.resolution(),
+                        headers = video.headers,
+                        subtitleTracks = vttSubtitles,
+                        audioTracks = video.audioTracks,
+                        internalData = epInternalData,
                     )
                 }
-            } else {
+
+            normalized.ifEmpty {
                 listOf(
                     Video(
-                        videoUrl = masterUrl,
+                        videoUrl = videoLink,
                         videoTitle = "Auto",
-                        headers = mediaHeaders,
-                        subtitleTracks = subtitles,
+                        headers = newTvHeaders,
+                        internalData = epInternalData,
                     ),
                 )
             }
@@ -581,8 +577,8 @@ class CNCVerseSource(
         return newTvClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return@use null
             val data = resp.parseAs<NewTvPlayerResponse>(json)
-            val streamUrl = data.url?.takeIf { it.isNotBlank() } ?: return@use null
-            streamUrl to data.referer.orEmpty()
+            val streamUrl = data.video_link?.replace("\\", "")?.trim()?.takeIf { it.isNotBlank() } ?: return@use null
+            streamUrl to data.referer?.replace("\\", "")?.trim().orEmpty()
         }
     }
 
@@ -597,8 +593,17 @@ class CNCVerseSource(
     }
 
     override suspend fun fetchVideoThumbnails(video: Video): VideoThumbnails? {
-        val vttUrl = video.internalData.takeIf { it.startsWith(THUMBNAILS_PREFIX) }
-            ?.removePrefix(THUMBNAILS_PREFIX)?.toHttpUrlOrNull() ?: return null
+        val internal = video.internalData
+        val vttUrl = when {
+            internal.startsWith(THUMBNAILS_PREFIX) -> internal.removePrefix(THUMBNAILS_PREFIX)
+            internal.startsWith(EPISODE_PREFIX) -> {
+                val epId = internal.removePrefix(EPISODE_PREFIX)
+                attempt(null) { fetchPlaylist(epId) }
+                    ?.flatMap { it.tracks.orEmpty() }
+                    ?.thumbnailsUrl()
+            }
+            else -> null
+        }?.toHttpUrlOrNull() ?: return null
         val vttHeaders = headers.newBuilder().set("Cookie", "hd=on").build()
         return attempt(null) { VideoThumbnails.fromVtt(client.get(vttUrl, vttHeaders)) }
     }
@@ -688,6 +693,7 @@ class CNCVerseSource(
         private const val SESSION_COOKIE = "t_hash_t"
         private const val NO_SESSION_MARKER = "in=unknown::"
         private const val THUMBNAILS_PREFIX = "thumbs:"
+        private const val EPISODE_PREFIX = "ep:"
         private const val POPULAR_PAGE_SIZE = 20
         private const val TITLE_REQUESTS = 5
 
