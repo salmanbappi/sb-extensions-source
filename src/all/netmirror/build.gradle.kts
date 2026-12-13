@@ -7,13 +7,13 @@ plugins {
 yuzono {
     name = "NetMirror"
     className = "NetMirror"
-    versionCode = 1099
+    versionCode = 1100
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "all"
-        baseUrl = "https://net52.cc"
+        baseUrl = "https://net89.cc"
     }
 }
 

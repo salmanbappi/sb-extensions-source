@@ -47,7 +47,7 @@ import java.util.concurrent.TimeUnit
 private const val DEFAULT_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 12; RMX2117 Build/SP1A.210812.016; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/147.0.7727.55 Mobile Safari/537.36 /OS.Gatu v3.0"
 private const val APP_REQUESTED_WITH = "app.netmirror.netmirrornew"
-private const val BASE_URL = "https://net52.cc"
+private const val BASE_URL = "https://net89.cc"
 private const val NEWTV_OTP_USER_AGENT =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0 /OS.Gatu v1.0"
 private const val NEWTV_PLAYER_USER_AGENT =
@@ -174,7 +174,8 @@ class CNCVerseSource(
         .addInterceptor { chain ->
             val request = chain.request()
             val url = request.url.toString()
-            if (!url.contains("net52.cc") && !url.contains("net11.cc")) {
+            val host = request.url.host
+            if (host != "net89.cc" && host != "net52.cc" && host != "net11.cc") {
                 return@addInterceptor chain.proceed(request)
             }
 
@@ -1050,38 +1051,51 @@ class CNCVerseSource(
                 .add("g-recaptcha-response", UUID.randomUUID().toString())
                 .build()
 
-            val verifyUrl = "$BASE_URL/verify.php"
-            val request = Request.Builder()
-                .url(verifyUrl)
-                .post(formBody)
-                .header(
-                    "Accept",
-                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
-                )
-                .header("Accept-Language", "en-US,en;q=0.9")
-                .header("Cache-Control", "max-age=0")
-                .header("Connection", "keep-alive")
-                .header("Origin", "https://net22.cc")
-                .header("Referer", "https://net22.cc/verify2")
-                .header("sec-ch-ua", "\"Google Chrome\";v=\"147\", \"Not.A/Brand\";v=\"8\", \"Chromium\";v=\"147\"")
-                .header("sec-ch-ua-mobile", "?0")
-                .header("sec-ch-ua-platform", "\"Windows\"")
-                .header("Sec-Fetch-Dest", "document")
-                .header("Sec-Fetch-Mode", "navigate")
-                .header("Sec-Fetch-Site", "same-origin")
-                .header("Sec-Fetch-User", "?1")
-                .header("Upgrade-Insecure-Requests", "1")
-                .header("User-Agent", DEFAULT_USER_AGENT)
-                .build()
+            var verifyUrl = "$BASE_URL/verify.php"
+            repeat(3) {
+                val request = Request.Builder()
+                    .url(verifyUrl)
+                    .post(formBody)
+                    .header(
+                        "Accept",
+                        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+                    )
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .header("Cache-Control", "max-age=0")
+                    .header("Connection", "keep-alive")
+                    .header("Origin", "https://net22.cc")
+                    .header("Referer", "https://net22.cc/verify2")
+                    .header("sec-ch-ua", "\"Google Chrome\";v=\"147\", \"Not.A/Brand\";v=\"8\", \"Chromium\";v=\"147\"")
+                    .header("sec-ch-ua-mobile", "?0")
+                    .header("sec-ch-ua-platform", "\"Windows\"")
+                    .header("Sec-Fetch-Dest", "document")
+                    .header("Sec-Fetch-Mode", "navigate")
+                    .header("Sec-Fetch-Site", "same-origin")
+                    .header("Sec-Fetch-User", "?1")
+                    .header("Upgrade-Insecure-Requests", "1")
+                    .header("User-Agent", DEFAULT_USER_AGENT)
+                    .build()
 
-            return noRedirectClient.newCall(request).execute().use { resp ->
-                val fromHeaders = extractCookieFromHeaders(resp.headers.values("Set-Cookie"))
-                if (fromHeaders.isNotEmpty()) return@use fromHeaders
-                noRedirectClient.cookieJar.loadForRequest(request.url)
-                    .firstOrNull { it.name == "t_hash_t" }
-                    ?.value
-                    .orEmpty()
+                val (cookie, redirectLocation) = noRedirectClient.newCall(request).execute().use { resp ->
+                    val fromHeaders = extractCookieFromHeaders(resp.headers.values("Set-Cookie"))
+                    val fromJar = if (fromHeaders.isNotEmpty()) {
+                        fromHeaders
+                    } else {
+                        noRedirectClient.cookieJar.loadForRequest(request.url)
+                            .firstOrNull { it.name == "t_hash_t" }
+                            ?.value
+                            .orEmpty()
+                    }
+                    val location = resp.header("Location")?.takeIf {
+                        resp.code in 300..399 && it.contains("verify.php")
+                    }
+                    fromJar to location
+                }
+                if (cookie.isNotEmpty()) return cookie
+                if (redirectLocation.isNullOrEmpty()) return ""
+                verifyUrl = redirectLocation
             }
+            return ""
         }
 
         /**
