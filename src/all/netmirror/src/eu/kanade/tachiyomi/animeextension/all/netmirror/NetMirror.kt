@@ -147,12 +147,14 @@ class CNCVerseSource(
                     !peek.contains("tray-container") &&
                     !peek.contains("<article")
             }
+
             path.endsWith(".php") -> {
                 header("Content-Type").orEmpty().contains("html", ignoreCase = true) ||
                     peek.trimStart().startsWith("<") ||
                     peek.contains("Invalid User", ignoreCase = true) ||
                     peek.contains(NO_SESSION_MARKER)
             }
+
             else -> false
         }
     }
