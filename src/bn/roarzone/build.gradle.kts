@@ -6,14 +6,14 @@ plugins {
 
 yuzono {
     name = "RoarZone"
-    className = "RoarZone"
-    versionCode = 1020
+    className = \"RoarZone\"
+    versionCode = 1021
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
     theme = "jellyfin"
 
     source {
         lang = "bn"
-        baseUrl = "https://play.roarzone.net"
+        baseUrl { custom("https://play.roarzone.net") }
     }
 }

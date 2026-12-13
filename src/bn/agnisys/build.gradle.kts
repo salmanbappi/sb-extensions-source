@@ -6,18 +6,14 @@ plugins {
 
 yuzono {
     name = "AgniSYS"
-    className = "AgniSYS"
-    versionCode = 11013
-    contentWarning = ContentWarning.SAFE
+    className = \"AgniSYS\"
+    versionCode = 11014
+    contentWarning = ContentWarning.MIXED
     libVersion = "16"
     theme = "jellyfin"
 
     source {
         lang = "bn"
-        baseUrl { custom("https://example.com") }
+        baseUrl { custom("http://182.252.81.180:8096") }
     }
-}
-
-dependencies {
-    implementation(project(":lib:playlistutils"))
 }

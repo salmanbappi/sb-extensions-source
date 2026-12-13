@@ -1,149 +1,143 @@
 package eu.kanade.tachiyomi.animeextension.en.shuttletv
 
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
-import java.util.Calendar
+import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 
 object Filters {
 
     class TypeFilter :
-        UriPartFilter(
-            "Media Type",
-            arrayOf(
-                Pair("All", "all"),
-                Pair("Movie", "movie"),
-                Pair("TV Show", "tv"),
-            ),
+        AnimeFilter.Select<String>(
+            "Type",
+            arrayOf("All (Movies + TV)", "Movies only", "TV Shows only", "Animes only"),
         )
 
-    class CategoryFilter :
-        UriPartFilter(
-            "Category",
-            arrayOf(
-                Pair("Trending", "trending"),
-                Pair("Popular", "popular"),
-                Pair("Award Winners", "award_winners"),
-                Pair("Discover", "discover"),
-            ),
-        )
+    const val TYPE_ALL = 0
+    const val TYPE_MOVIES = 1
+    const val TYPE_TV = 2
+    const val TYPE_ANIMES = 3
 
     class SortFilter :
-        UriPartFilter(
-            "Sort By",
-            arrayOf(
-                Pair("Popularity (Desc)", "popularity.desc"),
-                Pair("Popularity (Asc)", "popularity.asc"),
-                Pair("Release Date (Desc)", "primary_release_date.desc"),
-                Pair("Release Date (Asc)", "primary_release_date.asc"),
-                Pair("Vote Average (Desc)", "vote_average.desc"),
-                Pair("Vote Average (Asc)", "vote_average.asc"),
-                Pair("Title (AZ)", "title.asc"),
-                Pair("Title (ZA)", "title.desc"),
+        AnimeFilter.Select<String>(
+            "Sort",
+            arrayOf("Most popular", "Most rating", "Most recent"),
+        )
+
+    const val SORT_POPULAR = 0
+    const val SORT_RATING = 1
+    const val SORT_RECENT = 2
+
+    private class GenreCheckBox(name: String) : AnimeFilter.CheckBox(name)
+
+    class GenreFilter(
+        name: String,
+        genres: Array<String>,
+    ) : AnimeFilter.Group<AnimeFilter.CheckBox>(name, genres.map { GenreCheckBox(it) })
+
+    class WatchProviderCheckBox(
+        name: String,
+        val id: String,
+    ) : AnimeFilter.CheckBox(name)
+
+    class WatchProviderFilter :
+        AnimeFilter.Group<WatchProviderCheckBox>(
+            "Streaming Platforms",
+            listOf(
+                WatchProviderCheckBox("Netflix", "8"),
+                WatchProviderCheckBox("Disney+", "337"),
+                WatchProviderCheckBox("Amazon Prime Video", "9"),
+                WatchProviderCheckBox("Apple TV+", "350"),
+                WatchProviderCheckBox("Hulu", "15"),
+                WatchProviderCheckBox("HBO Max", "1899"),
+                WatchProviderCheckBox("Paramount+", "531"),
+                WatchProviderCheckBox("Peacock", "386"),
+                WatchProviderCheckBox("Crunchyroll", "283"),
+                WatchProviderCheckBox("Starz", "43"),
+                WatchProviderCheckBox("fuboTV", "257"),
+                WatchProviderCheckBox("YouTube", "192"),
+                WatchProviderCheckBox("The Roku Channel", "207"),
+                WatchProviderCheckBox("Tubi TV", "73"),
+                WatchProviderCheckBox("Pluto TV", "300"),
+                WatchProviderCheckBox("VIX", "457"),
+                WatchProviderCheckBox("HiDive", "430"),
             ),
         )
 
-    class YearFilter :
-        UriPartFilter(
-            "Year",
-            YEARS,
-        ) {
-        companion object {
-            private val CURRENT_YEAR by lazy {
-                Calendar.getInstance().get(Calendar.YEAR)
-            }
+    private val ALL_GENRES = arrayOf(
+        "Action",
+        "Action & Adventure",
+        "Adventure",
+        "Animation",
+        "Comedy",
+        "Crime",
+        "Documentary",
+        "Drama",
+        "Family",
+        "Fantasy",
+        "History",
+        "Horror",
+        "Kids",
+        "Music",
+        "Mystery",
+        "News",
+        "Reality",
+        "Romance",
+        "Sci-Fi & Fantasy",
+        "Science Fiction",
+        "Soap",
+        "TV Movie",
+        "Talk",
+        "Thriller",
+        "War",
+        "War & Politics",
+        "Western",
+    ).sortedArray()
 
-            private val YEARS = buildList {
-                add(Pair("All", ""))
-                addAll((CURRENT_YEAR downTo 1970).map { Pair(it.toString(), it.toString()) })
-            }.toTypedArray()
-        }
-    }
+    val MOVIE_GENRE_MAP = mapOf(
+        "Action" to "28",
+        "Adventure" to "12",
+        "Animation" to "16",
+        "Comedy" to "35",
+        "Crime" to "80",
+        "Documentary" to "99",
+        "Drama" to "18",
+        "Family" to "10751",
+        "Fantasy" to "14",
+        "History" to "36",
+        "Horror" to "27",
+        "Music" to "10402",
+        "Mystery" to "9648",
+        "Romance" to "10749",
+        "Science Fiction" to "878",
+        "TV Movie" to "10770",
+        "Thriller" to "53",
+        "War" to "10752",
+        "Western" to "37",
+    )
 
-    class GenreCheckBox(name: String, val id: String) : AnimeFilter.CheckBox(name, false)
+    val TV_GENRE_MAP = mapOf(
+        "Action & Adventure" to "10759",
+        "Animation" to "16",
+        "Comedy" to "35",
+        "Crime" to "80",
+        "Documentary" to "99",
+        "Drama" to "18",
+        "Family" to "10751",
+        "Kids" to "10762",
+        "Mystery" to "9648",
+        "News" to "10763",
+        "Reality" to "10764",
+        "Sci-Fi & Fantasy" to "10765",
+        "Soap" to "10766",
+        "Talk" to "10767",
+        "War & Politics" to "10768",
+        "Western" to "37",
+    )
 
-    class GenreFilter :
-        AnimeFilter.Group<AnimeFilter.CheckBox>(
-            "Genres",
-            GENRES.map { GenreCheckBox(it.first, it.second) },
-        ) {
-        fun selectedIds(): List<String> = state.filter { it.state }.map { (it as GenreCheckBox).id }
-
-        companion object {
-            private val GENRES = listOf(
-                Pair("Action", "28"),
-                Pair("Action & Adventure", "10759"),
-                Pair("Adventure", "12"),
-                Pair("Animation", "16"),
-                Pair("Comedy", "35"),
-                Pair("Crime", "80"),
-                Pair("Documentary", "99"),
-                Pair("Drama", "18"),
-                Pair("Family", "10751"),
-                Pair("Fantasy", "14"),
-                Pair("History", "36"),
-                Pair("Horror", "27"),
-                Pair("Kids", "10762"),
-                Pair("Music", "10402"),
-                Pair("Mystery", "9648"),
-                Pair("News", "10763"),
-                Pair("Reality", "10764"),
-                Pair("Romance", "10749"),
-                Pair("Science Fiction", "878"),
-                Pair("Sci-Fi & Fantasy", "10765"),
-                Pair("Soap", "10766"),
-                Pair("Talk", "10767"),
-                Pair("Thriller", "53"),
-                Pair("War", "10752"),
-                Pair("War & Politics", "10768"),
-                Pair("Western", "37"),
-            )
-        }
-    }
-
-    class CountryFilter :
-        UriPartFilter(
-            "Country",
-            COUNTRIES,
-        ) {
-        companion object {
-            private val COUNTRIES = arrayOf(
-                Pair("All", ""),
-                Pair("United States", "US"),
-                Pair("United Kingdom", "GB"),
-                Pair("Canada", "CA"),
-                Pair("Australia", "AU"),
-                Pair("Ireland", "IE"),
-                Pair("New Zealand", "NZ"),
-                Pair("France", "FR"),
-                Pair("Germany", "DE"),
-                Pair("Spain", "ES"),
-                Pair("Italy", "IT"),
-                Pair("Japan", "JP"),
-                Pair("South Korea", "KR"),
-                Pair("China", "CN"),
-                Pair("India", "IN"),
-                Pair("Brazil", "BR"),
-                Pair("Mexico", "MX"),
-                Pair("Russia", "RU"),
-                Pair("Sweden", "SE"),
-                Pair("Norway", "NO"),
-                Pair("Denmark", "DK"),
-                Pair("Netherlands", "NL"),
-                Pair("Turkey", "TR"),
-                Pair("Thailand", "TH"),
-                Pair("Hong Kong", "HK"),
-                Pair("Taiwan", "TW"),
-            )
-        }
-    }
-
-    open class UriPartFilter(
-        displayName: String,
-        private val vals: Array<Pair<String, String>>,
-    ) : AnimeFilter.Select<String>(
-        displayName,
-        vals.map { it.first }.toTypedArray(),
-    ) {
-        fun toUriPart() = vals[state].second
-        fun isDefault() = state == 0
-    }
+    fun getFilterList() = AnimeFilterList(
+        AnimeFilter.Header("Sort, Genres and Platforms only apply when the search is empty"),
+        TypeFilter(),
+        SortFilter(),
+        GenreFilter("Genres", ALL_GENRES),
+        WatchProviderFilter(),
+    )
 }

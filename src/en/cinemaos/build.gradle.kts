@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "Cinemaos"
     className = "Cinemaos"
-    versionCode = 4
+    versionCode = 5
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

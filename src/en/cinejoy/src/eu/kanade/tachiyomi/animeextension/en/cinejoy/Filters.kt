@@ -1,77 +1,115 @@
 package eu.kanade.tachiyomi.animeextension.en.cinejoy
 
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
+import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 
 object Filters {
-    open class UriPartFilter(
-        displayName: String,
-        private val vals: Array<Pair<String, String>>,
-    ) : AnimeFilter.Select<String>(displayName, vals.map { it.first }.toTypedArray()) {
-        fun toUriPart() = vals[state].second
-        fun isDefault() = state == 0
-    }
 
     class TypeFilter :
-        UriPartFilter(
+        AnimeFilter.Select<String>(
             "Type",
-            arrayOf(
-                Pair("Movie", "movie"),
-                Pair("TV Series", "tv"),
-            ),
+            arrayOf("All (Movies + TV)", "Movies only", "TV Shows only"),
         )
+
+    const val TYPE_ALL = 0
+    const val TYPE_MOVIES = 1
+    const val TYPE_TV = 2
 
     class SortFilter :
-        UriPartFilter(
-            "Sort By",
-            arrayOf(
-                Pair("Popularity Descending", "popularity.desc"),
-                Pair("Popularity Ascending", "popularity.asc"),
-                Pair("Release Date Descending", "primary_release_date.desc"),
-                Pair("Release Date Ascending", "primary_release_date.asc"),
-                Pair("Rating Descending", "vote_average.desc"),
-                Pair("Rating Ascending", "vote_average.asc"),
-                Pair("Title (A-Z)", "title.asc"),
-                Pair("Title (Z-A)", "title.desc"),
-            ),
+        AnimeFilter.Select<String>(
+            "Sort",
+            arrayOf("Most popular", "Most rating", "Most recent"),
         )
 
-    class YearFilter : AnimeFilter.Text("Release Year (e.g. 2024)", "")
+    const val SORT_POPULAR = 0
+    const val SORT_RATING = 1
+    const val SORT_RECENT = 2
 
-    class GenreCheckBox(name: String, val id: String) : AnimeFilter.CheckBox(name, false)
+    private class GenreCheckBox(name: String) : AnimeFilter.CheckBox(name)
 
-    class GenreFilter :
-        AnimeFilter.Group<AnimeFilter.CheckBox>(
-            "Genres",
-            listOf(
-                GenreCheckBox("Action", "28"),
-                GenreCheckBox("Adventure", "12"),
-                GenreCheckBox("Animation", "16"),
-                GenreCheckBox("Comedy", "35"),
-                GenreCheckBox("Crime", "80"),
-                GenreCheckBox("Documentary", "99"),
-                GenreCheckBox("Drama", "18"),
-                GenreCheckBox("Family", "10751"),
-                GenreCheckBox("Fantasy", "14"),
-                GenreCheckBox("History", "36"),
-                GenreCheckBox("Horror", "27"),
-                GenreCheckBox("Music", "10402"),
-                GenreCheckBox("Mystery", "9648"),
-                GenreCheckBox("Romance", "10749"),
-                GenreCheckBox("Science Fiction", "878"),
-                GenreCheckBox("TV Movie", "10770"),
-                GenreCheckBox("Thriller", "53"),
-                GenreCheckBox("War", "10752"),
-                GenreCheckBox("Western", "37"),
-                GenreCheckBox("Action & Adventure (TV)", "10759"),
-                GenreCheckBox("Kids (TV)", "10762"),
-                GenreCheckBox("News (TV)", "10763"),
-                GenreCheckBox("Reality (TV)", "10764"),
-                GenreCheckBox("Sci-Fi & Fantasy (TV)", "10765"),
-                GenreCheckBox("Soap (TV)", "10766"),
-                GenreCheckBox("Talk (TV)", "10767"),
-                GenreCheckBox("War & Politics (TV)", "10768"),
-            ),
-        ) {
-        fun getIncluded(): List<String> = state.filter { it.state }.map { (it as GenreCheckBox).id }
-    }
+    class GenreFilter(
+        name: String,
+        genres: Array<String>,
+    ) : AnimeFilter.Group<AnimeFilter.CheckBox>(name, genres.map { GenreCheckBox(it) })
+
+    class YearFilter : AnimeFilter.Text("Year (empty = any)")
+
+    private val ALL_GENRES = arrayOf(
+        "Action",
+        "Action & Adventure",
+        "Adventure",
+        "Animation",
+        "Comedy",
+        "Crime",
+        "Documentary",
+        "Drama",
+        "Family",
+        "Fantasy",
+        "History",
+        "Horror",
+        "Kids",
+        "Music",
+        "Mystery",
+        "News",
+        "Reality",
+        "Romance",
+        "Sci-Fi & Fantasy",
+        "Science Fiction",
+        "Soap",
+        "TV Movie",
+        "Talk",
+        "Thriller",
+        "War",
+        "War & Politics",
+        "Western",
+    ).sortedArray()
+
+    val MOVIE_GENRE_MAP = mapOf(
+        "Action" to "28",
+        "Adventure" to "12",
+        "Animation" to "16",
+        "Comedy" to "35",
+        "Crime" to "80",
+        "Documentary" to "99",
+        "Drama" to "18",
+        "Family" to "10751",
+        "Fantasy" to "14",
+        "History" to "36",
+        "Horror" to "27",
+        "Music" to "10402",
+        "Mystery" to "9648",
+        "Romance" to "10749",
+        "Science Fiction" to "878",
+        "TV Movie" to "10770",
+        "Thriller" to "53",
+        "War" to "10752",
+        "Western" to "37",
+    )
+
+    val TV_GENRE_MAP = mapOf(
+        "Action & Adventure" to "10759",
+        "Animation" to "16",
+        "Comedy" to "35",
+        "Crime" to "80",
+        "Documentary" to "99",
+        "Drama" to "18",
+        "Family" to "10751",
+        "Kids" to "10762",
+        "Mystery" to "9648",
+        "News" to "10763",
+        "Reality" to "10764",
+        "Sci-Fi & Fantasy" to "10765",
+        "Soap" to "10766",
+        "Talk" to "10767",
+        "War & Politics" to "10768",
+        "Western" to "37",
+    )
+
+    fun getFilterList() = AnimeFilterList(
+        AnimeFilter.Header("Sort, Genres and Year only apply when the search is empty"),
+        TypeFilter(),
+        SortFilter(),
+        GenreFilter("Genres", ALL_GENRES),
+        YearFilter(),
+    )
 }

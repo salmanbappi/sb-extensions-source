@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "FM FTP"
     className = "FmFtp"
-    versionCode = 1015
+    versionCode = 1016
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

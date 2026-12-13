@@ -6,14 +6,14 @@ plugins {
 
 yuzono {
     name = "Amader FTP"
-    className = "AmaderFtp"
-    versionCode = 1016
+    className = \"AmaderFtp\"
+    versionCode = 1017
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
     theme = "jellyfin"
 
     source {
         lang = "bn"
-        baseUrl { custom("https://example.com") }
+        baseUrl { custom("http://amaderftp.net:8096") }
     }
 }

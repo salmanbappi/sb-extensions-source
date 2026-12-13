@@ -7,16 +7,18 @@ plugins {
 yuzono {
     name = "MoviesMod"
     className = "MoviesMod"
-    versionCode = 13
+    versionCode = 14
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
+        name = "Movies Mod"
         lang = "en"
-        baseUrl = "https://moviesmod.red"
+        baseUrl = "https://moviesmod.free"
     }
 }
 
 dependencies {
+    implementation(project(":lib:drivelinkresolver"))
     implementation(project(":lib:playlistutils"))
 }

@@ -6,6 +6,7 @@ import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.FetchType
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -13,6 +14,7 @@ import eu.kanade.tachiyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
 import extensions.utils.Source
+import keiyoushi.network.get
 import keiyoushi.utils.addSwitchPreference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -357,19 +359,23 @@ class FourKHDHub : Source() {
         return null
     }
 
+    private val airDateFormatter = object : ThreadLocal<java.text.SimpleDateFormat>() {
+        override fun initialValue() = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }
+    }
+
     private fun parseAirDate(dateStr: String?): Long {
         if (dateStr.isNullOrBlank()) return 0L
         return try {
-            val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
-            sdf.timeZone = java.util.TimeZone.getTimeZone("UTC")
-            sdf.parse(dateStr)?.time ?: 0L
+            airDateFormatter.get()?.parse(dateStr)?.time ?: 0L
         } catch (e: Exception) {
             0L
         }
     }
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
-        val list = mutableListOf<Video>()
+    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+        val hosters = mutableListOf<Hoster>()
         val urlParam = episode.url
         val pagePath = urlParam.substringBefore("?")
         val query = urlParam.substringAfter("?", "")
@@ -377,10 +383,7 @@ class FourKHDHub : Source() {
         if (query.isEmpty()) return emptyList()
 
         try {
-            val response = client.newCall(GET(getRealBaseUrl() + pagePath, headers)).execute()
-            val html = response.body.string()
-            response.close()
-
+            val html = client.get(getRealBaseUrl() + pagePath, headers).body.string()
             val doc = Jsoup.parse(html)
 
             if (query.contains("movie=true")) {
@@ -423,11 +426,13 @@ class FourKHDHub : Source() {
                     }
 
                     links.distinct().forEach { link ->
-                        try {
-                            list.addAll(resolveVideoUrl(link, suffix))
-                        } catch (e: Exception) {
-                            // ignore
-                        }
+                        hosters.add(
+                            Hoster(
+                                hosterName = "${serverDisplayName(link)}$suffix",
+                                hosterUrl = link,
+                                internalData = suffix,
+                            ),
+                        )
                     }
                 }
             } else if (query.contains("season=") && query.contains("episode=")) {
@@ -479,11 +484,13 @@ class FourKHDHub : Source() {
                                 }
 
                                 links.distinct().forEach { link ->
-                                    try {
-                                        list.addAll(resolveVideoUrl(link, suffix))
-                                    } catch (e: Exception) {
-                                        // ignore
-                                    }
+                                    hosters.add(
+                                        Hoster(
+                                            hosterName = "${serverDisplayName(link)}$suffix",
+                                            hosterUrl = link,
+                                            internalData = suffix,
+                                        ),
+                                    )
                                 }
                             }
                         }
@@ -494,7 +501,28 @@ class FourKHDHub : Source() {
             // ignore
         }
 
-        return list.sortVideos()
+        return hosters
+    }
+
+    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+        return try {
+            resolveVideoUrl(hoster.hosterUrl, hoster.internalData).sortVideos()
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun serverDisplayName(url: String): String {
+        val lower = url.lowercase()
+        return when {
+            lower.contains("hubcloud") -> "HubCloud"
+            lower.contains("hubdrive") -> "HubDrive"
+            lower.contains("hubcdn") -> "HubCDN"
+            lower.contains("hblinks") -> "HBLinks"
+            lower.contains("pixeldrain") || lower.contains("pixelserver") -> "PixelDrain"
+            lower.contains("hdstream4u") || lower.contains("hubstream") -> "VidHide"
+            else -> url.toHttpUrlOrNull()?.host?.removePrefix("www.") ?: "Server"
+        }
     }
 
     private fun parseLabelSuffix(filename: String, sizeText: String): String {

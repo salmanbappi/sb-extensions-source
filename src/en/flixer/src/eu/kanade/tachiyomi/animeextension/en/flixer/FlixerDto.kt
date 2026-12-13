@@ -8,12 +8,14 @@ import java.util.Locale
 
 private const val TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p/w500"
 
-private val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+private val dateFormat = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue() = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+}
 
 private fun parseDate(dateStr: String?): Long {
     if (dateStr.isNullOrBlank()) return 0L
     return try {
-        dateFormat.parse(dateStr)?.time ?: 0L
+        dateFormat.get()?.parse(dateStr)?.time ?: 0L
     } catch (_: Exception) {
         0L
     }
