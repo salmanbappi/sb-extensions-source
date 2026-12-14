@@ -38,6 +38,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okhttp3.CacheControl
+import okhttp3.CookieJar
 import okhttp3.FormBody
 import okhttp3.Headers
 import okhttp3.HttpUrl
@@ -162,6 +163,8 @@ class CNCVerseSource(
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = connectTimeout(60, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .callTimeout(120, TimeUnit.SECONDS)
+        // Prevent BridgeInterceptor from replacing our per-source Cookie header (ott/studio) with shared CookieJar cookies.
+        .cookieJar(CookieJar.NO_COOKIES)
         .addInterceptor { chain ->
             val request = chain.request()
             if (!request.url.isSiteHost()) {
