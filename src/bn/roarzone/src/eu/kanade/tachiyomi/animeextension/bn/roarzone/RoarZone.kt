@@ -30,9 +30,7 @@ abstract class RoarZone : Jellyfin() {
     override fun applyFilter(builder: HttpUrl.Builder, filter: AnimeFilter<*>) {
         when (filter) {
             is TypeFilter -> builder.setQueryParameter("IncludeItemTypes", filter.toValue())
-
             is GenreFilter -> if (filter.toValue().isNotBlank()) builder.setQueryParameter("GenreIds", filter.toValue())
-
             else -> super.applyFilter(builder, filter)
         }
     }

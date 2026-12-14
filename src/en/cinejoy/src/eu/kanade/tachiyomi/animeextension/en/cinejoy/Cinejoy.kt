@@ -218,11 +218,13 @@ abstract class Cinejoy :
     ): Request? {
         val sortBy = when (sortIndex) {
             Filters.SORT_RATING -> "vote_average.desc"
+
             Filters.SORT_RECENT -> if (mediaType == "movie") {
                 "primary_release_date.desc"
             } else {
                 "first_air_date.desc"
             }
+
             else -> "popularity.desc"
         }
 
@@ -260,6 +262,7 @@ abstract class Cinejoy :
                 Filters.SORT_RATING -> {
                     addQueryParameter("vote_count.gte", MIN_VOTES_FOR_RATING_SORT)
                 }
+
                 Filters.SORT_RECENT -> {
                     addQueryParameter("vote_count.gte", MIN_VOTES_FOR_RECENT_SORT)
                     val dateField = if (mediaType == "movie") {
@@ -295,14 +298,19 @@ abstract class Cinejoy :
         val segs = url.pathSegments
         return when (segs.getOrNull(0)) {
             "movie" -> segs.getOrNull(1)?.let { "${PREFIX_ID}movie/${it.substringBefore("-")}" }
+
             "series" -> segs.getOrNull(1)?.let { "${PREFIX_ID}tv/${it.substringBefore("-")}" }
+
             "watch" -> when (segs.getOrNull(1)) {
                 "movie" -> segs.getOrNull(2)?.let { "${PREFIX_ID}movie/$it" }
+
                 "tv" -> segs.getOrNull(2)?.let { id ->
                     "${PREFIX_ID}tv/$id/season/${segs.getOrNull(3) ?: "1"}"
                 }
+
                 else -> null
             }
+
             else -> null
         }
     }
@@ -513,6 +521,7 @@ abstract class Cinejoy :
                     }
                 }
             }
+
             parts.firstOrNull() == "tv" -> {
                 val tvId = parts[1]
                 val tv = client.newCall(
@@ -567,6 +576,7 @@ abstract class Cinejoy :
                     }.thenByDescending { it.episode_number },
                 )
             }
+
             else -> {
                 val movie = client.newCall(animeDetailsRequest(anime)).awaitSuccess()
                     .parseAs<MovieDetailDto>()
@@ -601,7 +611,9 @@ abstract class Cinejoy :
         val savedServers = preferences.getStringSet(PREF_SERVERS_KEY, null)
         val selected = when {
             savedServers == null -> servers.filter { it.name in SERVER_NAMES }
+
             savedServers.isEmpty() -> emptyList()
+
             else -> servers.filter { it.name in savedServers }
                 .ifEmpty { servers.filter { it.name in SERVER_NAMES } }
         }

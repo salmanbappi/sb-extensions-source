@@ -1,9 +1,9 @@
 package eu.kanade.tachiyomi.animeextension.en.shuttletv
 
 import android.util.Log
-import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.extractNextJsRsc
 import keiyoushi.utils.get
@@ -126,6 +126,7 @@ class ShuttleTvExtractor(
                 Log.w(TAG, "provider list unparseable, using fallback; body[0..140]=${providersBody.take(140)}")
                 FALLBACK_PROVIDERS
             }
+
             else -> providers
         }
     }

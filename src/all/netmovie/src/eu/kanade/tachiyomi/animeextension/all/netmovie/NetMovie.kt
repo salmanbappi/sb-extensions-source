@@ -1,7 +1,6 @@
 package eu.kanade.tachiyomi.animeextension.all.netmovie
 
 import androidx.preference.PreferenceScreen
-import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -9,6 +8,7 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.network.post
@@ -178,6 +178,7 @@ abstract class NetMovie :
         val data = hoster.internalData.parseAs<HosterData>()
         return when (data.type) {
             TYPE_HLS -> playlistUtils.extractFromHls(hoster.hosterUrl, referer = "$baseUrl/")
+
             TYPE_IFRAME -> {
                 val embed = loadEmbed(hoster.hosterUrl)
                 // Keep the audio tracks that load; fail only when none does
@@ -196,7 +197,9 @@ abstract class NetMovie :
                 error?.takeIf { videos.isEmpty() }?.let { throw it }
                 videos
             }
+
             TYPE_FILE -> streamVideos(hoster.hosterUrl, data.key!!, data.file!!, null)
+
             else -> emptyList()
         }
     }

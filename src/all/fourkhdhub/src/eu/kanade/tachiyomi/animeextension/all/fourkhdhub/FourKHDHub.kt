@@ -504,12 +504,10 @@ class FourKHDHub : Source() {
         return hosters
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
-        return try {
-            resolveVideoUrl(hoster.hosterUrl, hoster.internalData).sortVideos()
-        } catch (e: Exception) {
-            emptyList()
-        }
+    override suspend fun getVideoList(hoster: Hoster): List<Video> = try {
+        resolveVideoUrl(hoster.hosterUrl, hoster.internalData).sortVideos()
+    } catch (e: Exception) {
+        emptyList()
     }
 
     private fun serverDisplayName(url: String): String {

@@ -2,13 +2,13 @@ package eu.kanade.tachiyomi.animeextension.en.moviesmod
 
 import android.util.Base64
 import androidx.preference.PreferenceScreen
-import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.lib.drivelinkresolver.DriveLinkResolver
@@ -259,12 +259,15 @@ abstract class MoviesMod : Source() {
                     }
                     videos.map { server to it }
                 }
+
                 href.contains(".m3u8") -> {
                     runCatching {
                         playlistUtils.extractFromHls(href, videoNameGen = { q -> "$q$size" })
                     }.getOrDefault(emptyList()).map { server to it }
                 }
+
                 href.contains("/wfile/") -> extractWorkerLinks(href, resolution, size)
+
                 else -> emptyList()
             }
         }

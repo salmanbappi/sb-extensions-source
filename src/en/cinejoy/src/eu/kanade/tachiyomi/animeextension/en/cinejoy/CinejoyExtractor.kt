@@ -3,9 +3,9 @@ package eu.kanade.tachiyomi.animeextension.en.cinejoy
 import android.util.Base64
 import android.util.Log
 import aniyomi.lib.hlsdash.HlsDashServer
-import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.get
 import keiyoushi.utils.parseAs

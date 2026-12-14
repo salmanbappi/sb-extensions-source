@@ -228,30 +228,37 @@ internal object CinesrcChallenge {
                     a = rotl(a + d + v1, 5)
                     c = (c xor f xor a) * 1187432225 + b
                 }
+
                 1 -> {
                     b = rotl(c xor e xor b xor v1, 11)
                     d += (b xor a) * 1110491921
                 }
+
                 2 -> {
                     c = rotl(c + b + v1, 17)
                     a = (d xor f xor c) * 404896285 xor a
                 }
+
                 3 -> {
                     d = rotl(a xor d xor v1, 23)
                     b += (c xor e xor d) * 1446550439
                 }
+
                 4 -> {
                     a = (a xor e xor v1) * (-727158525) + rotl(b, 7)
                     d = rotl(c + f + a, 13) xor d
                 }
+
                 5 -> {
                     c = (c + f + v1) * 130784815 xor rotl(d, 9)
                     b += rotl(a xor e xor c, 19)
                 }
+
                 6 -> {
                     b = (b xor f xor v1) * 1929928605 + rotl(a, 3)
                     c = rotl(d + e + b, 15) xor c
                 }
+
                 else -> {
                     d = (d + e + v1) * (-767989217) xor rotl(c, 21)
                     a += rotl(b xor f xor d, 27)

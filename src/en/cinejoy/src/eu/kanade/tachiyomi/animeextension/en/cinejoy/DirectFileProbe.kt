@@ -81,9 +81,11 @@ internal class DirectFileProbe(
     private fun containerQuality(head: ByteArray): String? {
         val (width, height) = when {
             head.size >= 12 && boxType(head, 4) == "ftyp" -> mp4Dimensions(head)
+
             head.size >= 4 && head[0] == 0x1A.toByte() &&
                 head[1] == 0x45.toByte() && head[2] == 0xDF.toByte() &&
                 head[3] == 0xA3.toByte() -> matroskaDimensions(head)
+
             else -> null
         } ?: return null
         return standardLabel(if (height > 0) height else width)
@@ -134,6 +136,7 @@ internal class DirectFileProbe(
                     size = readLong(head, pos + 8).toInt()
                     header = 16
                 }
+
                 0 -> size = end - pos // extends to the end of the file
             }
             if (size < header || pos + size > end) return
@@ -185,6 +188,7 @@ internal class DirectFileProbe(
             when {
                 pathIds.isNotEmpty() && id == pathIds[0] ->
                     walkEbml(head, dataStart, dataEnd, *pathIds.drop(1).toLongArray())?.let { return it }
+
                 id == ID_VIDEO -> return readVideoSize(head, dataStart, dataEnd)
             }
             pos = dataEnd
@@ -372,14 +376,19 @@ private val InetAddress.isPublic: Boolean
                 val second = bytes[1].toInt() and 0xFF
                 first != 0 && !(first == 100 && second in 64..127) // 0/8, CGNAT 100.64/10
             }
+
             16 -> when {
-                (bytes[0].toInt() and 0xFF) in 0xFC..0xFD -> false // unique local fc00::/7
+                (bytes[0].toInt() and 0xFF) in 0xFC..0xFD -> false
+
+                // unique local fc00::/7
                 bytes.copyOfRange(0, 10).all { it.toInt() == 0 } &&
                     bytes[10] == 0xFF.toByte() && bytes[11] == 0xFF.toByte() ->
                     // IPv4-mapped ::ffff:a.b.c.d — check the embedded address
                     InetAddress.getByAddress(bytes.copyOfRange(12, 16)).isPublic
+
                 else -> true
             }
+
             else -> false
         }
     }

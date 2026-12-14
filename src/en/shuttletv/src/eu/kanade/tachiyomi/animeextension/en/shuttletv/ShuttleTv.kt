@@ -179,7 +179,9 @@ abstract class ShuttleTv :
                 val request = when {
                     query.isNotBlank() && isAnimes ->
                         discoverRequest(page, mediaType, filters, animesOnly = true, textQuery = query)
+
                     query.isNotBlank() -> textSearchRequest(page, query, mediaType)
+
                     else -> discoverRequest(page, mediaType, filters, animesOnly = isAnimes)
                 }
                 request?.let { fetchMediaPage(it) }
@@ -234,11 +236,13 @@ abstract class ShuttleTv :
         }
         val sortBy = when (sortIndex) {
             Filters.SORT_RATING -> "vote_average.desc"
+
             Filters.SORT_RECENT -> if (mediaType == "movie") {
                 "primary_release_date.desc"
             } else {
                 "first_air_date.desc"
             }
+
             else -> "popularity.desc"
         }
 
@@ -287,6 +291,7 @@ abstract class ShuttleTv :
                 Filters.SORT_RATING -> {
                     addQueryParameter("vote_count.gte", MIN_VOTES_FOR_RATING_SORT)
                 }
+
                 Filters.SORT_RECENT -> {
                     addQueryParameter("vote_count.gte", MIN_VOTES_FOR_RECENT_SORT)
                     val dateField = if (mediaType == "movie") {
@@ -501,6 +506,7 @@ abstract class ShuttleTv :
                     }
                 }
             }
+
             parts.firstOrNull() == "tv" -> {
                 val tvId = parts[1]
                 val tvResponse = client.get(animeDetailsRequest(anime).url.toString())
@@ -533,6 +539,7 @@ abstract class ShuttleTv :
                     }.thenByDescending { it.episode_number },
                 )
             }
+
             else -> {
                 val response = client.get(animeDetailsRequest(anime).url.toString())
                 val movie = response.parseAs<MovieDetailDto>()

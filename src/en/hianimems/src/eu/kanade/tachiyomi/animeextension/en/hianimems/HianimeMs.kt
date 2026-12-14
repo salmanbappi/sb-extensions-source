@@ -385,57 +385,56 @@ class HianimeMs : Source() {
 
     // ============================ Extractors ==============================
 
-    private suspend fun extractMegaPlayVideos(token: String, versions: List<String>): List<Video> =
-        versions.parallelCatchingFlatMap { lang ->
-            val streamUrl = "$baseUrl/stream/$token/$lang"
-            val resp = client.get(streamUrl, headers)
-            val finalUrl = resp.request.url.toString()
-            val html = resp.body.string()
-            if (!finalUrl.contains("megaplay.buzz")) return@parallelCatchingFlatMap emptyList()
+    private suspend fun extractMegaPlayVideos(token: String, versions: List<String>): List<Video> = versions.parallelCatchingFlatMap { lang ->
+        val streamUrl = "$baseUrl/stream/$token/$lang"
+        val resp = client.get(streamUrl, headers)
+        val finalUrl = resp.request.url.toString()
+        val html = resp.body.string()
+        if (!finalUrl.contains("megaplay.buzz")) return@parallelCatchingFlatMap emptyList()
 
-            val fileId = FILE_ID_REGEX.find(html)?.groupValues?.get(1)
-                ?: DATA_ID_REGEX.find(html)?.groupValues?.get(1)
-                ?: CID_REGEX.find(html)?.groupValues?.get(1)
+        val fileId = FILE_ID_REGEX.find(html)?.groupValues?.get(1)
+            ?: DATA_ID_REGEX.find(html)?.groupValues?.get(1)
+            ?: CID_REGEX.find(html)?.groupValues?.get(1)
+            ?: return@parallelCatchingFlatMap emptyList()
+
+        val sourcesUrl = "$MEGAPLAY_ORIGIN/stream/getSources?id=$fileId&id=$fileId"
+        val sourcesHeaders = headers.newBuilder()
+            .set("Referer", finalUrl)
+            .set("X-Requested-With", "XMLHttpRequest")
+            .build()
+
+        val sourcesResp = client.get(sourcesUrl, sourcesHeaders)
+        val sourcesJson = json.parseToJsonElement(sourcesResp.body.string()).jsonObject
+
+        val plainFile = sourcesJson["sources"]?.jsonObject?.get("file")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.startsWith("http") }
+
+        val masterUrl = plainFile ?: run {
+            val enc = sourcesJson["enc"]?.jsonPrimitive?.contentOrNull ?: return@parallelCatchingFlatMap emptyList()
+            val decrypted = decryptMegaPlayWithFallback(enc) ?: return@parallelCatchingFlatMap emptyList()
+            json.parseToJsonElement(decrypted).jsonObject["file"]?.jsonPrimitive?.contentOrNull
                 ?: return@parallelCatchingFlatMap emptyList()
-
-            val sourcesUrl = "$MEGAPLAY_ORIGIN/stream/getSources?id=$fileId&id=$fileId"
-            val sourcesHeaders = headers.newBuilder()
-                .set("Referer", finalUrl)
-                .set("X-Requested-With", "XMLHttpRequest")
-                .build()
-
-            val sourcesResp = client.get(sourcesUrl, sourcesHeaders)
-            val sourcesJson = json.parseToJsonElement(sourcesResp.body.string()).jsonObject
-
-            val plainFile = sourcesJson["sources"]?.jsonObject?.get("file")?.jsonPrimitive?.contentOrNull
-                ?.takeIf { it.startsWith("http") }
-
-            val masterUrl = plainFile ?: run {
-                val enc = sourcesJson["enc"]?.jsonPrimitive?.contentOrNull ?: return@parallelCatchingFlatMap emptyList()
-                val decrypted = decryptMegaPlayWithFallback(enc) ?: return@parallelCatchingFlatMap emptyList()
-                json.parseToJsonElement(decrypted).jsonObject["file"]?.jsonPrimitive?.contentOrNull
-                    ?: return@parallelCatchingFlatMap emptyList()
-            }
-
-            val cdnToken = generateMegaPlayToken(masterUrl)
-            val signedMasterUrl = if (cdnToken.isNotBlank()) {
-                val sep = if ("?" in masterUrl) "&" else "?"
-                "$masterUrl${sep}t=$lang&token=${URLEncoder.encode(cdnToken, "UTF-8")}"
-            } else {
-                masterUrl
-            }
-
-            val trackList = parseTracks(sourcesJson)
-            val thumbnailUrl = parseThumbnailsUrl(sourcesJson)
-            extractProxiedHls(
-                masterUrl = signedMasterUrl,
-                streamReferer = "$MEGAPLAY_ORIGIN/",
-                labelPrefix = "MegaPlay",
-                audioTag = lang.uppercase(),
-                trackList = trackList,
-                thumbnailUrl = thumbnailUrl,
-            )
         }
+
+        val cdnToken = generateMegaPlayToken(masterUrl)
+        val signedMasterUrl = if (cdnToken.isNotBlank()) {
+            val sep = if ("?" in masterUrl) "&" else "?"
+            "$masterUrl${sep}t=$lang&token=${URLEncoder.encode(cdnToken, "UTF-8")}"
+        } else {
+            masterUrl
+        }
+
+        val trackList = parseTracks(sourcesJson)
+        val thumbnailUrl = parseThumbnailsUrl(sourcesJson)
+        extractProxiedHls(
+            masterUrl = signedMasterUrl,
+            streamReferer = "$MEGAPLAY_ORIGIN/",
+            labelPrefix = "MegaPlay",
+            audioTag = lang.uppercase(),
+            trackList = trackList,
+            thumbnailUrl = thumbnailUrl,
+        )
+    }
 
     private suspend fun extractVidNestVideos(aniListId: Int, epNum: Int, versions: List<String>): List<Video> {
         val apiHeaders = headers.newBuilder()

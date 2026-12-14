@@ -70,7 +70,9 @@ class FmFtpEpisode(
         episode_number = when {
             // Specials have no place in the numbering
             season <= 0 -> -1F
+
             season > 1 -> ((season - 1) * 1000 + episode).toFloat()
+
             else -> episode.toFloat()
         }
     }
