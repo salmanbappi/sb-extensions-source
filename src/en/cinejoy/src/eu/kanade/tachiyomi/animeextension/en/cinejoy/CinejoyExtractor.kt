@@ -3,9 +3,9 @@ package eu.kanade.tachiyomi.animeextension.en.cinejoy
 import android.util.Base64
 import android.util.Log
 import aniyomi.lib.hlsdash.HlsDashServer
+import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.get
 import keiyoushi.utils.parseAs
@@ -28,8 +28,8 @@ class CinejoyExtractor(
 ) {
 
     // This client refuses connections to loopback/LAN hosts (redirects
-    // included). Note that HlsDashServer registrations stay on the
-    // plain client - its 127.0.0.1 loopback server is intentional.
+    // included). HlsDashServer uses this client only for outbound upstream
+    // playlist/segment fetches, not for its local 127.0.0.1 listener.
     private val guardedClient by lazy { client.withPublicHostGuard() }
     private val playlistUtils by lazy { PlaylistUtils(guardedClient, headers) }
     private val directFileProbe by lazy { DirectFileProbe(client, wingHeaders) }
@@ -218,13 +218,13 @@ class CinejoyExtractor(
                 if (!guardedClient.get(rendition.url, wingHeaders).bodyString().contains("#EXT-X-MAP")) {
                     return@mapNotNull null
                 }
-                Track(HlsDashServer.register(client, wingHeaders, rendition.url, null), rendition.name)
+                Track(HlsDashServer.register(guardedClient, wingHeaders, rendition.url, null), rendition.name)
             }.onFailure { if (it is CancellationException) throw it }.getOrNull()
         }
 
         video.copy(
             videoUrl = HlsDashServer.register(
-                client,
+                guardedClient,
                 wingHeaders,
                 video.videoUrl,
                 if (audioTracks.isEmpty()) video.videoUrl else null,
