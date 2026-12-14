@@ -24,6 +24,7 @@ import keiyoushi.network.get
 import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.Source
 import keiyoushi.utils.addListPreference
+import keiyoushi.utils.parallelCatchingFlatMap
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -162,7 +163,7 @@ class HianimeMs : Source() {
 
     // =========================== Anime Details ============================
     override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val doc = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().asJsoup()
+        val doc = client.get("$baseUrl${anime.url}", headers).asJsoup()
 
         val titleText = doc.selectFirst("h1.hk-title__h")?.text()?.trim() ?: anime.title
         val coverImg = doc.selectFirst("div.hk-title__art img")?.attr("src") ?: anime.thumbnail_url
@@ -220,7 +221,7 @@ class HianimeMs : Source() {
 
     // ============================== Episodes ==============================
     override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val doc = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().asJsoup()
+        val doc = client.get("$baseUrl${anime.url}", headers).asJsoup()
         val epElements = doc.select("section#hk-episodes a.hk-ep")
 
         if (epElements.isNotEmpty()) {
@@ -271,7 +272,7 @@ class HianimeMs : Source() {
 
     // ============================ Video Links =============================
     override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
-        val doc = client.newCall(GET("$baseUrl${episode.url}", headers)).execute().asJsoup()
+        val doc = client.get("$baseUrl${episode.url}", headers).asJsoup()
         val watchElement = doc.selectFirst("article.hk-watch") ?: return emptyList()
         val watchJsonRaw = watchElement.attr("data-hk-watch")
         if (watchJsonRaw.isBlank()) return emptyList()
@@ -384,73 +385,65 @@ class HianimeMs : Source() {
 
     // ============================ Extractors ==============================
 
-    private fun extractMegaPlayVideos(token: String, versions: List<String>): List<Video> {
-        val videoList = mutableListOf<Video>()
-        for (lang in versions) {
-            runCatching {
-                val streamUrl = "$baseUrl/stream/$token/$lang"
-                val resp = client.newCall(GET(streamUrl, headers)).execute()
-                val finalUrl = resp.request.url.toString()
-                val html = resp.body.string()
-                if (!finalUrl.contains("megaplay.buzz")) return@runCatching
+    private suspend fun extractMegaPlayVideos(token: String, versions: List<String>): List<Video> = versions.parallelCatchingFlatMap { lang ->
+        val streamUrl = "$baseUrl/stream/$token/$lang"
+        val resp = client.get(streamUrl, headers)
+        val finalUrl = resp.request.url.toString()
+        val html = resp.body.string()
+        if (!finalUrl.contains("megaplay.buzz")) return@parallelCatchingFlatMap emptyList()
 
-                val fileId = FILE_ID_REGEX.find(html)?.groupValues?.get(1)
-                    ?: DATA_ID_REGEX.find(html)?.groupValues?.get(1)
-                    ?: CID_REGEX.find(html)?.groupValues?.get(1)
-                    ?: return@runCatching
+        val fileId = FILE_ID_REGEX.find(html)?.groupValues?.get(1)
+            ?: DATA_ID_REGEX.find(html)?.groupValues?.get(1)
+            ?: CID_REGEX.find(html)?.groupValues?.get(1)
+            ?: return@parallelCatchingFlatMap emptyList()
 
-                val sourcesUrl = "$MEGAPLAY_ORIGIN/stream/getSources?id=$fileId&id=$fileId"
-                val sourcesHeaders = headers.newBuilder()
-                    .set("Referer", finalUrl)
-                    .set("X-Requested-With", "XMLHttpRequest")
-                    .build()
+        val sourcesUrl = "$MEGAPLAY_ORIGIN/stream/getSources?id=$fileId&id=$fileId"
+        val sourcesHeaders = headers.newBuilder()
+            .set("Referer", finalUrl)
+            .set("X-Requested-With", "XMLHttpRequest")
+            .build()
 
-                val sourcesResp = client.newCall(GET(sourcesUrl, sourcesHeaders)).execute()
-                val sourcesJson = json.parseToJsonElement(sourcesResp.body.string()).jsonObject
+        val sourcesResp = client.get(sourcesUrl, sourcesHeaders)
+        val sourcesJson = json.parseToJsonElement(sourcesResp.body.string()).jsonObject
 
-                val plainFile = sourcesJson["sources"]?.jsonObject?.get("file")?.jsonPrimitive?.contentOrNull
-                    ?.takeIf { it.startsWith("http") }
+        val plainFile = sourcesJson["sources"]?.jsonObject?.get("file")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.startsWith("http") }
 
-                val masterUrl = plainFile ?: run {
-                    val enc = sourcesJson["enc"]?.jsonPrimitive?.contentOrNull ?: return@runCatching
-                    val decrypted = decryptMegaPlayWithFallback(enc) ?: return@runCatching
-                    json.parseToJsonElement(decrypted).jsonObject["file"]?.jsonPrimitive?.contentOrNull
-                        ?: return@runCatching
-                }
-
-                val cdnToken = generateMegaPlayToken(masterUrl)
-                val signedMasterUrl = if (cdnToken.isNotBlank()) {
-                    val sep = if ("?" in masterUrl) "&" else "?"
-                    "$masterUrl${sep}t=$lang&token=${URLEncoder.encode(cdnToken, "UTF-8")}"
-                } else {
-                    masterUrl
-                }
-
-                val trackList = parseTracks(sourcesJson)
-                val thumbnailUrl = parseThumbnailsUrl(sourcesJson)
-                videoList.addAll(
-                    extractProxiedHls(
-                        masterUrl = signedMasterUrl,
-                        streamReferer = "$MEGAPLAY_ORIGIN/",
-                        labelPrefix = "MegaPlay",
-                        audioTag = lang.uppercase(),
-                        trackList = trackList,
-                        thumbnailUrl = thumbnailUrl,
-                    ),
-                )
-            }
+        val masterUrl = plainFile ?: run {
+            val enc = sourcesJson["enc"]?.jsonPrimitive?.contentOrNull ?: return@parallelCatchingFlatMap emptyList()
+            val decrypted = decryptMegaPlayWithFallback(enc) ?: return@parallelCatchingFlatMap emptyList()
+            json.parseToJsonElement(decrypted).jsonObject["file"]?.jsonPrimitive?.contentOrNull
+                ?: return@parallelCatchingFlatMap emptyList()
         }
-        return videoList
+
+        val cdnToken = generateMegaPlayToken(masterUrl)
+        val signedMasterUrl = if (cdnToken.isNotBlank()) {
+            val sep = if ("?" in masterUrl) "&" else "?"
+            "$masterUrl${sep}t=$lang&token=${URLEncoder.encode(cdnToken, "UTF-8")}"
+        } else {
+            masterUrl
+        }
+
+        val trackList = parseTracks(sourcesJson)
+        val thumbnailUrl = parseThumbnailsUrl(sourcesJson)
+        extractProxiedHls(
+            masterUrl = signedMasterUrl,
+            streamReferer = "$MEGAPLAY_ORIGIN/",
+            labelPrefix = "MegaPlay",
+            audioTag = lang.uppercase(),
+            trackList = trackList,
+            thumbnailUrl = thumbnailUrl,
+        )
     }
 
-    private fun extractVidNestVideos(aniListId: Int, epNum: Int, versions: List<String>): List<Video> {
-        val videoList = mutableListOf<Video>()
+    private suspend fun extractVidNestVideos(aniListId: Int, epNum: Int, versions: List<String>): List<Video> {
         val apiHeaders = headers.newBuilder()
             .set("Referer", "$VIDNEST_ORIGIN/")
             .set("Origin", VIDNEST_ORIGIN)
             .build()
 
-        for (lang in versions) {
+        return versions.parallelCatchingFlatMap { lang ->
+            val videoList = mutableListOf<Video>()
             for (serverSlug in listOf("hd-2", "hd-1")) {
                 val resolved = runCatching {
                     val nonce = generateNonce()
@@ -494,8 +487,8 @@ class HianimeMs : Source() {
                     break
                 }
             }
+            videoList
         }
-        return videoList
     }
 
     private fun parseTracks(root: JsonObject): List<Track> = root["tracks"]?.jsonArray?.mapNotNull { trackElem ->

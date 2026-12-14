@@ -6,18 +6,35 @@ plugins {
 
 yuzono {
     name = "ShuttleTV"
-    className = "ShuttleTV"
-    versionCode = 27
-    contentWarning = ContentWarning.SAFE
+    versionCode = 28
+    contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
     source {
         lang = "en"
-        baseUrl = "https://shuttletv.su"
+        baseUrl {
+            mirrors(
+                "https://shuttletv.pk",
+                "https://shuttletv.cr",
+                "https://shuttletv.ga",
+                "https://shuttletv.me",
+            )
+        }
+    }
+
+    deeplink {
+        host("shuttletv.su")
+        host("www.shuttletv.su")
+        host("shuttletv.pk")
+        host("www.shuttletv.pk")
+        host("shuttletv.me")
+        host("www.shuttletv.me")
+        host("shuttletv.cr")
+        host("www.shuttletv.cr")
+        path("/watch/..*")
     }
 }
 
 dependencies {
     implementation(project(":lib:playlistutils"))
-    implementation("com.github.NanoHttpd.nanohttpd:nanohttpd:nanohttpd-project-2.3.1")
 }

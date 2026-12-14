@@ -18,9 +18,11 @@ import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.lib.vidsrcextractor.VidsrcExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
+import keiyoushi.network.get
 import keiyoushi.utils.Source
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.parallelMap
 import keiyoushi.utils.parseAs
 import okhttp3.Headers
 import okhttp3.OkHttpClient
@@ -172,7 +174,7 @@ class Flixer :
 
         val episodeList = mutableListOf<SEpisode>()
         try {
-            val tvResponse = client.newCall(GET("$apiBaseUrl/tv/$id", headers)).execute()
+            val tvResponse = client.get("$apiBaseUrl/tv/$id", headers)
             val tvDetails = tvResponse.parseAs<TvDetailsDto>(json)
             val seasons = tvDetails.seasons ?: emptyList()
             val validSeasons = seasons.filter {
@@ -182,36 +184,35 @@ class Flixer :
                 seasons.filter { (it.episode_count ?: 0) > 0 }
             }
 
-            for (season in validSeasons) {
-                val seasonNum = season.season_number ?: 1
-                val count = season.episode_count ?: 1
-                var loadedFromApi = false
+            episodeList.addAll(
+                validSeasons.parallelMap { season ->
+                    val seasonNum = season.season_number ?: 1
+                    val count = season.episode_count ?: 1
+                    val seasonEpisodes = try {
+                        val seasonRes = client.get("$apiBaseUrl/tv/$id/season/$seasonNum", headers)
+                        val seasonDetails = seasonRes.parseAs<SeasonDetailsDto>(json)
+                        val eps = seasonDetails.episodes ?: emptyList()
+                        eps.map { ep -> ep.toSEpisode(id.toLong(), seasonNum) }
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
 
-                try {
-                    val seasonRes = client.newCall(GET("$apiBaseUrl/tv/$id/season/$seasonNum", headers)).execute()
-                    val seasonDetails = seasonRes.parseAs<SeasonDetailsDto>(json)
-                    val eps = seasonDetails.episodes ?: emptyList()
-                    if (eps.isNotEmpty()) {
-                        eps.forEach { ep ->
-                            episodeList.add(ep.toSEpisode(id.toLong(), seasonNum))
+                    seasonEpisodes.ifEmpty {
+                        if (count > 0) {
+                            (1..count).map { epNum ->
+                                SEpisode.create().apply {
+                                    name = "S$seasonNum E$epNum - Episode $epNum"
+                                    episode_number = epNum.toFloat()
+                                    url = "/tv/$id?season=$seasonNum&episode=$epNum"
+                                    scanlator = "Season $seasonNum"
+                                }
+                            }
+                        } else {
+                            emptyList()
                         }
-                        loadedFromApi = true
                     }
-                } catch (_: Exception) {}
-
-                if (!loadedFromApi && count > 0) {
-                    for (epNum in 1..count) {
-                        episodeList.add(
-                            SEpisode.create().apply {
-                                name = "S$seasonNum E$epNum - Episode $epNum"
-                                episode_number = epNum.toFloat()
-                                url = "/tv/$id?season=$seasonNum&episode=$epNum"
-                                scanlator = "Season $seasonNum"
-                            },
-                        )
-                    }
-                }
-            }
+                }.flatten(),
+            )
         } catch (_: Exception) {
             return listOf(
                 SEpisode.create().apply {

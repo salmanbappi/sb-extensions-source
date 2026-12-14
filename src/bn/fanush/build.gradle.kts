@@ -6,14 +6,13 @@ plugins {
 
 yuzono {
     name = "Fanush"
-    className = "Fanush"
-    versionCode = 1015
+    versionCode = 1016
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
     theme = "jellyfin"
 
     source {
         lang = "bn"
-        baseUrl { custom("https://example.com") }
+        baseUrl { custom("http://103.132.95.221:8096") }
     }
 }

@@ -26,6 +26,7 @@ import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.Source
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSwitchPreference
+import keiyoushi.utils.parallelCatchingFlatMap
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -72,7 +73,7 @@ class Anikura : Source() {
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         if (isTrialExpired) return getTrialExpiredPage()
 
-        val response = client.newCall(GET("$baseUrl/browse?sort=popular&page=$page", headers)).execute()
+        val response = client.get("$baseUrl/browse?sort=popular&page=$page", headers)
         return parseAnimeListPage(response.asJsoup(), page)
     }
 
@@ -80,7 +81,7 @@ class Anikura : Source() {
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
         if (isTrialExpired) return getTrialExpiredPage()
 
-        val response = client.newCall(GET("$baseUrl/browse?sort=trending&page=$page", headers)).execute()
+        val response = client.get("$baseUrl/browse?sort=trending&page=$page", headers)
         return parseAnimeListPage(response.asJsoup(), page)
     }
 
@@ -90,7 +91,7 @@ class Anikura : Source() {
 
         if (query.isNotBlank()) {
             val encodedQuery = URLEncoder.encode(query, "UTF-8")
-            val response = client.newCall(GET("$baseUrl/search?q=$encodedQuery", headers)).execute()
+            val response = client.get("$baseUrl/search?q=$encodedQuery", headers)
             return parseAnimeListPage(response.asJsoup(), page)
         }
 
@@ -121,7 +122,7 @@ class Anikura : Source() {
             }
         }
 
-        val response = client.newCall(GET(urlBuilder.build(), headers)).execute()
+        val response = client.get(urlBuilder.build().toString(), headers)
         return parseAnimeListPage(response.asJsoup(), page)
     }
 
@@ -191,7 +192,7 @@ class Anikura : Source() {
             }
         }
 
-        val html = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().body.string()
+        val html = client.get("$baseUrl${anime.url}", headers).body.string()
         val doc = org.jsoup.Jsoup.parse(html)
 
         val title = Regex("""<meta[^>]+property="og:title"[^>]+content="([^"]+)"""").find(html)?.groupValues?.get(1)
@@ -362,7 +363,7 @@ class Anikura : Source() {
             return emptyList()
         }
 
-        val html = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().body.string()
+        val html = client.get("$baseUrl${anime.url}", headers).body.string()
 
         val matches = Regex("""\\\"id\\\":(\d+),\\\"number\\\":(\d+),\\\"title\\\":\\\"([^\\\"]*)\\\"""").findAll(html)
         val epTitles = mutableMapOf<Int, String>()
@@ -472,48 +473,43 @@ class Anikura : Source() {
         val epNum = Regex("""#ep=(\d+)""").find(episode.url)?.groupValues?.get(1) ?: "1"
         val animeSlug = episode.url.substringAfter("/anime/$animeId/").substringBefore("#").ifBlank { "stream" }
 
-        val hosters = mutableListOf<Hoster>()
+        val hosters = listOf("sub", "dub").parallelCatchingFlatMap { lang ->
+            val apiUrl = "$MAIN_BASE_URL/api/watch/streams?id=$animeId&ep=$epNum&lang=$lang"
+            val streamReqHeaders = headers.newBuilder()
+                .add("x-anikura-player", "1")
+                .set("Referer", "$MAIN_BASE_URL/watch/$animeId/$animeSlug?ep=$epNum&lang=$lang")
+                .build()
 
-        listOf("sub", "dub").forEach { lang ->
-            try {
-                val apiUrl = "$MAIN_BASE_URL/api/watch/streams?id=$animeId&ep=$epNum&lang=$lang"
-                val streamReqHeaders = headers.newBuilder()
-                    .add("x-anikura-player", "1")
-                    .set("Referer", "$MAIN_BASE_URL/watch/$animeId/$animeSlug?ep=$epNum&lang=$lang")
-                    .build()
+            val res = client.get(apiUrl, streamReqHeaders)
+            val body = res.body.string()
+            val json = JSONObject(body)
+            val streams = json.optJSONArray("streams") ?: return@parallelCatchingFlatMap emptyList()
+            buildList {
+                for (i in 0 until streams.length()) {
+                    val streamObj = streams.getJSONObject(i)
+                    val streamUrl = streamObj.optString("url")
+                    if (streamUrl.isBlank()) continue
+                    val label = streamObj.optString("label").ifBlank { "Server ${i + 1} (${lang.uppercase()})" }
+                    val fixedUrl = UrlUtils.fixUrl(streamUrl, MAIN_BASE_URL)
+                    val tracksArray = streamObj.optJSONArray("tracks")?.toString() ?: "[]"
+                    val thumbnailsUrl = streamObj.optString("thumbnailsUrl")
+                        .takeIf { it.isNotBlank() }
+                        ?.let { UrlUtils.fixUrl(it, MAIN_BASE_URL) }
+                        .orEmpty()
+                    val hosterPayload = JSONObject().apply {
+                        put("url", fixedUrl)
+                        put("label", label)
+                        put("tracks", tracksArray)
+                        if (thumbnailsUrl.isNotBlank()) put("thumbnailsUrl", thumbnailsUrl)
+                    }.toString()
 
-                val res = client.newCall(GET(apiUrl, streamReqHeaders)).execute()
-                if (res.isSuccessful) {
-                    val body = res.body.string()
-                    val json = JSONObject(body)
-                    val streams = json.optJSONArray("streams") ?: return@forEach
-                    for (i in 0 until streams.length()) {
-                        val streamObj = streams.getJSONObject(i)
-                        val streamUrl = streamObj.optString("url")
-                        if (streamUrl.isBlank()) continue
-                        val label = streamObj.optString("label").ifBlank { "Server ${i + 1} (${lang.uppercase()})" }
-                        val fixedUrl = UrlUtils.fixUrl(streamUrl, MAIN_BASE_URL)
-                        val tracksArray = streamObj.optJSONArray("tracks")?.toString() ?: "[]"
-                        val thumbnailsUrl = streamObj.optString("thumbnailsUrl")
-                            .takeIf { it.isNotBlank() }
-                            ?.let { UrlUtils.fixUrl(it, MAIN_BASE_URL) }
-                            .orEmpty()
-                        val hosterPayload = JSONObject().apply {
-                            put("url", fixedUrl)
-                            put("label", label)
-                            put("tracks", tracksArray)
-                            if (thumbnailsUrl.isNotBlank()) put("thumbnailsUrl", thumbnailsUrl)
-                        }.toString()
-
-                        hosters.add(
-                            Hoster(
-                                hosterName = label,
-                                hosterUrl = hosterPayload,
-                            ),
-                        )
-                    }
+                    add(
+                        Hoster(
+                            hosterName = label,
+                            hosterUrl = hosterPayload,
+                        ),
+                    )
                 }
-            } catch (_: Exception) {
             }
         }
 
