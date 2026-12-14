@@ -103,10 +103,12 @@ class MovieBox : Source() {
         val idsString = parts[2]
         val mainDetailPath = parts[3]
 
-        val cacheKey = "$se|$ep|$mainDetailPath"
+        val enableDash = preferences.getBoolean(PREF_ENABLE_DASH_KEY, PREF_ENABLE_DASH_DEFAULT)
+        val excluded = preferences.getStringSet(PREF_AUDIO_EXCLUDE_KEY, emptySet()) ?: emptySet()
+        val cacheKey = "$se|$ep|$mainDetailPath|$enableDash|${excluded.sorted().joinToString(",")}"
         val cached = videoListCache[cacheKey]
         if (cached != null && System.currentTimeMillis() - cached.first < 15 * 60 * 1000L && cached.second.isNotEmpty()) {
-            return@withContext cached.second
+            return@withContext cached.second.sortVideos()
         }
 
         val subjectIds = idsString.split("~~").mapIndexedNotNull { index, item ->
@@ -128,10 +130,8 @@ class MovieBox : Source() {
             }
         }
 
-        val excluded = preferences.getStringSet(PREF_AUDIO_EXCLUDE_KEY, emptySet()) ?: emptySet()
         val activeSubjects = subjectIds.filterNot { sub ->
-            val langTag = sub.second.replace("dub", "").replace("dubbed", "").trim()
-            excluded.contains(sub.second) || excluded.contains(langTag)
+            excluded.any { pref -> matchesLanguage(sub.second, pref) }
         }.ifEmpty { subjectIds }
 
         val videos = activeSubjects.map { (sid, lang, dp) ->
@@ -160,7 +160,9 @@ class MovieBox : Source() {
         nextEp: String,
         mainDetailPath: String,
     ) {
-        val nextCacheKey = "$se|$nextEp|$mainDetailPath"
+        val enableDash = preferences.getBoolean(PREF_ENABLE_DASH_KEY, PREF_ENABLE_DASH_DEFAULT)
+        val excluded = preferences.getStringSet(PREF_AUDIO_EXCLUDE_KEY, emptySet()) ?: emptySet()
+        val nextCacheKey = "$se|$nextEp|$mainDetailPath|$enableDash|${excluded.sorted().joinToString(",")}"
         if (videoListCache.containsKey(nextCacheKey)) return
         try {
             val nextVideos = coroutineScope {
@@ -1369,13 +1371,36 @@ class MovieBox : Source() {
         }
     }
 
+    /**
+     * Checks whether a subject language tag or video title matches a preference value,
+     * handling case differences and common aliases (e.g. "ptbr" <-> "Portuguese", "Bangla" <-> "Bengali").
+     */
+    private fun matchesLanguage(text: String, prefValue: String): Boolean {
+        if (prefValue.isBlank()) return false
+        return when {
+            prefValue.contains("original", ignoreCase = true) ->
+                text.contains("original", ignoreCase = true)
+
+            prefValue.equals("ptbr", ignoreCase = true) || prefValue.contains("portuguese", ignoreCase = true) ->
+                text.contains("portuguese", ignoreCase = true) ||
+                    text.contains("português", ignoreCase = true) ||
+                    text.contains("ptbr", ignoreCase = true) ||
+                    text.contains("pt-br", ignoreCase = true)
+
+            prefValue.equals("Bangla", ignoreCase = true) || prefValue.equals("Bengali", ignoreCase = true) ->
+                text.contains("bangla", ignoreCase = true) || text.contains("bengali", ignoreCase = true)
+
+            else -> text.contains(prefValue, ignoreCase = true)
+        }
+    }
+
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT) ?: PREF_QUALITY_DEFAULT
         val audio = preferences.getString(PREF_AUDIO_KEY, PREF_AUDIO_DEFAULT) ?: PREF_AUDIO_DEFAULT
-        val audioMatch = if (audio.contains("original", ignoreCase = true)) "Original" else audio
         return this.sortedWith(
-            compareByDescending<Video> { it.videoTitle.contains("MP4", ignoreCase = true) }
-                .thenByDescending { it.videoTitle.contains(audioMatch, ignoreCase = true) }
+            compareByDescending<Video> { matchesLanguage(it.videoTitle, audio) }
+                .thenByDescending { it.videoTitle.contains("Original", ignoreCase = true) }
+                .thenByDescending { it.videoTitle.contains("MP4", ignoreCase = true) }
                 .thenByDescending { it.videoTitle.contains(quality, ignoreCase = true) }
                 .thenByDescending { it.resolution ?: 0 },
         )
@@ -1585,8 +1610,52 @@ class MovieBox : Source() {
         private const val PREF_AUDIO_KEY = "preferred_audio"
         private const val PREF_AUDIO_TITLE = "Preferred Audio (Dub/Sub)"
         private const val PREF_AUDIO_DEFAULT = "English"
-        private val PREF_AUDIO_ENTRIES = arrayOf("English", "Original", "Original Audio", "Japanese", "Hindi", "Telugu", "Tamil", "Portuguese (Brazil)", "Tagalog")
-        private val PREF_AUDIO_VALUES = arrayOf("English", "Original", "Original Audio", "Japanese", "Hindi", "Telugu", "Tamil", "ptbr", "Tagalog")
+        private val PREF_AUDIO_ENTRIES = arrayOf(
+            "English",
+            "Original",
+            "Original Audio",
+            "Japanese",
+            "Hindi",
+            "Bangla",
+            "Urdu",
+            "Tamil",
+            "Telugu",
+            "Punjabi",
+            "Malayalam",
+            "Kannada",
+            "Arabic",
+            "French",
+            "Spanish",
+            "Spanish (Latam)",
+            "Portuguese (Brazil)",
+            "Indonesian",
+            "Russian",
+            "Tagalog",
+            "Korean",
+        )
+        private val PREF_AUDIO_VALUES = arrayOf(
+            "English",
+            "Original",
+            "Original Audio",
+            "Japanese",
+            "Hindi",
+            "Bangla",
+            "Urdu",
+            "Tamil",
+            "Telugu",
+            "Punjabi",
+            "Malayalam",
+            "Kannada",
+            "Arabic",
+            "French",
+            "Spanish",
+            "SpanishLatam",
+            "ptbr",
+            "Indonesian",
+            "Russian",
+            "Tagalog",
+            "Korean",
+        )
 
         private const val PREF_AUDIO_EXCLUDE_KEY = "pref_audio_exclude"
         private const val PREF_AUDIO_EXCLUDE_TITLE = "Excluded Audio Languages"
