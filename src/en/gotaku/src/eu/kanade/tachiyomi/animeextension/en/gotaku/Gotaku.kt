@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import android.util.Log
 import android.util.LruCache
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -15,7 +16,6 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.TimeStamp
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
@@ -31,7 +31,7 @@ import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.addSwitchPreference
 import keiyoushi.utils.get
 import keiyoushi.utils.getListPreference
-import keiyoushi.utils.getListPreferencePreferencesLazy
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
 import kotlinx.coroutines.async
@@ -294,11 +294,8 @@ abstract class Gotaku :
         filters.forEach { f ->
             when (f) {
                 is Filters.SortFilter -> f.getValue()?.let { params += "sort" to it }
-
                 is Filters.SelectFilter -> f.getValue()?.let { params += f.param to it }
-
                 is Filters.TrackFilter -> f.getValue()?.let { params += "track" to it }
-
                 is Filters.TriStateGroup -> {
                     f.state.forEach { item ->
                         when (item.state) {
@@ -308,9 +305,7 @@ abstract class Gotaku :
                         }
                     }
                 }
-
                 is Filters.TagModeFilter -> f.getValue()?.let { params += "tag_mode" to it }
-
                 else -> {}
             }
         }
@@ -441,9 +436,7 @@ abstract class Gotaku :
         when {
             dto.aired != null && dto.ended != null ->
                 infoLines.add("**Airing**: From ${dto.aired} to ${dto.ended}")
-
             dto.aired != null -> infoLines.add("**Start Date**: ${dto.aired}")
-
             dto.ended != null -> infoLines.add("**End Date**: ${dto.ended}")
         }
 
@@ -640,9 +633,7 @@ abstract class Gotaku :
                 val embedUrl = if (embedPath.startsWith("https")) embedPath else "$baseUrl$embedPath"
                 extractViaHttp(embedUrl, watchReferer, embedDto, hoster)
             }
-
             "download" -> extractDownload(epId, type, watchReferer, hoster)
-
             else -> emptyList()
         }
     }
