@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "RoarZone"
-    className = \"RoarZone\"
     versionCode = 1021
     contentWarning = ContentWarning.SAFE
     libVersion = "16"

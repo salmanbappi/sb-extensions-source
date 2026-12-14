@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "MoviesMod"
-    className = "MoviesMod"
     versionCode = 14
     contentWarning = ContentWarning.SAFE
     libVersion = "16"

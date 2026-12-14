@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "ShuttleTV"
-    className = "ShuttleTv"
     versionCode = 28
     contentWarning = ContentWarning.MIXED
     libVersion = "16"

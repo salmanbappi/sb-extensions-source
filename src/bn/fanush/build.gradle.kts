@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "Fanush"
-    className = \"Fanush\"
     versionCode = 1016
     contentWarning = ContentWarning.SAFE
     libVersion = "16"

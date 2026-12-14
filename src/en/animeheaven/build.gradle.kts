@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "AnimeHeaven"
-    className = "AnimeHeaven"
     versionCode = 11
     contentWarning = ContentWarning.SAFE
     libVersion = "16"

@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "AgniSYS"
-    className = \"AgniSYS\"
     versionCode = 11014
     contentWarning = ContentWarning.MIXED
     libVersion = "16"

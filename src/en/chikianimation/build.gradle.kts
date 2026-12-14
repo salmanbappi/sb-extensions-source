@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "Chikianimation"
-    className = "Chikianimation"
     versionCode = 10
     contentWarning = ContentWarning.SAFE
     libVersion = "16"

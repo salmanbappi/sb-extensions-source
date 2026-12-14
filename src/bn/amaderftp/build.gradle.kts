@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "Amader FTP"
-    className = \"AmaderFtp\"
     versionCode = 1017
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
