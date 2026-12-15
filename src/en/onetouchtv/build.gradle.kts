@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "OneTouch TV"
     className = "OneTouchTV"
-    versionCode = 8
+    versionCode = 9
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

@@ -7,12 +7,13 @@ plugins {
 yuzono {
     name = "InfoMedia"
     className = "InfoMedia"
-    versionCode = 1012
+    versionCode = 1013
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "bn"
         baseUrl = "http://103.225.94.27"
+        id = 3615736726452648083L
     }
 }

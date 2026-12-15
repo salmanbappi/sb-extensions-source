@@ -24,6 +24,7 @@ import keiyoushi.utils.useAsJsoup
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.Executors
@@ -524,7 +525,7 @@ class LocalProxy(private val client: okhttp3.OkHttpClient) {
 
     init {
         try {
-            serverSocket = ServerSocket(0)
+            serverSocket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
             port = serverSocket!!.localPort
             executor.execute {
                 while (serverSocket?.isClosed == false) {

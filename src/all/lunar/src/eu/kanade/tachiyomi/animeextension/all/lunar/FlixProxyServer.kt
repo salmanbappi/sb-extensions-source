@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit
 class FlixProxyServer(
     private val headers: Headers,
     private var segmentMask: ByteArray,
-) : NanoHTTPD(0) {
+) : NanoHTTPD("127.0.0.1", 0) {
 
     fun updateSegmentMask(newMask: ByteArray) {
         if (!newMask.contentEquals(segmentMask)) {

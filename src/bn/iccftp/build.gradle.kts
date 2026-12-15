@@ -7,12 +7,13 @@ plugins {
 yuzono {
     name = "ICC FTP"
     className = "IccFtp"
-    versionCode = 1020
+    versionCode = 1021
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "bn"
-        baseUrl { custom("https://example.com") }
+        custom("http://10.16.100.244")
+        id = 84726193058274619L
     }
 }

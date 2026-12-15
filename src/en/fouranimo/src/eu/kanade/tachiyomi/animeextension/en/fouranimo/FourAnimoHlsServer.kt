@@ -11,7 +11,7 @@ import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.net.URLEncoder
 
-object FourAnimoHlsServer : NanoHTTPD(0) {
+object FourAnimoHlsServer : NanoHTTPD("127.0.0.1", 0) {
 
     val port: Int
         get() = super.getListeningPort()

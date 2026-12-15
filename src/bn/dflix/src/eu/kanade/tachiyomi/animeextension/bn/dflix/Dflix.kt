@@ -2,18 +2,20 @@ package eu.kanade.tachiyomi.animeextension.bn.dflix
 
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
-import extensions.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -28,24 +30,21 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.util.concurrent.TimeUnit
 
-class Dflix : Source() {
-
-    override val name = "Dflix"
-
-    override val baseUrl = "https://dflix.discoveryftp.net"
-
-    override val lang = "bn"
+@Source
+abstract class Dflix : AniSource() {
 
     override val supportsLatest = true
 
-    override val id: Long = 5181466391484419844L
+    private val baseClient: OkHttpClient by lazy {
+        network.client.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
 
-    private val baseClient: OkHttpClient = super.client.newBuilder()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = this
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
-        .build()
-
-    override val client: OkHttpClient = baseClient.newBuilder()
         .dispatcher(
             okhttp3.Dispatcher().apply {
                 maxRequests = 100
@@ -57,7 +56,7 @@ class Dflix : Source() {
             var response = chain.proceed(request)
 
             val url = response.request.url.encodedPath
-            var isLoginPage = url.contains("login/destroy") || url.contains("login/index") || url.contains("login/demo")
+            val isLoginPage = url.contains("login/destroy") || url.contains("login/index") || url.contains("login/demo")
 
             var needsRefresh = isLoginPage
             if (!needsRefresh && response.isSuccessful && request.header("X-Dflix-Retry") == null) {
@@ -79,7 +78,6 @@ class Dflix : Source() {
             }
             response
         }
-        .build()
 
     private val cm by lazy { CookieManager(baseClient, super.headersBuilder().build()["User-Agent"]) }
 
@@ -124,8 +122,9 @@ class Dflix : Source() {
             AnimesPage(combined, false)
         } else {
             val url = Filters.getUrl(query, filters, page)
-            val response = client.newCall(GET(fixUrl(url), headers)).execute()
-            popularAnimeParse(response)
+            client.newCall(GET(fixUrl(url), headers)).execute().use { response ->
+                popularAnimeParse(response)
+            }
         }
     }
 
@@ -160,9 +159,7 @@ class Dflix : Source() {
             .build()
 
         return try {
-            val response = client.newCall(request).execute()
-            val document = response.asJsoup()
-            response.close()
+            val document = client.newCall(request).execute().use { it.asJsoup() }
 
             document.select("div.moviesearchiteam a, a:has(div.fcard), a:has(div.card), div.card a").map { element ->
                 val card = element.selectFirst("div.p-1, div.fcard, div.card") ?: element
@@ -186,13 +183,13 @@ class Dflix : Source() {
         }
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = GET(fixUrl(Filters.getUrl(query, filters, page)), headers)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(GET("$baseUrl/m/recent/$page", headers)).execute().use { popularAnimeParse(it) }
+    }
 
-    override fun searchAnimeParse(response: Response) = popularAnimeParse(response)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = getPopularAnime(page)
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/m/recent/$page", headers)
-
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularAnimeParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animeList = document.select("div.card a.cfocus, a:has(div.fcard), a:has(div.card), div.moviesearchiteam a")
             .map { animeFromElement(it) }
@@ -221,13 +218,12 @@ class Dflix : Source() {
         }
     }
 
-    override fun setupPreferenceScreen(screen: androidx.preference.PreferenceScreen) {}
+    override val hasRelatedAnime: Boolean = true
 
-    override fun relatedAnimeListRequest(anime: SAnime): Request = animeDetailsRequest(anime)
-
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
-        val document = response.asJsoup()
-        val currentUrl = response.request.url.encodedPath
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = withContext(Dispatchers.IO) {
+        val (document, currentUrl) = client.newCall(GET(fixUrl(anime.url), headers)).execute().use { response ->
+            response.asJsoup() to response.request.url.encodedPath
+        }
 
         // 1. Get first 12 cast members
         val castLinks = document.select("a[href*=/people/index/]")
@@ -235,53 +231,72 @@ class Dflix : Source() {
             .distinct()
             .take(12)
 
-        if (castLinks.isEmpty()) {
+        val relatedAnimes = if (castLinks.isEmpty()) {
             // Fallback to basic selector if no cast found
-            return document.select("#movie-related a, div.row:has(h3:contains(Similar)) a, div.row:has(h3:contains(Related)) a, .moviesearchiteam a")
+            document.select("#movie-related a, div.row:has(h3:contains(Similar)) a, div.row:has(h3:contains(Related)) a, .moviesearchiteam a")
                 .map { animeFromElement(it) }
                 .filter { it.title != "Unknown" }
                 .distinctBy { it.url }
-        }
-
-        // 2. Fetch all cast pages in parallel and aggregate movies they worked on
-        val relatedItems = runBlocking(Dispatchers.IO) {
-            castLinks.map { url ->
-                async {
-                    try {
-                        val personDoc = client.newCall(GET(url, headers)).execute().asJsoup()
-                        personDoc.select("h3:contains(Also Worked On) + div.row a[href*=/view/]")
-                            .map { element ->
-                                animeFromElement(element)
-                            }
-                    } catch (e: Exception) {
-                        emptyList<SAnime>()
+        } else {
+            // 2. Fetch all cast pages in parallel and aggregate movies they worked on
+            val relatedItems = coroutineScope {
+                castLinks.map { url ->
+                    async {
+                        try {
+                            val personDoc = client.newCall(GET(url, headers)).execute().use { it.asJsoup() }
+                            personDoc.select("h3:contains(Also Worked On) + div.row a[href*=/view/]")
+                                .map { element ->
+                                    animeFromElement(element)
+                                }
+                        } catch (_: Exception) {
+                            emptyList<SAnime>()
+                        }
                     }
-                }
-            }.awaitAll().flatten()
+                }.awaitAll().flatten()
+            }
+
+            // 3. Find "similarities" (items that appear most frequently across different cast members)
+            relatedItems
+                .filter { it.title != "Unknown" && !it.url.contains(currentUrl) }
+                .groupBy { it.url }
+                .toList()
+                .sortedByDescending { it.second.size } // Most common items first
+                .map { it.second.first() } // Unique items
+                .take(24)
         }
-
-        // 3. Find "similarities" (items that appear most frequently across different cast members)
-        return relatedItems
-            .filter { it.title != "Unknown" && !it.url.contains(currentUrl) }
-            .groupBy { it.url }
-            .toList()
-            .sortedByDescending { it.second.size } // Most common items first
-            .map { it.second.first() } // Unique items
-            .take(24)
+        if (relatedAnimes.isEmpty()) emptyList() else listOf(Related("Related", relatedAnimes))
     }
-
-    override fun latestUpdatesRequest(page: Int) = popularAnimeRequest(page)
-    override fun latestUpdatesParse(response: Response) = popularAnimeParse(response)
 
     override fun getFilterList() = Filters.getFilterList()
 
-    override fun animeDetailsRequest(anime: SAnime): Request = GET(fixUrl(anime.url), headers)
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) {
+            return SAnimeUpdate(anime, episodes)
+        }
 
-    override fun animeDetailsParse(response: Response): SAnime {
-        val document = response.asJsoup()
+        val document = withContext(Dispatchers.IO) {
+            client.newCall(GET(fixUrl(anime.url), headers)).execute().use { it.asJsoup() }
+        }
         val mediaType = getMediaType(document)
 
-        return if (mediaType == "m") getMovieDetails(document) else getSeriesDetails(document)
+        val updatedAnime = if (fetchDetails) {
+            if (mediaType == "m") getMovieDetails(document) else getSeriesDetails(document)
+        } else {
+            anime
+        }
+
+        val updatedEpisodes = if (fetchEpisodes) {
+            parseEpisodeList(document, anime, mediaType)
+        } else {
+            episodes
+        }
+
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
     private fun getMediaType(document: Document): String {
@@ -303,38 +318,30 @@ class Dflix : Source() {
         description = document.selectFirst("p.storyline")?.text()?.trim() ?: ""
     }
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> = withContext(Dispatchers.IO) {
-        val response = client.newCall(GET(fixUrl(anime.url), headers)).execute()
-        val document = response.asJsoup()
-        val mediaType = getMediaType(document)
+    private suspend fun parseEpisodeList(document: Document, anime: SAnime, mediaType: String): List<SEpisode> = if (mediaType == "m") {
+        getMovieMedia(document)
+    } else {
+        val seasonLinks = document.select("tbody tr th.card a[href^='/s/view/']")
+            .map { it.attr("href") }
+            .reversed()
 
-        if (mediaType == "m") {
-            getMovieMedia(document)
+        val episodes = if (seasonLinks.isEmpty()) {
+            extractEpisodes(document)
         } else {
-            val seasonLinks = document.select("tbody tr th.card a[href^='/s/view/']")
-                .map { it.attr("href") }
-                .reversed()
-
-            val episodes = if (seasonLinks.isEmpty()) {
-                extractEpisodes(document)
-            } else {
-                val semaphore = Semaphore(3)
-                coroutineScope {
-                    val allLinks = (listOf(anime.url) + seasonLinks).distinct()
-                    allLinks.map { link ->
-                        async {
-                            semaphore.withPermit {
-                                val res = client.newCall(GET(fixUrl(link), headers)).execute()
-                                val doc = res.asJsoup()
-                                res.close()
-                                extractEpisodes(doc)
-                            }
+            val semaphore = Semaphore(3)
+            withContext(Dispatchers.IO) {
+                val allLinks = (listOf(anime.url) + seasonLinks).distinct()
+                allLinks.map { link ->
+                    async {
+                        semaphore.withPermit {
+                            val doc = client.newCall(GET(fixUrl(link), headers)).execute().use { it.asJsoup() }
+                            extractEpisodes(doc)
                         }
-                    }.awaitAll().flatten()
-                }
+                    }
+                }.awaitAll().flatten()
             }
-            sortEpisodes(episodes)
         }
+        sortEpisodes(episodes)
     }
 
     private fun extractEpisodes(document: Document): List<EpisodeData> {
@@ -388,18 +395,19 @@ class Dflix : Source() {
         }
     }
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = listOf(
+        Hoster(hosterName = "Video", hosterUrl = episode.url),
+    )
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         // Only pass UA and Referer to avoid player incompatibility with complex headers
         val videoHeaders = Headers.Builder()
             .add("User-Agent", headers["User-Agent"]!!)
             .add("Referer", "$baseUrl/")
             .add("Cookie", cm.getCookiesHeaders())
             .build()
-        return listOf(Video(videoUrl = fixUrl(episode.url), videoTitle = "Video", headers = videoHeaders))
+        return listOf(Video(videoUrl = fixUrl(hoster.hosterUrl), videoTitle = "Video", headers = videoHeaders))
     }
-
-    override fun episodeListParse(response: Response): List<SEpisode> = throw Exception("Not used")
-    override fun videoListParse(response: Response): List<Video> = throw Exception("Not used")
 
     data class EpisodeData(
         val seasonEpisode: String,

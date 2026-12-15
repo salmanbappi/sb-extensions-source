@@ -5,38 +5,38 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
-import extensions.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import org.jsoup.Jsoup
 
-class RoarZoneTV :
-    Source(),
+@Source
+abstract class RoarZoneTV :
+    AniSource(),
     ConfigurableAnimeSource {
 
-    override val name = "Roar zone tv"
-    override val baseUrl = "https://tv.roarzone.net"
-    override val lang = "bn"
     override val supportsLatest = false
-    override val id: Long = 84769302158234569L
 
-    override val client: OkHttpClient = network.client.newBuilder()
-        .addInterceptor { chain ->
-            val request = chain.request().newBuilder()
-                .header("Referer", "$baseUrl/")
-                .build()
-            chain.proceed(request)
-        }
-        .build()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor { chain ->
+        val request = chain.request().newBuilder()
+            .header("Referer", "$baseUrl/")
+            .build()
+        chain.proceed(request)
+    }
 
-    private suspend fun fetchChannels(): List<SAnime> {
-        val response = client.newCall(GET(baseUrl, headers)).execute()
-        val document = Jsoup.parse(response.body?.string() ?: "")
+    private suspend fun fetchChannels(): List<SAnime> = withContext(Dispatchers.IO) {
+        val html = client.newCall(GET(baseUrl, headers)).execute().use { it.body.string() }
+        val document = Jsoup.parse(html)
 
-        return document.select(".channel-card").map { element ->
+        document.select(".channel-card").map { element ->
             SAnime.create().apply {
                 title = element.attr("data-title")
                 url = element.attr("data-stream")
@@ -74,31 +74,52 @@ class RoarZoneTV :
         return AnimesPage(filtered, false)
     }
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime = anime.apply {
-        status = SAnime.UNKNOWN
-        description = "Live Stream: $title"
-        initialized = true
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        val updatedAnime = if (fetchDetails) {
+            SAnime.create().apply {
+                url = anime.url
+                title = anime.title
+                thumbnail_url = anime.thumbnail_url
+                genre = anime.genre
+                status = SAnime.UNKNOWN
+                description = "Live Stream: ${anime.title}"
+            }
+        } else {
+            anime
+        }
+        val updatedEpisodes = if (fetchEpisodes) {
+            listOf(
+                SEpisode.create().apply {
+                    name = anime.title
+                    url = anime.url
+                    episode_number = 1F
+                },
+            )
+        } else {
+            episodes
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> = listOf(
-        SEpisode.create().apply {
-            name = anime.title
-            url = anime.url
-            episode_number = 1F
-        },
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = listOf(
+        Hoster(hosterName = "Live Stream", hosterUrl = episode.url),
     )
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
-        val playerUrl = "$baseUrl/player.php?stream=${episode.url}"
-        val response = client.newCall(GET(playerUrl, headers)).execute()
-        val html = response.body?.string() ?: ""
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
+        val playerUrl = "$baseUrl/player.php?stream=${hoster.hosterUrl}"
+        val html = client.newCall(GET(playerUrl, headers)).execute().use { it.body.string() }
 
         // Extract m3u8 from the Plyr/Hls script
         val streamUrl = Regex("""hls\.loadSource\(['"](.*?)['"]\)""").find(html)?.groupValues?.get(1)
             ?: Regex("""source src=['"](.*?)['"]""").find(html)?.groupValues?.get(1)
             ?: throw Exception("Could not find stream URL")
 
-        return listOf(Video(videoUrl = streamUrl, videoTitle = "Live Stream"))
+        listOf(Video(videoUrl = streamUrl, videoTitle = "Live Stream"))
     }
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(

@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.en.fboxtv
 
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -14,35 +15,40 @@ import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import extensions.utils.addBaseUrlPreference
 import extensions.utils.asJsoup
-import keiyoushi.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import org.jsoup.nodes.Document
+import uy.kohesive.injekt.injectLazy
 import kotlin.time.Duration.Companion.seconds
 
-class Fboxtv : Source() {
-
-    override val name = "FboxTV"
-
-    override val baseUrl: String
-        get() = preferences.getString(PREF_BASE_URL_KEY, PREF_BASE_URL_DEFAULT) ?: PREF_BASE_URL_DEFAULT
-
-    override val lang = "en"
+@Source
+abstract class Fboxtv :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
-    override val client: OkHttpClient by lazy {
-        network.client.newBuilder()
-            .rateLimit(permits = 4, period = 1.seconds)
-            .build()
-    }
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder =
+        rateLimit(permits = 4, period = 1.seconds)
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .set("Referer", "$baseUrl/")
@@ -58,15 +64,17 @@ class Fboxtv : Source() {
     private val universalExtractor by lazy { UniversalExtractor(client) }
 
     // ============================== Popular ===============================
-    override suspend fun getPopularAnime(page: Int): AnimesPage {
-        val response = client.newCall(GET("$baseUrl/top-imdb?page=$page", headers)).execute()
-        return parseAnimeListPage(response, page)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(GET("$baseUrl/top-imdb?page=$page", headers)).execute().use { response ->
+            parseAnimeListPage(response, page)
+        }
     }
 
     // ============================== Latest ================================
-    override suspend fun getLatestUpdates(page: Int): AnimesPage {
-        val response = client.newCall(GET("$baseUrl/filter?type=all&page=$page", headers)).execute()
-        return parseAnimeListPage(response, page)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(GET("$baseUrl/filter?type=all&page=$page", headers)).execute().use { response ->
+            parseAnimeListPage(response, page)
+        }
     }
 
     // =============================== Search ===============================
@@ -106,8 +114,11 @@ class Fboxtv : Source() {
             builder.build()
         }
 
-        val response = client.newCall(GET(url, headers)).execute()
-        return parseAnimeListPage(response, page)
+        return withContext(Dispatchers.IO) {
+            client.newCall(GET(url, headers)).execute().use { response ->
+                parseAnimeListPage(response, page)
+            }
+        }
     }
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
@@ -148,10 +159,27 @@ class Fboxtv : Source() {
         if (startsWith("http")) toHttpUrl() else "$baseUrl${if (startsWith("/")) "" else "/"}$this".toHttpUrl()
     }.getOrNull()
 
-    // =========================== Anime Details ============================
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val doc = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().asJsoup()
+    // =========================== Anime Details & Episodes ============================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) {
+            return SAnimeUpdate(anime, episodes)
+        }
 
+        val doc = withContext(Dispatchers.IO) {
+            client.newCall(GET("$baseUrl${anime.url}", headers)).execute().use { it.asJsoup() }
+        }
+
+        val updatedAnime = if (fetchDetails) parseAnimeDetails(doc, anime) else anime
+        val updatedEpisodes = if (fetchEpisodes) parseEpisodeList(doc, anime) else episodes
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private fun parseAnimeDetails(doc: Document, anime: SAnime): SAnime {
         val poster = doc.selectFirst("div.dp-i-c-poster div.film-poster img")
         val rating = doc.selectFirst("button.btn-imdb")?.text()?.substringAfter("IMDB:")?.trim()
         val quality = doc.selectFirst("button.btn-quality strong")?.text()?.trim()
@@ -182,7 +210,6 @@ class Fboxtv : Source() {
                 if (!duration.isNullOrBlank()) appendLine("Duration: $duration")
                 if (countries.isNotBlank()) appendLine("Country: $countries")
             }.trim()
-            initialized = true
         }
     }
 
@@ -192,8 +219,7 @@ class Fboxtv : Source() {
     //   tv:    "/tv/<slug-id>#season=1&ep=1"
     // The site's numeric season/episode/server ids are re-resolved at playback
     // time, so nothing ephemeral is persisted in the database.
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val doc = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().asJsoup()
+    private suspend fun parseEpisodeList(doc: Document, anime: SAnime): List<SEpisode> {
         val showId = doc.showId() ?: return emptyList()
         val isSeries = doc.isSeries()
 
@@ -209,33 +235,33 @@ class Fboxtv : Source() {
 
         val seasons = seasonList(showId)
         val multiSeason = seasons.any { it.first > 1 }
-        val episodes = mutableListOf<SEpisode>()
+        val episodes = coroutineScope {
+            seasons.map { (seasonNum, seasonId) ->
+                async(Dispatchers.IO) {
+                    val epDoc = runCatching {
+                        client.newCall(GET("$baseUrl/ajax/season/episodes/$seasonId", ajaxHeaders)).execute().use { it.asJsoup() }
+                    }.getOrNull() ?: return@async emptyList()
 
-        seasons.forEach { (seasonNum, seasonId) ->
-            val epDoc = runCatching {
-                client.newCall(GET("$baseUrl/ajax/season/episodes/$seasonId", ajaxHeaders)).execute().asJsoup()
-            }.getOrNull() ?: return@forEach
+                    epDoc.select("a.eps-item").mapIndexed { idx, el ->
+                        val label = el.attr("title").ifBlank { el.text() }.trim()
+                        val epNum = EPISODE_NUMBER_REGEX.find(label)?.groupValues?.get(1)?.toIntOrNull() ?: (idx + 1)
+                        val epTitle = label.substringAfter(":", "").trim()
 
-            epDoc.select("a.eps-item").forEachIndexed { idx, el ->
-                val label = el.attr("title").ifBlank { el.text() }.trim()
-                val epNum = EPISODE_NUMBER_REGEX.find(label)?.groupValues?.get(1)?.toIntOrNull() ?: (idx + 1)
-                val epTitle = label.substringAfter(":", "").trim()
-
-                episodes.add(
-                    SEpisode.create().apply {
-                        url = "${anime.url}#season=$seasonNum&ep=$epNum"
-                        name = buildString {
-                            append("S${seasonNum}E$epNum")
-                            if (epTitle.isNotBlank()) append(" - $epTitle")
+                        SEpisode.create().apply {
+                            url = "${anime.url}#season=$seasonNum&ep=$epNum"
+                            name = buildString {
+                                append("S${seasonNum}E$epNum")
+                                if (epTitle.isNotBlank()) append(" - $epTitle")
+                            }
+                            episode_number = if (multiSeason) {
+                                ((seasonNum - 1) * 100 + epNum).toFloat()
+                            } else {
+                                epNum.toFloat()
+                            }
                         }
-                        episode_number = if (multiSeason) {
-                            ((seasonNum - 1) * 100 + epNum).toFloat()
-                        } else {
-                            epNum.toFloat()
-                        }
-                    },
-                )
-            }
+                    }
+                }
+            }.awaitAll().flatten()
         }
 
         return episodes.sortedByDescending { it.episode_number }
@@ -244,7 +270,7 @@ class Fboxtv : Source() {
     /** `/ajax/season/list/<showId>` → ordered list of (seasonNumber, seasonId). */
     private fun seasonList(showId: String): List<Pair<Int, String>> {
         val doc = runCatching {
-            client.newCall(GET("$baseUrl/ajax/season/list/$showId", ajaxHeaders)).execute().asJsoup()
+            client.newCall(GET("$baseUrl/ajax/season/list/$showId", ajaxHeaders)).execute().use { it.asJsoup() }
         }.getOrNull() ?: return emptyList()
 
         return doc.select("a.ss-item").mapIndexedNotNull { idx, el ->
@@ -260,18 +286,20 @@ class Fboxtv : Source() {
 
     // ============================== Hosters ===============================
     // Tier 1: server folders exposed by fboxtv.bz (UpCloud, VixCloud, MegaCloud, ...).
-    // Tier 2 (getVideoList): resolve the folder to the embed it proxies and extract streams.
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    // Tier 2 (fetchVideoList): resolve the folder to the embed it proxies and extract streams.
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val detailPath = episode.url.substringBefore("#")
         val anchor = episode.url.substringAfter("#", "")
 
-        val doc = client.newCall(GET("$baseUrl$detailPath", headers)).execute().asJsoup()
+        val doc = withContext(Dispatchers.IO) {
+            client.newCall(GET("$baseUrl$detailPath", headers)).execute().use { it.asJsoup() }
+        }
         val showId = doc.showId() ?: return emptyList()
 
         val serverListId = if (doc.isSeries()) {
             val season = ANCHOR_SEASON_REGEX.find(anchor)?.groupValues?.get(1)?.toIntOrNull() ?: 1
             val ep = ANCHOR_EPISODE_REGEX.find(anchor)?.groupValues?.get(1)?.toIntOrNull() ?: 1
-            episodeId(showId, season, ep) ?: return emptyList()
+            withContext(Dispatchers.IO) { episodeId(showId, season, ep) } ?: return emptyList()
         } else {
             showId
         }
@@ -280,7 +308,9 @@ class Fboxtv : Source() {
         // episodes under /ajax/episode/servers/<episodeId>.
         val serversPath = if (doc.isSeries()) "servers/$serverListId" else "list/$serverListId"
         val serverDoc = runCatching {
-            client.newCall(GET("$baseUrl/ajax/episode/$serversPath", ajaxHeaders)).execute().asJsoup()
+            withContext(Dispatchers.IO) {
+                client.newCall(GET("$baseUrl/ajax/episode/$serversPath", ajaxHeaders)).execute().use { it.asJsoup() }
+            }
         }.getOrNull() ?: return emptyList()
 
         val excluded = preferences.getStringSet(PREF_EXCLUDE_SERVERS_KEY, emptySet()) ?: emptySet()
@@ -299,7 +329,7 @@ class Fboxtv : Source() {
     private fun episodeId(showId: String, season: Int, episode: Int): String? {
         val seasonId = seasonList(showId).firstOrNull { it.first == season }?.second ?: return null
         val doc = runCatching {
-            client.newCall(GET("$baseUrl/ajax/season/episodes/$seasonId", ajaxHeaders)).execute().asJsoup()
+            client.newCall(GET("$baseUrl/ajax/season/episodes/$seasonId", ajaxHeaders)).execute().use { it.asJsoup() }
         }.getOrNull() ?: return null
 
         return doc.select("a.eps-item").mapIndexedNotNull { idx, el ->
@@ -310,11 +340,11 @@ class Fboxtv : Source() {
     }
 
     // ============================ Stream Extraction ============================
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val serverId = hoster.hosterUrl.substringAfter(HOSTER_SEPARATOR, "")
         if (serverId.isBlank()) return emptyList()
 
-        val embedUrl = resolveEmbedUrl(serverId) ?: return emptyList()
+        val embedUrl = withContext(Dispatchers.IO) { resolveEmbedUrl(serverId) } ?: return emptyList()
         val label = hoster.hosterName
 
         val videos = when {
@@ -328,8 +358,9 @@ class Fboxtv : Source() {
 
     /** `/ajax/episode/sources/<serverId>` → `{"link": "<third-party embed url>"}`. */
     private fun resolveEmbedUrl(serverId: String): String? = runCatching {
-        client.newCall(GET("$baseUrl/ajax/episode/sources/$serverId", ajaxHeaders)).execute()
-            .parseAs<SourceLinkDto>(json).link?.trim()?.ifBlank { null }
+        client.newCall(GET("$baseUrl/ajax/episode/sources/$serverId", ajaxHeaders)).execute().use { response ->
+            response.parseAs<SourceLinkDto>(json).link?.trim()?.ifBlank { null }
+        }
     }.getOrNull()
 
     /**
@@ -487,12 +518,6 @@ class Fboxtv : Source() {
 
     // ============================ Preferences =============================
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
-        screen.addBaseUrlPreference(
-            preferences = preferences,
-            defaultUrl = PREF_BASE_URL_DEFAULT,
-            title = "Base URL",
-            key = PREF_BASE_URL_KEY,
-        )
         screen.addListPreference(
             key = PREF_SERVER_KEY,
             title = "Preferred server",
@@ -538,8 +563,6 @@ class Fboxtv : Source() {
         private val ANCHOR_SEASON_REGEX = Regex("""season=(\d+)""")
         private val ANCHOR_EPISODE_REGEX = Regex("""ep=(\d+)""")
 
-        private const val PREF_BASE_URL_KEY = "pref_base_url"
-        private const val PREF_BASE_URL_DEFAULT = "https://fboxtv.bz"
         private const val PREF_SERVER_KEY = "pref_server"
         private const val PREF_SERVER_DEFAULT = "UpCloud"
         private const val PREF_QUALITY_KEY = "pref_quality"

@@ -33,6 +33,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.text.SimpleDateFormat
@@ -845,7 +846,7 @@ class LocalProxy(private val client: OkHttpClient) {
 
     init {
         try {
-            serverSocket = ServerSocket(0)
+            serverSocket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
             port = serverSocket!!.localPort
             executor.execute {
                 while (serverSocket?.isClosed == false) {

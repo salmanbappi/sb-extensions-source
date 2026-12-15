@@ -6,6 +6,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.InputStream
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.Executors
@@ -35,7 +36,7 @@ class MegaPlayProxy(private val client: OkHttpClient) {
     fun start(): Boolean {
         if (serverSocket != null && !serverSocket!!.isClosed) return true
         return try {
-            serverSocket = ServerSocket(0).also { socket ->
+            serverSocket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")).also { socket ->
                 port = socket.localPort
                 executor.execute {
                     while (!socket.isClosed) {

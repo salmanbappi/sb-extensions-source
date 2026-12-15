@@ -7,12 +7,13 @@ plugins {
 yuzono {
     name = "Dflix"
     className = "Dflix"
-    versionCode = 1058
+    versionCode = 1059
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "bn"
         baseUrl = "https://dflix.discoveryftp.net"
+        id = 5181466391484419844L
     }
 }

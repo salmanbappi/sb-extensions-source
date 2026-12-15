@@ -1,8 +1,5 @@
 package eu.kanade.tachiyomi.animeextension.bn.cineplexbd
 
-import android.app.Application
-import android.content.SharedPreferences
-import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
@@ -10,13 +7,22 @@ import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.FetchType
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
-import extensions.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.getPreferencesLazy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
@@ -26,23 +32,35 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
-import java.net.URLEncoder
+import uy.kohesive.injekt.injectLazy
 
-class CineplexBD : Source() {
+@Source
+abstract class CineplexBD :
+    AniSource(),
+    ConfigurableAnimeSource {
 
-    override val name = "Cineplex BD"
-    override val baseUrl = "http://cineplexbd.net"
-    override val lang = "bn"
     override val supportsLatest = true
-    override val id: Long = 5181466391484419848L
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/search.php?q=&year[]=2026&year[]=2025&page=$page")
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/search.php?q=&page=$page")
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(GET("$baseUrl/search.php?q=&year[]=2026&year[]=2025&page=$page")).execute().use { popularAnimeParse(it) }
+    }
+
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(GET("$baseUrl/search.php?q=&page=$page")).execute().use { popularAnimeParse(it) }
+    }
+
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(searchAnimeRequest(page, query, filters)).execute().use { searchAnimeParse(it) }
+    }
+
+    private fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/search.php?q=&year[]=2026&year[]=2025&page=$page")
+
+    private fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val hasSearchFilter = filters.any {
             (it is YearFilter && it.state.any { y -> y.state }) ||
                 (it is GenreFilter && it.state.any { g -> g.state })
@@ -107,7 +125,7 @@ class CineplexBD : Source() {
         return popularAnimeRequest(page)
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularAnimeParse(response: Response): AnimesPage {
         val page = searchAnimeParse(response)
         val filtered = page.animes.filterNot {
             val title = it.title.lowercase()
@@ -118,9 +136,7 @@ class CineplexBD : Source() {
         return AnimesPage(filtered, page.hasNextPage)
     }
 
-    override fun latestUpdatesParse(response: Response): AnimesPage = popularAnimeParse(response)
-
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private fun searchAnimeParse(response: Response): AnimesPage {
         val doc = response.asJsoup()
         val animeList = mutableListOf<SAnime>()
 
@@ -179,14 +195,29 @@ class CineplexBD : Source() {
         fetch_type = FetchType.Episodes
     }
 
-    override fun animeDetailsRequest(anime: SAnime): Request {
-        val url = if (anime.url.startsWith("/")) anime.url else "/${anime.url}"
-        return GET(baseUrl + url, headers)
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) {
+            return SAnimeUpdate(anime, episodes)
+        }
+
+        val relUrl = if (anime.url.startsWith("/")) anime.url else "/${anime.url}"
+        val (doc, finalUrl) = withContext(Dispatchers.IO) {
+            client.newCall(GET(baseUrl + relUrl, headers)).execute().use { response ->
+                response.asJsoup() to response.request.url.toString()
+            }
+        }
+
+        val updatedAnime = if (fetchDetails) parseAnimeDetails(doc, finalUrl) else anime
+        val updatedEpisodes = if (fetchEpisodes) parseEpisodeList(doc, finalUrl) else episodes
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
-    override fun animeDetailsParse(response: Response): SAnime {
-        val doc = response.asJsoup()
-        val url = response.request.url.toString()
+    private fun parseAnimeDetails(doc: Document, url: String): SAnime {
         val seasonFromUrl = if (url.contains("season=")) {
             url.substringAfter("season=").substringBefore("&").trimEnd('/').trim()
         } else {
@@ -217,7 +248,7 @@ class CineplexBD : Source() {
 
             // Strict author parsing to avoid metadata
             author = doc.select("div.mt-4.text-sm:contains(Director:) span").text()
-                ?: doc.select("a[href*='cast.php'][href*='Director']").text()
+                .ifEmpty { doc.select("a[href*='cast.php'][href*='Director']").text() }
 
             // Status is generally Completed for movies
             status = SAnime.COMPLETED
@@ -235,10 +266,10 @@ class CineplexBD : Source() {
             val score = doc.select("span.pill:contains(User Score:)").text()
 
             var extraInfo = ""
-            if (!year.isNullOrBlank()) extraInfo += "\nYear: $year"
-            if (!duration.isNullOrBlank()) extraInfo += "\nDuration: $duration"
-            if (!lang.isNullOrBlank()) extraInfo += "\n$lang"
-            if (!score.isNullOrBlank()) extraInfo += "\n$score"
+            if (year.isNotBlank()) extraInfo += "\nYear: $year"
+            if (duration.isNotBlank()) extraInfo += "\nDuration: $duration"
+            if (lang.isNotBlank()) extraInfo += "\n$lang"
+            if (score.isNotBlank()) extraInfo += "\n$score"
 
             description = (description + extraInfo).trim()
         }
@@ -252,9 +283,7 @@ class CineplexBD : Source() {
             }.trimEnd('/').trim()
             try {
                 val metaUrl = "$baseUrl/watch.php?$paramName=$id&season=${seasonFromUrl ?: "1"}&meta=1"
-                val metaResponse = client.newCall(GET(metaUrl, headers)).execute()
-                val responseBodyString = metaResponse.body.string()
-                metaResponse.close()
+                val responseBodyString = client.newCall(GET(metaUrl, headers)).execute().use { it.body.string() }
                 val metaJson = json.decodeFromString<JsonObject>(responseBodyString)
 
                 val syn = metaJson["synopsis"]?.jsonPrimitive?.content
@@ -276,9 +305,9 @@ class CineplexBD : Source() {
                 val duration = doc.select("span.chip:matches(\\d+h \\d+m)").text()
                 val lang = doc.select("span.chip:contains(Lang:)").text()
 
-                if (!year.isNullOrBlank()) extraInfo += "\nYear: $year"
-                if (!duration.isNullOrBlank()) extraInfo += "\nDuration: $duration"
-                if (!lang.isNullOrBlank()) extraInfo += "\n$lang"
+                if (year.isNotBlank()) extraInfo += "\nYear: $year"
+                if (duration.isNotBlank()) extraInfo += "\nDuration: $duration"
+                if (lang.isNotBlank()) extraInfo += "\n$lang"
 
                 anime.description = (baseDescription + extraInfo).trim()
 
@@ -288,7 +317,7 @@ class CineplexBD : Source() {
                 if (!castList.isNullOrEmpty()) {
                     anime.artist = castList.joinToString()
                 }
-            } catch (e: Exception) {}
+            } catch (_: Exception) {}
         } else {
             try {
                 val castList = doc.select(".cast-img").map { it.attr("alt") }
@@ -312,7 +341,7 @@ class CineplexBD : Source() {
                 if (!countryChip.isNullOrBlank()) {
                     anime.description = "${anime.description.orEmpty()}\nCountry: $countryChip".trim()
                 }
-            } catch (e: Exception) {}
+            } catch (_: Exception) {}
         }
 
         anime.fetch_type = FetchType.Episodes
@@ -320,13 +349,7 @@ class CineplexBD : Source() {
         return anime
     }
 
-    override fun episodeListRequest(anime: SAnime): Request {
-        val url = if (anime.url.startsWith("/")) anime.url else "/${anime.url}"
-        return GET(baseUrl + url, headers)
-    }
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val url = response.request.url.toString()
+    private suspend fun parseEpisodeList(doc: Document, url: String): List<SEpisode> {
         val episodes = mutableListOf<SEpisode>()
         val showStats = preferences.getBoolean(PREF_STATS_KEY, PREF_STATS_DEFAULT)
 
@@ -336,9 +359,9 @@ class CineplexBD : Source() {
             var epDate: Long = 0L
             if (showStats) {
                 try {
-                    val playerResponse = client.newCall(GET("$baseUrl/player.php?id=$id", headers)).execute()
-                    val responseBodyString = playerResponse.body.string()
-                    playerResponse.close()
+                    val responseBodyString = withContext(Dispatchers.IO) {
+                        client.newCall(GET("$baseUrl/player.php?id=$id", headers)).execute().use { it.body.string() }
+                    }
                     val playerDoc = Jsoup.parse(responseBodyString)
 
                     val viewsSpan = playerDoc.selectFirst("span:contains(👁️)")
@@ -356,7 +379,7 @@ class CineplexBD : Source() {
                         val dateStr = dateSpan.text().substringAfter("Uploaded:").trim()
                         epDate = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).parse(dateStr)?.time ?: 0L
                     }
-                } catch (e: Exception) {}
+                } catch (_: Exception) {}
             }
 
             episodes.add(
@@ -373,7 +396,6 @@ class CineplexBD : Source() {
                 },
             )
         } else if (url.contains("watch.php")) {
-            val doc = response.asJsoup()
             val paramName = if (url.contains("series_id=")) "series_id" else "id"
             val id = if (url.contains("series_id=")) {
                 url.substringAfter("series_id=").substringBefore("&")
@@ -398,171 +420,179 @@ class CineplexBD : Source() {
                 }
             }
 
-            var totalEpisodeCount = 1f
             val firstSeason = seasons.firstOrNull()
-            seasons.forEach { season ->
-                try {
-                    val seasonDoc = if (season == firstSeason) {
-                        doc
-                    } else {
+            val seasonResults = coroutineScope {
+                seasons.map { season ->
+                    async(Dispatchers.IO) {
                         try {
-                            val htmlResponse = client.newCall(GET("$baseUrl/watch.php?$paramName=$id&season=$season", headers)).execute()
-                            val responseBodyString = htmlResponse.body.string()
-                            htmlResponse.close()
-                            Jsoup.parse(responseBodyString)
-                        } catch (e: Exception) {
-                            doc
-                        }
-                    }
-
-                    val seasonEpisodes = try {
-                        val metaUrl = "$baseUrl/watch.php?$paramName=$id&season=$season&meta=1"
-                        val metaResponse = client.newCall(GET(metaUrl, headers)).execute()
-                        val responseBodyString = metaResponse.body.string()
-                        metaResponse.close()
-                        val metaJson = json.decodeFromString<JsonObject>(responseBodyString)
-
-                        metaJson["episodes"]?.jsonObject?.entries?.mapNotNull { (key, value) ->
-                            try {
-                                val epJson = value.jsonObject
-                                val rawName = epJson["title"]?.jsonPrimitive?.content ?: "Episode $key"
-                                val epPath = epJson["path"]?.jsonPrimitive?.content ?: ""
-
-                                var epNum = epJson["episode_number"]?.jsonPrimitive?.content?.toFloatOrNull()
-                                    ?: key.toFloatOrNull()
-                                    ?: 0f
-
-                                if (epNum == 0f) {
-                                    val match = Regex("""(?i)E(\d+)""").find(rawName)
-                                    epNum = match?.groupValues?.get(1)?.toFloatOrNull() ?: 0f
+                            val seasonDoc = if (season == firstSeason) {
+                                doc
+                            } else {
+                                try {
+                                    val responseBodyString = client.newCall(GET("$baseUrl/watch.php?$paramName=$id&season=$season", headers)).execute().use { it.body.string() }
+                                    Jsoup.parse(responseBodyString)
+                                } catch (_: Exception) {
+                                    doc
                                 }
+                            }
 
-                                val epName = cleanEpisodeName(rawName, season, epNum.toInt().toString())
+                            val seasonEpisodes = try {
+                                val metaUrl = "$baseUrl/watch.php?$paramName=$id&season=$season&meta=1"
+                                val responseBodyString = client.newCall(GET(metaUrl, headers)).execute().use { it.body.string() }
+                                val metaJson = json.decodeFromString<JsonObject>(responseBodyString)
 
-                                var epViews: String? = null
-                                if (showStats) {
+                                metaJson["episodes"]?.jsonObject?.entries?.mapNotNull { (key, value) ->
                                     try {
-                                        val epCard = seasonDoc.selectFirst("a[data-ep=${epNum.toInt()}]")
-                                        val viewsSpan = epCard?.selectFirst(".meta-views")
-                                        if (viewsSpan != null) {
-                                            epViews = viewsSpan.text().trim()
+                                        val epJson = value.jsonObject
+                                        val rawName = epJson["title"]?.jsonPrimitive?.content ?: "Episode $key"
+                                        val epPath = epJson["path"]?.jsonPrimitive?.content ?: ""
+
+                                        var epNum = epJson["episode_number"]?.jsonPrimitive?.content?.toFloatOrNull()
+                                            ?: key.toFloatOrNull()
+                                            ?: 0f
+
+                                        if (epNum == 0f) {
+                                            val match = Regex("""(?i)E(\d+)""").find(rawName)
+                                            epNum = match?.groupValues?.get(1)?.toFloatOrNull() ?: 0f
                                         }
-                                    } catch (e: Exception) {}
-                                }
 
-                                // Fetch thumbnail
-                                var thumbnail: String? = null
-                                try {
-                                    val jsonStill = epJson["still"]?.jsonPrimitive?.content
-                                    if (!jsonStill.isNullOrBlank()) {
-                                        thumbnail = jsonStill
-                                    }
-                                    if (thumbnail.isNullOrBlank()) {
-                                        val epCard = seasonDoc.selectFirst("a[data-ep=${epNum.toInt()}]")
-                                        val imgElement = epCard?.selectFirst("img")
-                                        val imgSrc = imgElement?.attr("src") ?: imgElement?.attr("data-src")
-                                        if (!imgSrc.isNullOrBlank()) {
-                                            thumbnail = if (imgSrc.startsWith("http")) imgSrc else "$baseUrl/${imgSrc.trimStart('/')}"
+                                        val epName = cleanEpisodeName(rawName, season, epNum.toInt().toString())
+
+                                        var epViews: String? = null
+                                        if (showStats) {
+                                            try {
+                                                val epCard = seasonDoc.selectFirst("a[data-ep=${epNum.toInt()}]")
+                                                val viewsSpan = epCard?.selectFirst(".meta-views")
+                                                if (viewsSpan != null) {
+                                                    epViews = viewsSpan.text().trim()
+                                                }
+                                            } catch (_: Exception) {}
                                         }
-                                    }
-                                } catch (e: Exception) {}
 
-                                // Fetch summary
-                                var epSummary: String? = null
-                                try {
-                                    epSummary = epJson["synopsis"]?.jsonPrimitive?.content
-                                        ?: epJson["description"]?.jsonPrimitive?.content
-                                        ?: epJson["summary"]?.jsonPrimitive?.content
-                                        ?: epJson["overview"]?.jsonPrimitive?.content
-                                } catch (e: Exception) {}
+                                        // Fetch thumbnail
+                                        var thumbnail: String? = null
+                                        try {
+                                            val jsonStill = epJson["still"]?.jsonPrimitive?.content
+                                            if (!jsonStill.isNullOrBlank()) {
+                                                thumbnail = jsonStill
+                                            }
+                                            if (thumbnail.isNullOrBlank()) {
+                                                val epCard = seasonDoc.selectFirst("a[data-ep=${epNum.toInt()}]")
+                                                val imgElement = epCard?.selectFirst("img")
+                                                val imgSrc = imgElement?.attr("src") ?: imgElement?.attr("data-src")
+                                                if (!imgSrc.isNullOrBlank()) {
+                                                    thumbnail = if (imgSrc.startsWith("http")) imgSrc else "$baseUrl/${imgSrc.trimStart('/')}"
+                                                }
+                                            }
+                                        } catch (_: Exception) {}
 
-                                val epWatchUrl = if (epPath.contains("watch.php")) {
-                                    epPath
-                                } else {
-                                    "/watch.php?$paramName=$id&season=$season&ep=${epNum.toInt()}"
-                                }
+                                        // Fetch summary
+                                        var epSummary: String? = null
+                                        try {
+                                            epSummary = epJson["synopsis"]?.jsonPrimitive?.content
+                                                ?: epJson["description"]?.jsonPrimitive?.content
+                                                ?: epJson["summary"]?.jsonPrimitive?.content
+                                                ?: epJson["overview"]?.jsonPrimitive?.content
+                                        } catch (_: Exception) {}
 
-                                SEpisode.create().apply {
-                                    name = if (seasons.size > 1) "S$season $epName" else epName
-                                    episode_number = epNum
-                                    this.url = epWatchUrl
-                                    if (showStats && epViews != null) {
-                                        scanlator = epViews
+                                        val epWatchUrl = if (epPath.contains("watch.php")) {
+                                            epPath
+                                        } else {
+                                            "/watch.php?$paramName=$id&season=$season&ep=${epNum.toInt()}"
+                                        }
+
+                                        SEpisode.create().apply {
+                                            name = if (seasons.size > 1) "S$season $epName" else epName
+                                            episode_number = epNum
+                                            this.url = epWatchUrl
+                                            if (showStats && epViews != null) {
+                                                scanlator = epViews
+                                            }
+                                            if (!thumbnail.isNullOrBlank()) {
+                                                preview_url = thumbnail
+                                            }
+                                            if (!epSummary.isNullOrBlank()) {
+                                                summary = epSummary
+                                            }
+                                        }
+                                    } catch (_: Exception) {
+                                        null
                                     }
-                                    if (!thumbnail.isNullOrBlank()) {
-                                        preview_url = thumbnail
-                                    }
-                                    if (!epSummary.isNullOrBlank()) {
-                                        summary = epSummary
-                                    }
-                                }
-                            } catch (e: Exception) {
+                                }?.sortedBy { it.episode_number }
+                            } catch (_: Exception) {
                                 null
                             }
-                        }?.sortedBy { it.episode_number }
-                    } catch (e: Exception) {
-                        null
-                    }
 
-                    val finalSeasonEpisodes = if (seasonEpisodes.isNullOrEmpty()) {
-                        seasonDoc.select("a.ep-card").mapNotNull { card ->
-                            try {
-                                val epPath = card.attr("href")
-                                if (epPath.isNullOrBlank()) return@mapNotNull null
-                                val epNumStr = card.attr("data-ep")
-                                val epNum = epNumStr.toFloatOrNull() ?: 0f
+                            seasonEpisodes?.takeIf { it.isNotEmpty() } ?: seasonDoc.select("a.ep-card").mapNotNull { card ->
+                                try {
+                                    val epPath = card.attr("href")
+                                    if (epPath.isNullOrBlank()) return@mapNotNull null
+                                    val epNumStr = card.attr("data-ep")
+                                    val epNum = epNumStr.toFloatOrNull() ?: 0f
 
-                                val rawName = card.selectFirst("span.truncate")?.text() ?: "Episode $epNumStr"
-                                val epName = cleanEpisodeName(rawName, season, epNum.toInt().toString())
+                                    val rawName = card.selectFirst("span.truncate")?.text() ?: "Episode $epNumStr"
+                                    val epName = cleanEpisodeName(rawName, season, epNum.toInt().toString())
 
-                                val imgEl = card.selectFirst("img")
-                                val imgSrc = imgEl?.attr("src") ?: imgEl?.attr("data-src")
-                                val thumbnail = if (!imgSrc.isNullOrBlank()) {
-                                    if (imgSrc.startsWith("http")) imgSrc else "$baseUrl/${imgSrc.trimStart('/')}"
-                                } else {
+                                    val imgEl = card.selectFirst("img")
+                                    val imgSrc = imgEl?.attr("src") ?: imgEl?.attr("data-src")
+                                    val thumbnail = if (!imgSrc.isNullOrBlank()) {
+                                        if (imgSrc.startsWith("http")) imgSrc else "$baseUrl/${imgSrc.trimStart('/')}"
+                                    } else {
+                                        null
+                                    }
+
+                                    val epViews = if (showStats) card.selectFirst(".meta-views")?.text()?.trim() else null
+
+                                    SEpisode.create().apply {
+                                        name = if (seasons.size > 1) "S$season $epName" else epName
+                                        episode_number = epNum
+                                        this.url = epPath
+                                        if (showStats && epViews != null) {
+                                            scanlator = epViews
+                                        }
+                                        if (!thumbnail.isNullOrBlank()) {
+                                            preview_url = thumbnail
+                                        }
+                                    }
+                                } catch (_: Exception) {
                                     null
                                 }
-
-                                val epViews = if (showStats) card.selectFirst(".meta-views")?.text()?.trim() else null
-
-                                SEpisode.create().apply {
-                                    name = if (seasons.size > 1) "S$season $epName" else epName
-                                    episode_number = epNum
-                                    this.url = epPath
-                                    if (showStats && epViews != null) {
-                                        scanlator = epViews
-                                    }
-                                    if (!thumbnail.isNullOrBlank()) {
-                                        preview_url = thumbnail
-                                    }
-                                }
-                            } catch (e: Exception) {
-                                null
-                            }
-                        }.sortedBy { it.episode_number }
-                    } else {
-                        seasonEpisodes
-                    }
-
-                    if (finalSeasonEpisodes != null) {
-                        for (episode in finalSeasonEpisodes) {
-                            episode.episode_number = totalEpisodeCount++
-                            episodes.add(episode)
+                            }.sortedBy { it.episode_number }
+                        } catch (_: Exception) {
+                            emptyList()
                         }
                     }
-                } catch (e: Exception) {}
+                }.awaitAll()
+            }
+
+            var totalEpisodeCount = 1f
+            seasonResults.forEach { list ->
+                for (episode in list) {
+                    episode.episode_number = totalEpisodeCount++
+                    episodes.add(episode)
+                }
             }
         }
         return episodes.reversed()
     }
 
-    override fun videoListRequest(episode: SEpisode): Request {
-        if (episode.url.startsWith("http")) return GET(episode.url, headers)
-        val url = if (episode.url.startsWith("/")) episode.url else "/${episode.url}"
-        return GET(baseUrl + url, headers)
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = listOf(
+        Hoster(hosterName = "Cineplex BD", hosterUrl = episode.url),
+    )
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        val reqUrl = if (hoster.hosterUrl.startsWith("http")) {
+            hoster.hosterUrl
+        } else {
+            val rel = if (hoster.hosterUrl.startsWith("/")) hoster.hosterUrl else "/${hoster.hosterUrl}"
+            baseUrl + rel
+        }
+        return withContext(Dispatchers.IO) {
+            client.newCall(GET(reqUrl, headers)).execute().use { parseVideoResponse(it) }
+        }
     }
 
-    override fun videoListParse(response: Response): List<Video> {
+    private fun parseVideoResponse(response: Response): List<Video> {
         val url = response.request.url.toString()
 
         val responseCookies = response.headers("Set-Cookie")
@@ -618,16 +648,20 @@ class CineplexBD : Source() {
     }
 
     // ================= Relation/Suggestions =================
-    override fun relatedAnimeListRequest(anime: SAnime): Request = animeDetailsRequest(anime)
+    override val hasRelatedAnime: Boolean = true
 
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
-        val doc = response.asJsoup()
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
+        val relUrl = if (anime.url.startsWith("/")) anime.url else "/${anime.url}"
+        val doc = withContext(Dispatchers.IO) {
+            client.newCall(GET(baseUrl + relUrl, headers)).execute().use { it.asJsoup() }
+        }
         val elements = doc.select(".slider-track a[href*='view.php'], .slider-track a[href*='watch.php'], .slider-track a[href*='tview.php']")
             .takeIf { it.isNotEmpty() }
             ?: doc.select("a[href*='view.php'], a[href*='watch.php'], a[href*='tview.php']")
-        return elements.map { parseAnimeItem(it) }
+        val relatedAnimes = elements.map { parseAnimeItem(it) }
             .distinctBy { it.url }
             .filter { it.title != "Unknown Title" }
+        return if (relatedAnimes.isEmpty()) emptyList() else listOf(Related("Related", relatedAnimes))
     }
 
     override fun getFilterList() = AnimeFilterList(

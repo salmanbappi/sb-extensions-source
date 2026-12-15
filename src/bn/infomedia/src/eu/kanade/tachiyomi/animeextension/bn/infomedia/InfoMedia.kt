@@ -3,13 +3,17 @@ package eu.kanade.tachiyomi.animeextension.bn.infomedia
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
-import extensions.utils.Source
 import extensions.utils.asJsoup
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -21,37 +25,41 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import uy.kohesive.injekt.injectLazy
 import java.net.URLDecoder
 import java.net.URLEncoder
 
-class InfoMedia : Source() {
-
-    override val name = "InfoMedia"
-
-    override val baseUrl = "http://103.225.94.27"
+@Source
+abstract class InfoMedia : AniSource() {
 
     private val subDir = "/mediaserver"
 
-    override val lang = "bn"
-
     override val supportsLatest = true
 
-    override val id: Long = 3615736726452648083L
-
-    override val json: Json by injectLazy()
+    private val json: Json by injectLazy()
 
     private val seriesRegex = Regex("""(.+)\s+S(\d+)E(\d+).*""", RegexOption.IGNORE_CASE)
 
-    override fun setupPreferenceScreen(screen: androidx.preference.PreferenceScreen) {}
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(popularAnimeRequest(page)).execute().use { popularAnimeParse(it) }
+    }
 
-    override fun popularAnimeRequest(page: Int): Request {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(latestUpdatesRequest(page)).execute().use { popularAnimeParse(it) }
+    }
+
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(searchAnimeRequest(page, query, filters)).execute().use { popularAnimeParse(it) }
+    }
+
+    private fun popularAnimeRequest(page: Int): Request {
         val pagePath = if (page == 1) "" else "page/$page/"
         return GET("$baseUrl$subDir/index.php/categories/movies/$pagePath?orderby=views&order=DESC")
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularAnimeParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val elements = document.select("div.post-item")
 
@@ -92,14 +100,12 @@ class InfoMedia : Source() {
         return AnimesPage(animeList, hasNextPage)
     }
 
-    override fun latestUpdatesRequest(page: Int): Request {
+    private fun latestUpdatesRequest(page: Int): Request {
         val pagePath = if (page == 1) "" else "page/$page/"
         return GET("$baseUrl$subDir/index.php/categories/movies/$pagePath?orderby=date&order=DESC")
     }
 
-    override fun latestUpdatesParse(response: Response): AnimesPage = popularAnimeParse(response)
-
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val pagePath = if (page == 1) "" else "page/$page/"
         return if (query.isNotEmpty()) {
             GET("$baseUrl$subDir/index.php/$pagePath?s=${URLEncoder.encode(query, "UTF-8")}")
@@ -111,59 +117,82 @@ class InfoMedia : Source() {
         }
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage = popularAnimeParse(response)
-
-    override fun animeDetailsParse(response: Response): SAnime {
-        val document = response.asJsoup()
-        return SAnime.create().apply {
-            title = document.selectFirst("h1.post-title")?.text() ?: "Unknown"
-            description = document.select("div.post-content").text()
-            genre = document.select("div.categories a").joinToString { it.text() }
-            status = SAnime.COMPLETED
-            thumbnail_url = document.selectFirst("div.post-thumbnail img")?.attr("abs:src")
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) {
+            return SAnimeUpdate(anime, episodes)
         }
-    }
 
-    override fun episodeListRequest(anime: SAnime): Request {
-        if (anime.url.contains("is_series=true")) {
-            val baseTitle = URLDecoder.decode(anime.url.substringAfter("base_title=").substringBefore("&"), "UTF-8")
-            return GET("$baseUrl$subDir/index.php/?s=${URLEncoder.encode(baseTitle, "UTF-8")}")
-        }
-        return GET("$baseUrl${anime.url}")
-    }
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val url = response.request.url.toString()
-        val document = response.asJsoup()
-
-        if (url.contains("?s=")) {
-            val elements = document.select("div.post-item")
-            return elements.mapIndexed { index, element ->
-                val aTag = element.selectFirst("a.post-permalink") ?: element.selectFirst("a")!!
-                val epTitle = aTag.attr("title").ifEmpty { aTag.text() }.trim()
-
-                SEpisode.create().apply {
-                    name = epTitle
-                    val fullUrl = aTag.attr("abs:href")
-                    this.url = if (fullUrl.startsWith(baseUrl)) fullUrl.substringAfter(baseUrl) else fullUrl
-                    val epMatch = Regex("""E(\d+)""", RegexOption.IGNORE_CASE).find(epTitle)
-                    episode_number = epMatch?.groupValues?.get(1)?.toFloatOrNull() ?: (elements.size - index).toFloat()
+        val isSeries = anime.url.contains("is_series=true")
+        val updatedAnime = if (fetchDetails) {
+            withContext(Dispatchers.IO) {
+                client.newCall(GET("$baseUrl${anime.url}")).execute().use { response ->
+                    val document = response.asJsoup()
+                    SAnime.create().apply {
+                        url = anime.url
+                        title = document.selectFirst("h1.post-title")?.text() ?: anime.title.ifEmpty { "Unknown" }
+                        description = document.select("div.post-content").text()
+                        genre = document.select("div.categories a").joinToString { it.text() }
+                        status = SAnime.COMPLETED
+                        thumbnail_url = document.selectFirst("div.post-thumbnail img")?.attr("abs:src") ?: anime.thumbnail_url
+                    }
                 }
-            }.sortedByDescending { it.episode_number }
+            }
         } else {
-            return listOf(
-                SEpisode.create().apply {
-                    name = "Full Movie"
-                    episode_number = 1f
-                    val fullUrl = response.request.url.toString()
-                    this.url = if (fullUrl.startsWith(baseUrl)) fullUrl.substringAfter(baseUrl) else fullUrl
-                },
-            )
+            anime
         }
+
+        val updatedEpisodes = if (fetchEpisodes) {
+            if (isSeries) {
+                val baseTitle = URLDecoder.decode(anime.url.substringAfter("base_title=").substringBefore("&"), "UTF-8")
+                withContext(Dispatchers.IO) {
+                    client.newCall(GET("$baseUrl$subDir/index.php/?s=${URLEncoder.encode(baseTitle, "UTF-8")}")).execute().use { response ->
+                        val document = response.asJsoup()
+                        val elements = document.select("div.post-item")
+                        elements.mapIndexed { index, element ->
+                            val aTag = element.selectFirst("a.post-permalink") ?: element.selectFirst("a")!!
+                            val epTitle = aTag.attr("title").ifEmpty { aTag.text() }.trim()
+
+                            SEpisode.create().apply {
+                                name = epTitle
+                                val fullUrl = aTag.attr("abs:href")
+                                this.url = if (fullUrl.startsWith(baseUrl)) fullUrl.substringAfter(baseUrl) else fullUrl
+                                val epMatch = Regex("""E(\d+)""", RegexOption.IGNORE_CASE).find(epTitle)
+                                episode_number = epMatch?.groupValues?.get(1)?.toFloatOrNull() ?: (elements.size - index).toFloat()
+                            }
+                        }.sortedByDescending { it.episode_number }
+                    }
+                }
+            } else {
+                listOf(
+                    SEpisode.create().apply {
+                        name = "Full Movie"
+                        episode_number = 1f
+                        this.url = anime.url
+                    },
+                )
+            }
+        } else {
+            episodes
+        }
+
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
-    override fun videoListParse(response: Response): List<Video> {
-        val document = response.asJsoup()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = listOf(
+        Hoster(hosterName = "Stream", hosterUrl = episode.url),
+    )
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
+        val document = client.newCall(GET("$baseUrl${hoster.hosterUrl}")).execute().use { it.asJsoup() }
+        parseVideoList(document)
+    }
+
+    private fun parseVideoList(document: Document): List<Video> {
         val videoList = mutableListOf<Video>()
 
         document.select("video-js").forEach { videoTag ->

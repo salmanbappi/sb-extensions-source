@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.animeextension.en.anilab
 
 import android.util.LruCache
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
@@ -13,16 +14,25 @@ import eu.kanade.tachiyomi.lib.episodemetadatafetcher.EpisodeMetadataFetcher
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
-import extensions.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSwitchPreference
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.parallelMapNotNullBlocking
 import keiyoushi.utils.parseAs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import okhttp3.FormBody
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import uy.kohesive.injekt.injectLazy
 import java.net.URLEncoder
 
 @Serializable
@@ -118,15 +128,15 @@ data class KyotoSubtitleDto(
     fun toTrack(): Track? = file?.takeIf { lang != "OFF" }?.let { Track(it, label ?: lang.orEmpty()) }
 }
 
-class AniLab : Source() {
-
-    override val name = "AniLab"
-
-    override val baseUrl = "https://anilab2.amdapi.click/api"
-
-    override val lang = "en"
+@Source
+abstract class AniLab :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
+
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
 
     override fun headersBuilder() = super.headersBuilder()
         .set("User-Agent", "okhttp/4.12.0")
@@ -134,9 +144,8 @@ class AniLab : Source() {
 
     private val deviceModel by lazy { KyotoInterceptor.getDeviceModel(preferences) }
 
-    override val client = network.client.newBuilder()
-        .addInterceptor(KyotoInterceptor { deviceModel })
-        .build()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder =
+        addInterceptor(KyotoInterceptor { deviceModel })
 
     private val playlistUtils by lazy {
         PlaylistUtils(client, headers)
@@ -150,13 +159,17 @@ class AniLab : Source() {
 
     // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int): Request = if (page == 1) {
+    private fun popularAnimeRequest(page: Int): Request = if (page == 1) {
         GET("$baseUrl/home", headers)
     } else {
         GET("$baseUrl/category?id=1&page=$page", headers)
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(popularAnimeRequest(page)).execute().use { popularAnimeParse(it) }
+    }
+
+    private fun popularAnimeParse(response: Response): AnimesPage {
         val requestUrl = response.request.url.toString()
         val posts = if (requestUrl.endsWith("/home")) {
             val homeData = response.parseAs<HomeResponseDto>()
@@ -175,9 +188,13 @@ class AniLab : Source() {
 
     // ============================== Latest ================================
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/latest?page=$page", headers)
+    private fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/latest?page=$page", headers)
 
-    override fun latestUpdatesParse(response: Response): AnimesPage {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(latestUpdatesRequest(page)).execute().use { latestUpdatesParse(it) }
+    }
+
+    private fun latestUpdatesParse(response: Response): AnimesPage {
         val data = response.parseAs<PostsResponseDto>()
         val posts = data.posts ?: emptyList()
         return parsePosts(posts, hasNextPage = posts.isNotEmpty())
@@ -185,7 +202,7 @@ class AniLab : Source() {
 
     // =============================== Search ===============================
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val categoryFilter = filters.filterIsInstance<Filters.CategoryFilter>().firstOrNull()
         return when {
             query.isNotBlank() -> {
@@ -203,11 +220,7 @@ class AniLab : Source() {
         }
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
-        val data = response.parseAs<PostsResponseDto>()
-        val posts = data.posts ?: emptyList()
-        return parsePosts(posts, hasNextPage = posts.isNotEmpty())
-    }
+    override suspend fun getSearchAnime(page: Int, query: Int): AnimesPage = throw UnsupportedOperationException()
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
         Filters.CategoryFilter(),
@@ -509,7 +522,7 @@ class AniLab : Source() {
         return normalizedPostId to epId
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val raw = hoster.hosterUrl
         val postId: String
         val targets: List<Pair<String, String>> // (lang, serverId)
@@ -556,41 +569,7 @@ class AniLab : Source() {
         }.sortVideos()
     }
 
-    // ============================ Fallback Video Links =============================
-
-    override fun videoListRequest(episode: SEpisode): Request {
-        val (postId, epId) = parseEpisodeUrl(episode.url)
-        val body = FormBody.Builder().add("id", postId).add("episode", epId).build()
-        return Request.Builder().url("${KyotoInterceptor.PLAY_URL}/servers").post(body).build()
-    }
-
-    override fun videoListParse(response: Response): List<Video> {
-        val postId = (response.request.body as? FormBody)?.let { form ->
-            (0 until form.size).firstOrNull { form.name(it) == "id" }?.let { form.value(it) }
-        }.orEmpty()
-
-        val data = response.parseAs<ServersResponseDto>()
-        val servers = data.list.orEmpty().distinctBy { it.id }
-
-        return servers.parallelCatchingFlatMapBlocking { server ->
-            val serverId = server.id ?: return@parallelCatchingFlatMapBlocking emptyList()
-            val body = FormBody.Builder().add("id", postId).add("server", serverId).build()
-            val req = Request.Builder().url("${KyotoInterceptor.PLAY_URL}/stream").post(body).build()
-            val streamJson = runCatching {
-                client.newCall(req).execute().parseAs<KyotoStreamDto>()
-            }.getOrNull() ?: return@parallelCatchingFlatMapBlocking emptyList()
-
-            val m3u8Url = streamJson.link?.takeIf { it.isNotBlank() } ?: return@parallelCatchingFlatMapBlocking emptyList()
-            val subTracks = streamJson.subtitles.orEmpty().mapNotNull { it.toTrack() }
-            val langLabel = if (server.name?.contains("dub", ignoreCase = true) == true || server.lang?.equals("dub", ignoreCase = true) == true) "DUB" else "SUB"
-
-            playlistUtils.extractFromHls(
-                playlistUrl = m3u8Url,
-                videoNameGen = { quality -> "${server.name ?: "Server"} ($langLabel) - $quality" },
-                subtitleList = subTracks,
-            )
-        }.sortVideos()
-    }
+    // ============================== Settings ==============================
 
     override fun List<Video>.sortVideos(): List<Video> {
         val prefQuality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT) ?: PREF_QUALITY_DEFAULT
@@ -669,8 +648,9 @@ class AniLab : Source() {
         val animeList = posts.parallelMapNotNullBlocking { post ->
             val id = post.id ?: return@parallelMapNotNullBlocking null
             runCatching {
-                val detailResponse = client.newCall(GET("$baseUrl/post?id=$id", headers)).execute()
-                val detail = detailResponse.parseAs<PostDetailsDto>()
+                val detail = client.newCall(GET("$baseUrl/post?id=$id", headers)).execute().use {
+                    it.parseAs<PostDetailsDto>()
+                }
                 SAnime.create().apply {
                     title = detail.title ?: "Anime #$id"
                     thumbnail_url = detail.poster ?: post.poster

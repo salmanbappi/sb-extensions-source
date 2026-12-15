@@ -1,20 +1,27 @@
 package eu.kanade.tachiyomi.animeextension.all.castletv
 
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
-import extensions.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addEditTextPreference
 import keiyoushi.utils.addListPreference
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parallelCatchingMapNotNull
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonBody
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.Headers
 import okhttp3.Request
 import java.io.InputStream
@@ -33,13 +40,14 @@ import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
-class CastleTv : Source() {
+@Source
+abstract class CastleTv :
+    AniSource(),
+    ConfigurableAnimeSource {
 
-    override val name = "Castle TV"
-    override val baseUrl: String
-        get() = preferences.getString(PREF_DOMAIN, PREF_BASE_URL_DEFAULT) ?: PREF_BASE_URL_DEFAULT
-    override val lang = "all"
     override val supportsLatest = true
+
+    private val preferences by getPreferencesLazy()
 
     private val suffix: String
         get() = preferences.getString(PREF_SUFFIX, DEFAULT_SUFFIX) ?: DEFAULT_SUFFIX
@@ -381,48 +389,51 @@ class CastleTv : Source() {
 
     override fun getFilterList(): AnimeFilterList = getCastleTvFilters()
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        anime.initialized = true
-        val movieId = anime.url
-        val securityKey = getSecurityKey() ?: return anime
-        val detailsUrl = "$baseUrl/film-api/v1.9.9/movie?channel=IndiaA&clientType=1&lang=en-US&movieId=$movieId&packageName=$clientPackage"
-
-        val encryptedData = client.newCall(GET(detailsUrl)).execute().use { it.body.string() }
-        if (encryptedData.isBlank()) return anime
-
-        val decryptedJson = decryptData(encryptedData, securityKey) ?: return anime
-        val detailsResponse = decryptedJson.parseAs<MovieDetailsResponse>()
-        val details = detailsResponse.data ?: return anime
-
-        val animeTitle = anime.title
-        val animeThumbnail = anime.thumbnail_url
-        return SAnime.create().apply {
-            title = details.title ?: animeTitle
-            thumbnail_url = details.coverVerticalImage ?: details.coverHorizontalImage ?: animeThumbnail
-            description = details.briefIntroduction
-            genre = details.tags?.joinToString(", ")
-            status = if (details.seasonDescription?.contains("season", true) == true) {
-                SAnime.ONGOING
-            } else {
-                SAnime.COMPLETED
-            }
-            author = details.directors?.joinToString(", ") { p -> p.name ?: "" }
-            artist = details.actors?.joinToString(", ") { p -> p.name ?: "" }
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) {
+            return SAnimeUpdate(anime, episodes)
         }
+
+        val details = withContext(Dispatchers.IO) { fetchMovieDetails(anime.url) }
+            ?: return SAnimeUpdate(anime, episodes)
+
+        val updatedAnime = if (fetchDetails) parseAnimeDetails(anime, details) else anime
+        val updatedEpisodes = if (fetchEpisodes) parseEpisodeList(details) else episodes
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val movieId = anime.url
-        val securityKey = getSecurityKey() ?: return emptyList()
+    private suspend fun fetchMovieDetails(movieId: String): MovieDetailsData? {
+        val securityKey = getSecurityKey() ?: return null
         val detailsUrl = "$baseUrl/film-api/v1.9.9/movie?channel=IndiaA&clientType=1&lang=en-US&movieId=$movieId&packageName=$clientPackage"
-
         val encryptedData = client.newCall(GET(detailsUrl)).execute().use { it.body.string() }
-        if (encryptedData.isBlank()) return emptyList()
+        if (encryptedData.isBlank()) return null
 
-        val decryptedJson = decryptData(encryptedData, securityKey) ?: return emptyList()
-        val detailsResponse = decryptedJson.parseAs<MovieDetailsResponse>()
-        val details = detailsResponse.data ?: return emptyList()
+        val decryptedJson = decryptData(encryptedData, securityKey) ?: return null
+        return decryptedJson.parseAs<MovieDetailsResponse>().data
+    }
 
+    private fun parseAnimeDetails(anime: SAnime, details: MovieDetailsData): SAnime = SAnime.create().apply {
+        url = anime.url
+        title = details.title ?: anime.title
+        thumbnail_url = details.coverVerticalImage ?: details.coverHorizontalImage ?: anime.thumbnail_url
+        description = details.briefIntroduction
+        genre = details.tags?.joinToString(", ")
+        status = if (details.seasonDescription?.contains("season", true) == true) {
+            SAnime.ONGOING
+        } else {
+            SAnime.COMPLETED
+        }
+        author = details.directors?.joinToString(", ") { p -> p.name ?: "" }
+        artist = details.actors?.joinToString(", ") { p -> p.name ?: "" }
+    }
+
+    private suspend fun parseEpisodeList(details: MovieDetailsData): List<SEpisode> {
+        val securityKey = getSecurityKey() ?: return emptyList()
         val episodes = mutableListOf<SEpisode>()
 
         val isSeriesLike = details.movieType == 1 || details.movieType == 3 || details.movieType == 5 || (details.episodes?.size ?: 0) > 1
@@ -649,103 +660,84 @@ class CastleTv : Source() {
         return rawUrl to ""
     }
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val parts = episode.url.split("_")
         if (parts.size != 2) return emptyList()
         val movieId = parts[0]
         val episodeId = parts[1]
 
-        val securityKey = getSecurityKey() ?: return emptyList()
-        val detailsUrl = "$baseUrl/film-api/v1.9.9/movie?channel=IndiaA&clientType=1&lang=en-US&movieId=$movieId&packageName=$clientPackage"
-        val responseBody = client.newCall(GET(detailsUrl)).execute().use { it.body.string() }
-        val detailsDecrypted = decryptData(responseBody, securityKey) ?: return emptyList()
-        val details = detailsDecrypted.parseAs<MovieDetailsResponse>().data ?: return emptyList()
-
+        val details = withContext(Dispatchers.IO) { fetchMovieDetails(movieId) } ?: return emptyList()
         val ep = details.episodes?.find { it.id?.toString() == episodeId } ?: return emptyList()
         val availableTracks = ep.tracks ?: emptyList()
-        val resolutions = listOf(3, 2, 1)
-        val videoList = mutableListOf<Video>()
-
         val hasIndividualVideo = availableTracks.any { it.existIndividualVideo == true }
 
-        if (!hasIndividualVideo && availableTracks.isNotEmpty()) {
-            val allLanguageNames = availableTracks.mapNotNull { it.languageName ?: it.abbreviate }.joinToString(", ")
-
-            val videos = resolutions.parallelCatchingMapNotNull { resolution ->
-                val videoData = fetchVideoData(movieId, episodeId, resolution, null, securityKey) ?: return@parallelCatchingMapNotNull null
-
-                if (videoData.videoUrl != null && videoData.permissionDenied != true) {
-                    val qualityName = when (resolution) {
-                        3 -> "1080p"
-                        2 -> "720p"
-                        1 -> "480p"
-                        else -> "${resolution}p"
-                    }
-                    val (streamUrl, tag) = resolveStreamUrl(videoData)
-                    if (streamUrl.isBlank()) return@parallelCatchingMapNotNull null
-
-                    val subtitleTracks = videoData.subtitles?.mapNotNull { subtitle ->
-                        val subUrl = subtitle.url
-                        if (subUrl.isNullOrBlank()) {
-                            null
-                        } else {
-                            Track(subUrl, subtitle.title ?: subtitle.abbreviate ?: "Unknown")
-                        }
-                    } ?: emptyList()
-
-                    Video(
-                        videoUrl = streamUrl,
-                        videoTitle = "$allLanguageNames - $qualityName$tag",
-                        headers = Headers.Builder().add("Referer", baseUrl).build(),
-                        subtitleTracks = subtitleTracks,
-                    )
-                } else {
-                    null
-                }
-            }
-            videoList.addAll(videos)
-        } else {
-            val videos = availableTracks.parallelCatchingFlatMap { track ->
-                val languageId = track.languageId ?: return@parallelCatchingFlatMap emptyList()
-                val languageName = track.languageName ?: track.abbreviate ?: "Unknown"
-
-                resolutions.parallelCatchingMapNotNull { resolution ->
-                    val videoData = fetchVideoData(movieId, episodeId, resolution, languageId, securityKey) ?: return@parallelCatchingMapNotNull null
-
-                    if (videoData.videoUrl != null && videoData.permissionDenied != true) {
-                        val qualityName = when (resolution) {
-                            3 -> "1080p"
-                            2 -> "720p"
-                            1 -> "480p"
-                            else -> "${resolution}p"
-                        }
-                        val (streamUrl, tag) = resolveStreamUrl(videoData)
-                        if (streamUrl.isBlank()) return@parallelCatchingMapNotNull null
-
-                        val subtitleTracks = videoData.subtitles?.mapNotNull { subtitle ->
-                            val subUrl = subtitle.url
-                            if (subUrl.isNullOrBlank()) {
-                                null
-                            } else {
-                                Track(subUrl, subtitle.title ?: subtitle.abbreviate ?: "Unknown")
-                            }
-                        } ?: emptyList()
-
-                        Video(
-                            videoUrl = streamUrl,
-                            videoTitle = "$languageName - $qualityName$tag",
-                            headers = Headers.Builder().add("Referer", baseUrl).build(),
-                            subtitleTracks = subtitleTracks,
-                        )
-                    } else {
-                        null
-                    }
-                }
-            }
-            videoList.addAll(videos)
+        if (!hasIndividualVideo) {
+            val allLangs = availableTracks.mapNotNull { it.languageName ?: it.abbreviate }
+                .joinToString(", ")
+                .ifBlank { "Castle TV" }
+            return listOf(
+                Hoster(
+                    hosterName = allLangs,
+                    hosterUrl = "${episode.url}|",
+                ),
+            )
         }
 
-        return videoList
+        return availableTracks.mapIndexedNotNull { idx, track ->
+            val languageId = track.languageId ?: return@mapIndexedNotNull null
+            val languageName = track.languageName ?: track.abbreviate ?: "Audio ${idx + 1}"
+            Hoster(
+                hosterName = languageName,
+                hosterUrl = "${episode.url}|$languageId|$languageName",
+            )
+        }
+    }
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        val hostParts = hoster.hosterUrl.split("|")
+        val epParts = hostParts.getOrNull(0).orEmpty().split("_")
+        if (epParts.size != 2) return emptyList()
+        val movieId = epParts[0]
+        val episodeId = epParts[1]
+        val trackLangId = hostParts.getOrNull(1)?.toIntOrNull()
+        val trackLangName = hostParts.getOrNull(2).orEmpty().ifBlank { hoster.hosterName }
+
+        val securityKey = withContext(Dispatchers.IO) { getSecurityKey() } ?: return emptyList()
+        val resolutions = listOf(3, 2, 1)
+
+        return resolutions.parallelCatchingMapNotNull { resolution ->
+            val videoData = fetchVideoData(movieId, episodeId, resolution, trackLangId, securityKey)
+                ?: return@parallelCatchingMapNotNull null
+
+            if (videoData.videoUrl != null && videoData.permissionDenied != true) {
+                val qualityName = when (resolution) {
+                    3 -> "1080p"
+                    2 -> "720p"
+                    1 -> "480p"
+                    else -> "${resolution}p"
+                }
+                val (streamUrl, tag) = resolveStreamUrl(videoData)
+                if (streamUrl.isBlank()) return@parallelCatchingMapNotNull null
+
+                val subtitleTracks = videoData.subtitles?.mapNotNull { subtitle ->
+                    val subUrl = subtitle.url
+                    if (subUrl.isNullOrBlank()) {
+                        null
+                    } else {
+                        Track(subUrl, subtitle.title ?: subtitle.abbreviate ?: "Unknown")
+                    }
+                } ?: emptyList()
+
+                Video(
+                    videoUrl = streamUrl,
+                    videoTitle = "$trackLangName - $qualityName$tag",
+                    headers = Headers.Builder().add("Referer", baseUrl).build(),
+                    subtitleTracks = subtitleTracks,
+                )
+            } else {
+                null
+            }
+        }
     }
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
@@ -758,12 +750,6 @@ class CastleTv : Source() {
             entryValues = listOf(PACKAGE_TV, PACKAGE_MOBILE),
         )
         screen.addEditTextPreference(
-            key = PREF_DOMAIN,
-            default = PREF_BASE_URL_DEFAULT,
-            title = "API Domain",
-            summary = "The domain of Castle TV API (default: $PREF_BASE_URL_DEFAULT)",
-        )
-        screen.addEditTextPreference(
             key = PREF_SUFFIX,
             default = DEFAULT_SUFFIX,
             title = "Decryption Key Suffix",
@@ -772,9 +758,7 @@ class CastleTv : Source() {
     }
 
     companion object {
-        private const val PREF_BASE_URL_DEFAULT = "https://api.hlowb.com"
         private const val DEFAULT_SUFFIX = "T!BgJB"
-        private const val PREF_DOMAIN = "pref_domain"
         private const val PREF_SUFFIX = "pref_suffix"
         private const val PREF_PACKAGE_NAME = "pref_package_name"
         private const val PREF_DEVICE_GUID = "pref_device_guid"
