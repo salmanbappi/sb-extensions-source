@@ -54,8 +54,7 @@ abstract class CineplexBD :
     // Keyed per stream: a stream keeps the credentials of its own page while another video resolves
     private val streamCredentials = Collections.synchronizedMap(
         object : LinkedHashMap<String, StreamCredentials>(16, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, StreamCredentials>) =
-                size > CREDENTIALS_LIMIT
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, StreamCredentials>) = size > CREDENTIALS_LIMIT
         },
     )
 
