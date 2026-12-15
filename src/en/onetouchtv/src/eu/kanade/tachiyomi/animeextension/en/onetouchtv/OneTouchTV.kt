@@ -48,8 +48,7 @@ abstract class OneTouchTV :
     private val json: Json by injectLazy()
     private val context: Application by injectLazy()
 
-    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder =
-        rateLimit(permits = 4, period = 1.seconds)
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 4, period = 1.seconds)
 
     private val m3u8Integration by lazy { M3u8Integration(client) }
 

@@ -40,8 +40,7 @@ abstract class TwoDHive :
     private val preferences by getPreferencesLazy()
     private val json: Json by injectLazy()
 
-    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder =
-        addInterceptor(CloudflareInterceptor(network.client))
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor(CloudflareInterceptor(network.client))
 
     private val proxy by lazy { TwoDHiveProxy(client) }
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }

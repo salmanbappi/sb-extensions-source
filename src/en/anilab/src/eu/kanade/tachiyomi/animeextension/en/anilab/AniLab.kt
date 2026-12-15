@@ -144,8 +144,7 @@ abstract class AniLab :
 
     private val deviceModel by lazy { KyotoInterceptor.getDeviceModel(preferences) }
 
-    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder =
-        addInterceptor(KyotoInterceptor { deviceModel })
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor(KyotoInterceptor { deviceModel })
 
     private val playlistUtils by lazy {
         PlaylistUtils(client, headers)
