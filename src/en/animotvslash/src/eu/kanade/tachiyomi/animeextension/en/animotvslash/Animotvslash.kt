@@ -365,7 +365,8 @@ abstract class Animotvslash :
             json.decodeFromString<List<HosterEmbed>>(hoster.hosterUrl)
         }.getOrElse {
             val parts = hoster.hosterUrl.split("|")
-            val url = parts.getOrNull(0) ?: return emptyList()
+            val url = parts.getOrNull(0)
+            if (url.isNullOrBlank()) return@withContext emptyList()
             val audio = parts.getOrNull(1) ?: "SUB"
             listOf(HosterEmbed(url, audio))
         }
