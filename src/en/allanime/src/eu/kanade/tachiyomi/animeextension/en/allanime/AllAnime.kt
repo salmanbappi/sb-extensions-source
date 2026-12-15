@@ -436,7 +436,13 @@ abstract class AllAnime :
         serverList
             .sortedWith(
                 compareByDescending<Server> {
-                    if (prefServer == "site_default") it.priority else if (it.sourceName.contains(prefServer, true)) 1f else 0f
+                    if (prefServer == "site_default") {
+                        it.priority
+                    } else if (it.sourceName.contains(prefServer, true)) {
+                        1f
+                    } else {
+                        0f
+                    }
                 }.thenByDescending { it.priority },
             )
             .map { server ->

@@ -309,7 +309,6 @@ abstract class WatchAnimeWorld :
     // ============================== Episodes ==============================
 
     private fun parseEpisodeList(document: Document, urlPath: String): List<SEpisode> {
-
         if (urlPath.contains("/movies/")) {
             return listOf(
                 SEpisode.create().apply {
