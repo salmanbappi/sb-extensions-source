@@ -5,30 +5,28 @@ import android.util.Log
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.util.asJsoup
+import keiyoushi.utils.decodeHex
+import keiyoushi.utils.parseAs
+import keiyoushi.utils.useAsJsoup
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import org.mozilla.javascript.Context
 import org.mozilla.javascript.NativeJSON
 import org.mozilla.javascript.NativeObject
 import org.mozilla.javascript.Scriptable
-import uy.kohesive.injekt.injectLazy
 
 class VidGuardExtractor(private val client: OkHttpClient) {
 
     private val playlistUtils by lazy { PlaylistUtils(client) }
 
-    private val json: Json by injectLazy()
-
     fun videosFromUrl(url: String, prefix: String) = videosFromUrl(url) { "${prefix}VidGuard:$it" }
 
     fun videosFromUrl(url: String, videoNameGen: (String) -> String = { quality -> "VidGuard:$quality" }): List<Video> {
         try {
-            val res = client.newCall(GET(url)).execute().asJsoup()
+            val res = client.newCall(GET(url)).execute().useAsJsoup()
             val scriptData = res.selectFirst("script:containsData(eval)")?.data() ?: return emptyList()
 
-            val jsonStr2 = json.decodeFromString<SvgObject>(runJS2(scriptData))
+            val jsonStr2 = runJS2(scriptData).parseAs<SvgObject>()
             val playlistUrl = sigDecode(jsonStr2.stream)
 
             return playlistUtils.extractFromHls(playlistUrl, videoNameGen = videoNameGen)
@@ -40,15 +38,15 @@ class VidGuardExtractor(private val client: OkHttpClient) {
 
     private fun sigDecode(url: String): String {
         val sig = url.split("sig=")[1].split("&")[0]
-        val t = sig.chunked(2)
-            .joinToString("") { (Integer.parseInt(it, 16) xor 2).toChar().toString() }
+        val t = sig.decodeHex()
+            .joinToString("") { ((it.toInt() and 0xFF) xor 2).toChar().toString() }
             .let {
                 val padding = when (it.length % 4) {
                     2 -> "=="
                     3 -> "="
                     else -> ""
                 }
-                String(Base64.decode((it + padding).toByteArray(java.nio.charset.StandardCharsets.UTF_8), Base64.DEFAULT))
+                String(Base64.decode((it + padding).toByteArray(Charsets.UTF_8), Base64.DEFAULT))
             }
             .dropLast(5)
             .reversed()

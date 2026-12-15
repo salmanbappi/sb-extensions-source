@@ -6,14 +6,15 @@ plugins {
 
 yuzono {
     name = "Moviewala"
-    className = "Moviewala"
-    versionCode = 14
+    versionCode = 15
     contentWarning = ContentWarning.NSFW
     libVersion = "16"
 
     source {
         lang = "en"
-        baseUrl = "https://moviewala.tv"
+        baseUrl {
+            custom("https://moviewala.tv")
+        }
     }
 }
 

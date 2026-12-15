@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.animeextension.en.ext1mindrama
 
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animeextension.en.ext1mindrama.extractors.AbyssExtractor
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
@@ -10,36 +11,41 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import keiyoushi.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.network.rateLimit
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import uy.kohesive.injekt.injectLazy
 import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.seconds
 
-class Onemindrama : Source() {
-
-    override val name = "1MinDrama"
-
-    override val baseUrl = "https://1mindrama.net"
+@Source
+abstract class Onemindrama :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     private val apiUrl = "https://api.1mindrama.net/api"
 
-    override val lang = "en"
-
     override val supportsLatest = true
 
-    override val client: OkHttpClient by lazy {
-        network.client.newBuilder()
-            .rateLimit(permits = 5, period = 1.seconds)
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .build()
-    }
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 5, period = 1.seconds)
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
 
     private val playlistUtils by lazy { PlaylistUtils(client) }
 
@@ -51,29 +57,27 @@ class Onemindrama : Source() {
         .add("Accept", "application/json, text/plain, */*")
 
     // ============================== Popular Anime ==============================
-    override suspend fun getPopularAnime(page: Int): AnimesPage {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         val url = "$apiUrl/movies?page=$page&limit=20&sort=views&lang=en"
-        val response = client.newCall(GET(url, headers)).execute()
-        val dto = response.parseAs<MovieListResponseDto>(json)
+        val dto = client.newCall(GET(url, headers)).execute().use { it.parseAs<MovieListResponseDto>(json) }
         val animeList = dto.data?.map { it.toSAnime() } ?: emptyList()
         val hasNextPage = dto.pagination?.let { it.page != null && it.totalPages != null && it.page < it.totalPages }
             ?: (animeList.size >= 20)
-        return AnimesPage(animeList, hasNextPage)
+        AnimesPage(animeList, hasNextPage)
     }
 
     // ============================== Latest Updates =============================
-    override suspend fun getLatestUpdates(page: Int): AnimesPage {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         val url = "$apiUrl/movies?page=$page&limit=20&sort=latest_episode_updated_at&lang=en"
-        val response = client.newCall(GET(url, headers)).execute()
-        val dto = response.parseAs<MovieListResponseDto>(json)
+        val dto = client.newCall(GET(url, headers)).execute().use { it.parseAs<MovieListResponseDto>(json) }
         val animeList = dto.data?.map { it.toSAnime() } ?: emptyList()
         val hasNextPage = dto.pagination?.let { it.page != null && it.totalPages != null && it.page < it.totalPages }
             ?: (animeList.size >= 20)
-        return AnimesPage(animeList, hasNextPage)
+        AnimesPage(animeList, hasNextPage)
     }
 
     // ============================== Search Anime ===============================
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
         val urlBuilder = "$apiUrl/movies".toHttpUrl().newBuilder()
             .addQueryParameter("page", page.toString())
             .addQueryParameter("limit", "20")
@@ -131,12 +135,13 @@ class Onemindrama : Source() {
             urlBuilder.addQueryParameter("lang", selectedLang)
         }
 
-        val response = client.newCall(GET(urlBuilder.build().toString(), headers)).execute()
-        val dto = response.parseAs<MovieListResponseDto>(json)
+        val dto = client.newCall(GET(urlBuilder.build().toString(), headers)).execute().use {
+            it.parseAs<MovieListResponseDto>(json)
+        }
         val animeList = dto.data?.map { it.toSAnime() } ?: emptyList()
         val hasNextPage = dto.pagination?.let { it.page != null && it.totalPages != null && it.page < it.totalPages }
             ?: (animeList.size >= 20)
-        return AnimesPage(animeList, hasNextPage)
+        AnimesPage(animeList, hasNextPage)
     }
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
@@ -147,72 +152,98 @@ class Onemindrama : Source() {
         Filters.GenreFilter(),
     )
 
-    // ============================== Anime Details ==============================
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val movieId = anime.url.substringBefore("#").trimEnd('/').substringAfterLast("/")
-        val response = client.newCall(GET("$apiUrl/movies/$movieId", headers)).execute()
-        val dto = response.parseAs<MovieDetailResponseDto>(json)
-        val movie = dto.data ?: return anime
+    // ======================= Anime Details & Episodes ==========================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = withContext(Dispatchers.IO) {
+        coroutineScope {
+            val movieId = anime.url.substringBefore("#").trimEnd('/').substringAfterLast("/")
 
-        return anime.apply {
-            title = movie.title?.trim() ?: title
-            thumbnail_url = resolveImage(movie.poster ?: movie.backdrop) ?: thumbnail_url
-            movie.backdrop?.let {
-                background_url = resolveImage(it)
-            }
-            description = movie.description?.trim()
-            genre = movie.category?.joinToString(", ")
-            status = when (movie.status?.lowercase()) {
-                "completed", "finished" -> SAnime.COMPLETED
-                "ongoing", "airing" -> SAnime.ONGOING
-                else -> SAnime.UNKNOWN
-            }
-            author = movie.director?.takeIf { it.isNotBlank() }
-            initialized = true
-        }
-    }
-
-    // ============================== Episode List ===============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val movieId = anime.url.substringBefore("#").trimEnd('/').substringAfterLast("/")
-        val response = client.newCall(GET("$apiUrl/episodes?movieId=$movieId&limit=500", headers)).execute()
-        val dto = response.parseAs<EpisodeListResponseDto>(json)
-        val episodeItems = dto.data ?: emptyList()
-
-        val episodes = episodeItems.mapIndexed { index, ep ->
-            val season = ep.seasonNumber ?: ep.season_number ?: 1
-            val epNum = ep.episodeNumber ?: ep.episode_number ?: (index + 1)
-            val calculatedEpNumber = if (season <= 1) {
-                epNum.toFloat()
+            val detailsDeferred = if (fetchDetails) {
+                async {
+                    val dto = client.newCall(GET("$apiUrl/movies/$movieId", headers)).execute().use {
+                        it.parseAs<MovieDetailResponseDto>(json)
+                    }
+                    val movie = dto.data
+                    if (movie == null) {
+                        SAnime.create().apply {
+                            url = anime.url
+                            title = anime.title
+                            thumbnail_url = anime.thumbnail_url
+                        }
+                    } else {
+                        SAnime.create().apply {
+                            url = anime.url
+                            title = movie.title?.trim() ?: anime.title
+                            thumbnail_url = resolveImage(movie.poster ?: movie.backdrop) ?: anime.thumbnail_url
+                            movie.backdrop?.let {
+                                background_url = resolveImage(it)
+                            }
+                            description = movie.description?.trim()
+                            genre = movie.category?.joinToString(", ")
+                            status = when (movie.status?.lowercase()) {
+                                "completed", "finished" -> SAnime.COMPLETED
+                                "ongoing", "airing" -> SAnime.ONGOING
+                                else -> SAnime.UNKNOWN
+                            }
+                            author = movie.director?.takeIf { it.isNotBlank() }
+                        }
+                    }
+                }
             } else {
-                ((season - 1) * 100 + epNum).toFloat()
+                null
             }
 
-            SEpisode.create().apply {
-                url = "${anime.url}#season=$season&ep=$epNum"
-                name = ep.title?.takeIf { it.isNotBlank() } ?: "Episode $epNum"
-                episode_number = calculatedEpNumber
+            val episodesDeferred = if (fetchEpisodes) {
+                async {
+                    val dto = client.newCall(GET("$apiUrl/episodes?movieId=$movieId&limit=500", headers)).execute().use {
+                        it.parseAs<EpisodeListResponseDto>(json)
+                    }
+                    val episodeItems = dto.data ?: emptyList()
+
+                    episodeItems.mapIndexed { index, ep ->
+                        val season = ep.seasonNumber ?: ep.season_number ?: 1
+                        val epNum = ep.episodeNumber ?: ep.episode_number ?: (index + 1)
+                        val calculatedEpNumber = if (season <= 1) {
+                            epNum.toFloat()
+                        } else {
+                            ((season - 1) * 100 + epNum).toFloat()
+                        }
+
+                        SEpisode.create().apply {
+                            url = "${anime.url}#season=$season&ep=$epNum"
+                            name = ep.title?.takeIf { it.isNotBlank() } ?: "Episode $epNum"
+                            episode_number = calculatedEpNumber
+                        }
+                    }.sortedByDescending { it.episode_number }
+                }
+            } else {
+                null
             }
+
+            SAnimeUpdate(detailsDeferred?.await() ?: anime, episodesDeferred?.await() ?: episodes)
         }
-
-        return episodes.sortedByDescending { it.episode_number }
     }
 
     // ============================== Hoster List ================================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = withContext(Dispatchers.IO) {
         val movieId = episode.url.substringBefore("#").trimEnd('/').substringAfterLast("/")
         val seasonNum = Regex("""season=(\d+)""").find(episode.url)?.groupValues?.get(1)?.toIntOrNull() ?: 1
         val epNum = Regex("""ep=(\d+)""").find(episode.url)?.groupValues?.get(1)?.toIntOrNull() ?: 1
 
-        val response = client.newCall(GET("$apiUrl/episodes?movieId=$movieId&limit=500", headers)).execute()
-        val dto = response.parseAs<EpisodeListResponseDto>(json)
+        val dto = client.newCall(GET("$apiUrl/episodes?movieId=$movieId&limit=500", headers)).execute().use {
+            it.parseAs<EpisodeListResponseDto>(json)
+        }
         val episodeItems = dto.data ?: emptyList()
 
         val targetEpisode = episodeItems.find { ep ->
             val s = ep.seasonNumber ?: ep.season_number ?: 1
             val e = ep.episodeNumber ?: ep.episode_number ?: 0
             s == seasonNum && e == epNum
-        } ?: episodeItems.firstOrNull() ?: return emptyList()
+        } ?: episodeItems.firstOrNull() ?: return@withContext emptyList()
 
         val hosters = mutableListOf<Hoster>()
         targetEpisode.servers?.forEach { server ->
@@ -249,11 +280,11 @@ class Onemindrama : Source() {
             )
         }
 
-        return hosters
+        hosters
     }
 
     // ============================== Video List =================================
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val rawHosterUrl = hoster.hosterUrl
         val isDirectMp4 = hoster.hosterName.contains("Direct MP4", ignoreCase = true) ||
             rawHosterUrl.contains("/uploads/", ignoreCase = true)
@@ -337,8 +368,9 @@ class Onemindrama : Source() {
         synchronized(this) {
             if (domainsFetched) return
             try {
-                val response = client.newCall(GET("$apiUrl/settings/domains", headers)).execute()
-                val dto = response.parseAs<DomainSettingsResponseDto>(json)
+                val dto = client.newCall(GET("$apiUrl/settings/domains", headers)).execute().use {
+                    it.parseAs<DomainSettingsResponseDto>(json)
+                }
                 dto.data?.coverDomain?.takeIf { it.isNotBlank() }?.let {
                     coverDomain = normalizeDomain(it)
                 }

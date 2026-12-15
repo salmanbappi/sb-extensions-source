@@ -1,7 +1,5 @@
 package eu.kanade.tachiyomi.animeextension.en.anitusk
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.m3u8server.M3u8Integration
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
@@ -11,8 +9,6 @@ import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
-import eu.kanade.tachiyomi.animesource.model.ThumbnailInfo
-import eu.kanade.tachiyomi.animesource.model.TileInfo
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.cloudflareinterceptor.CloudflareInterceptor
@@ -21,14 +17,19 @@ import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
-import extensions.utils.Source
-import keiyoushi.annotation.AnimiruOnly
+import keiyoushi.annotation.Source
 import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.addSwitchPreference
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -48,11 +49,10 @@ import okhttp3.Response
 import java.text.SimpleDateFormat
 import java.util.Locale
 
-class Anitusk :
-    Source(),
+@Source
+abstract class Anitusk :
+    AniSource(),
     ConfigurableAnimeSource {
-
-    override val name = "Anitummy"
 
     override val baseUrl: String
         get() = preferences.getString(PREF_DOMAIN_KEY, PREF_DOMAIN_DEFAULT) ?: PREF_DOMAIN_DEFAULT
@@ -60,22 +60,20 @@ class Anitusk :
     private val apiBaseUrl: String
         get() = "https://miruro.anifake.com"
 
-    override val lang = "en"
-
     override val supportsLatest = false
 
-    override val client by lazy {
-        network.client.newBuilder().apply {
-            interceptors().removeAll { it.javaClass.simpleName.contains("Cloudflare", true) }
-            addInterceptor(AnituskCloudflareInterceptor(network.client) { baseUrl })
-        }.build()
+    private val preferences by getPreferencesLazy()
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = apply {
+        interceptors().removeAll { it.javaClass.simpleName.contains("Cloudflare", true) }
+        addInterceptor(AnituskCloudflareInterceptor(network.client) { baseUrl })
     }
 
     private val m3u8Integration by lazy { M3u8Integration(client) }
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
-    override val json: Json by lazy {
+    private val json: Json by lazy {
         Json {
             ignoreUnknownKeys = true
             coerceInputValues = true
@@ -87,24 +85,22 @@ class Anitusk :
 
     // ============================== Popular / Latest ==============================
 
-    override fun popularAnimeRequest(page: Int): Request {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         val queryBody = GraphQLRequest(
             query = POPULAR_QUERY,
             variables = GraphQLVariables(page = page),
         )
         val body = json.encodeToString(queryBody).toRequestBody("application/json; charset=utf-8".toMediaType())
-        return POST("https://graphql.anilist.co", headers, body)
+        client.newCall(POST("https://graphql.anilist.co", headers, body)).execute().use(::parseSearchAnime)
     }
-
-    override fun popularAnimeParse(response: Response): AnimesPage = searchAnimeParse(response)
-
-    override fun latestUpdatesRequest(page: Int): Request = throw UnsupportedOperationException()
-
-    override fun latestUpdatesParse(response: Response): AnimesPage = throw UnsupportedOperationException()
 
     // ============================== Search ==============================
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(buildSearchAnimeRequest(page, query, filters)).execute().use(::parseSearchAnime)
+    }
+
+    private fun buildSearchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         var selectedSort = listOf("TRENDING_DESC")
         var selectedGenres: List<String>? = null
         var selectedFormats: List<String>? = null
@@ -164,7 +160,7 @@ class Anitusk :
         return POST("https://graphql.anilist.co", headers, body)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private fun parseSearchAnime(response: Response): AnimesPage {
         val responseBody = response.body.string()
         val anilistRes = json.decodeFromString<AnilistGraphQLResponse>(responseBody)
         val pageInfo = anilistRes.data?.Page
@@ -189,46 +185,61 @@ class Anitusk :
         return AnimesPage(animeList, pageInfo.pageInfo?.hasNextPage ?: (animeList.size == 24))
     }
 
-    // ============================== Anime Details ==============================
+    // ============================== Anime Details & Episodes ==============================
 
-    override fun animeDetailsRequest(anime: SAnime): Request {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = withContext(Dispatchers.IO) {
+        if (!fetchDetails && !fetchEpisodes) {
+            return@withContext SAnimeUpdate(anime, episodes)
+        }
+
         val anilistId = anime.url.substringAfter("/anime/").toInt()
         val queryBody = GraphQLRequest(
             query = DETAILS_QUERY,
             variables = GraphQLVariables(id = anilistId),
         )
         val body = json.encodeToString(queryBody).toRequestBody("application/json; charset=utf-8".toMediaType())
-        return POST("https://graphql.anilist.co", headers, body)
-    }
-
-    override fun animeDetailsParse(response: Response): SAnime {
-        val responseBody = response.body.string()
+        val responseBody = client.newCall(POST("https://graphql.anilist.co", headers, body)).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw Exception("Failed to fetch anime details")
+            }
+            response.body.string()
+        }
         val anilistRes = json.decodeFromString<AnilistGraphQLResponse>(responseBody)
         val media = anilistRes.data?.Media ?: throw Exception("Anime details not found")
 
-        return SAnime.create().apply {
-            val titleLang = preferences.getString(PREF_TITLE_LANG_KEY, "english") ?: "english"
-            title = when (titleLang) {
-                "romaji" -> media.title?.romaji ?: media.title?.english ?: media.title?.native ?: "Unknown Title"
-                "native" -> media.title?.native ?: media.title?.english ?: media.title?.romaji ?: "Unknown Title"
-                else -> media.title?.english ?: media.title?.romaji ?: media.title?.native ?: "Unknown Title"
-            }
-            thumbnail_url = media.coverImage?.extraLarge ?: media.coverImage?.large
-            genre = media.genres?.joinToString() ?: ""
-            status = when (media.status) {
-                "FINISHED" -> SAnime.COMPLETED
-                "RELEASING" -> SAnime.ONGOING
-                "NOT_YET_RELEASED" -> SAnime.UNKNOWN
-                "CANCELLED" -> SAnime.CANCELLED
-                "HIATUS" -> SAnime.ON_HIATUS
-                else -> SAnime.UNKNOWN
-            }
-            author = media.studios?.nodes?.firstOrNull()?.name
+        val updatedAnime = if (fetchDetails) parseAnimeDetails(media) else anime
+        val updatedEpisodes = if (fetchEpisodes) buildEpisodesFromMedia(media, anilistId) else episodes
+        SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
 
-            val scorePosition = preferences.getString(PREF_SCORE_POSITION_KEY, "top") ?: "top"
-            val scoreVal = media.averageScore?.toDouble()?.let { it / 10.0 }
-            description = buildDescription(media.description, scoreVal, scorePosition)
+    private fun parseAnimeDetails(media: AnilistMedia): SAnime = SAnime.create().apply {
+        val titleLang = preferences.getString(PREF_TITLE_LANG_KEY, "english") ?: "english"
+        title = when (titleLang) {
+            "romaji" -> media.title?.romaji ?: media.title?.english ?: media.title?.native ?: "Unknown Title"
+            "native" -> media.title?.native ?: media.title?.english ?: media.title?.romaji ?: "Unknown Title"
+            else -> media.title?.english ?: media.title?.romaji ?: media.title?.native ?: "Unknown Title"
         }
+        thumbnail_url = media.coverImage?.extraLarge ?: media.coverImage?.large
+        genre = media.genres?.joinToString() ?: ""
+        status = when (media.status) {
+            "FINISHED" -> SAnime.COMPLETED
+            "RELEASING" -> SAnime.ONGOING
+            "NOT_YET_RELEASED" -> SAnime.UNKNOWN
+            "CANCELLED" -> SAnime.CANCELLED
+            "HIATUS" -> SAnime.ON_HIATUS
+            else -> SAnime.UNKNOWN
+        }
+        author = media.studios?.nodes?.firstOrNull()?.name
+
+        val scorePosition = preferences.getString(PREF_SCORE_POSITION_KEY, "top") ?: "top"
+        val scoreVal = media.averageScore?.toDouble()?.let { it / 10.0 }
+        description = buildDescription(media.description, scoreVal, scorePosition)
+        initialized = true
     }
 
     private fun formatScore(score: Double?): String? {
@@ -253,23 +264,25 @@ class Anitusk :
 
     // ============================== Related Anime ==============================
 
-    override fun relatedAnimeListRequest(anime: SAnime): Request {
+    override val hasRelatedAnime = true
+    override val relatedAnimeBySearch = false
+
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = withContext(Dispatchers.IO) {
         val anilistId = anime.url.substringAfter("/anime/").toInt()
         val queryBody = GraphQLRequest(
             query = RELATIONS_QUERY,
             variables = GraphQLVariables(id = anilistId),
         )
         val body = json.encodeToString(queryBody).toRequestBody("application/json; charset=utf-8".toMediaType())
-        return POST("https://graphql.anilist.co", headers, body)
-    }
-
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
-        val anilistRes = json.decodeFromString<AnilistGraphQLResponse>(response.body.string())
-        val media = anilistRes.data?.Media ?: return emptyList()
+        val responseBody = client.newCall(POST("https://graphql.anilist.co", headers, body)).execute().use {
+            it.body.string()
+        }
+        val anilistRes = json.decodeFromString<AnilistGraphQLResponse>(responseBody)
+        val media = anilistRes.data?.Media ?: return@withContext emptyList()
         val titleLang = preferences.getString(PREF_TITLE_LANG_KEY, "english") ?: "english"
         val seen = mutableSetOf(media.id)
 
-        return media.relations?.edges.orEmpty().mapNotNull { edge ->
+        val related = media.relations?.edges.orEmpty().mapNotNull { edge ->
             val node = edge.node ?: return@mapNotNull null
             if (node.type != "ANIME" || !seen.add(node.id)) return@mapNotNull null
             SAnime.create().apply {
@@ -282,11 +295,10 @@ class Anitusk :
                 thumbnail_url = node.coverImage?.extraLarge ?: node.coverImage?.large
             }
         }
+        listOfNotNull(related.takeIf { it.isNotEmpty() }?.let { Related("Related", it) })
     }
 
-    // ============================== Episode List ==============================
-
-    override fun episodeListRequest(anime: SAnime): Request = animeDetailsRequest(anime)
+    // ============================== Episode Helpers ==============================
 
     private fun parseDate(dateStr: String?): Long {
         if (dateStr.isNullOrBlank()) return 0L
@@ -360,23 +372,7 @@ class Anitusk :
         return kitsuMap
     }
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val anilistId = anime.url.substringAfter("/anime/").toInt()
-        val queryBody = GraphQLRequest(
-            query = DETAILS_QUERY,
-            variables = GraphQLVariables(id = anilistId),
-        )
-        val body = json.encodeToString(queryBody).toRequestBody("application/json; charset=utf-8".toMediaType())
-        val response = client.newCall(POST("https://graphql.anilist.co", headers, body)).execute()
-        if (!response.isSuccessful) {
-            response.close()
-            throw Exception("Failed to fetch episodes list")
-        }
-
-        val responseBody = response.body.string()
-        val anilistRes = json.decodeFromString<AnilistGraphQLResponse>(responseBody)
-        val media = anilistRes.data?.Media ?: throw Exception("Anime not found on AniList")
-
+    private fun buildEpisodesFromMedia(media: AnilistMedia, anilistId: Int): List<SEpisode> {
         val airedEps = media.nextAiringEpisode?.episode?.let { it - 1 } ?: media.episodes ?: 0
         val totalEps = if (airedEps > 0) airedEps else media.episodes ?: 0
 
@@ -429,11 +425,9 @@ class Anitusk :
         return list.reversed()
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> = emptyList()
-
     // ============================== Video / Hoster List ==============================
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val parts = episode.url.split("/")
         val anilistId = parts[2]
         val episodeNumber = parts[3]
@@ -446,9 +440,9 @@ class Anitusk :
         )
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
         val urlPath = hoster.hosterUrl
-        if (urlPath.isBlank()) return emptyList()
+        if (urlPath.isBlank()) return@withContext emptyList()
 
         val audioTypes = listOf("sub", "dub")
         val excludedServers = preferences.getStringSet(PREF_EXCLUDE_SERVERS_KEY, emptySet()) ?: emptySet()
@@ -550,7 +544,7 @@ class Anitusk :
                 }
                 videoList
             }
-            return videos.filter { video ->
+            return@withContext videos.filter { video ->
                 !excludedServers.any { video.videoTitle.contains(it, ignoreCase = true) }
             }
         }
@@ -666,34 +660,19 @@ class Anitusk :
             typeVideos
         }
 
-        return videos.filter { video ->
+        videos.filter { video ->
             !excludedServers.any { video.videoTitle.contains(it, ignoreCase = true) }
         }
     }
 
     // ============================== Seek Previews ==============================
 
-    @Volatile
-    private var imageTileHeaders = emptyMap<String, Headers>()
-
-    @AnimiruOnly
-    override suspend fun getVideoThumbnails(video: Video): ThumbnailInfo? {
+    override suspend fun fetchVideoThumbnails(video: Video): VideoThumbnails? {
         val internal = video.internalData
         if (!internal.startsWith(THUMBNAILS_PREFIX)) return null
         val vttUrl = internal.removePrefix(THUMBNAILS_PREFIX).toHttpUrlOrNull() ?: return null
         val vttHeaders = video.headers ?: headers
-        val thumbnails = VideoThumbnails.fromVtt(client.get(vttUrl, vttHeaders)) ?: return null
-        imageTileHeaders = thumbnails.headers?.let { tileHeaders -> thumbnails.imageUrls.associateWith { tileHeaders } }.orEmpty()
-        return ThumbnailInfo(
-            tileInfo = thumbnails.tiles.map { TileInfo(it.imageIndex, it.timeMs, it.x, it.y, it.width, it.height) },
-            imageTileUrls = thumbnails.imageUrls,
-        )
-    }
-
-    @AnimiruOnly
-    override suspend fun getImageTile(url: String): Bitmap? {
-        val tileHeaders = imageTileHeaders[url] ?: headers
-        return client.get(url, tileHeaders).use { BitmapFactory.decodeStream(it.body.byteStream()) }
+        return client.get(vttUrl, vttHeaders).use { VideoThumbnails.fromVtt(it) }
     }
 
     // ============================== Video Sorting ==============================

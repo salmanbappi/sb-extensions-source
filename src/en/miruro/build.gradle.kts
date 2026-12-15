@@ -6,8 +6,7 @@ plugins {
 
 yuzono {
     name = "Miruro.tv"
-    className = "Miruro"
-    versionCode = 19
+    versionCode = 20
     contentWarning = ContentWarning.NSFW
     libVersion = "16"
 

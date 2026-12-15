@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.en.vegamovies
 
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -18,31 +19,36 @@ import eu.kanade.tachiyomi.lib.streamwishextractor.StreamWishExtractor
 import eu.kanade.tachiyomi.lib.unpacker.autoUnpacker
 import eu.kanade.tachiyomi.network.GET
 import extensions.utils.asJsoup
-import keiyoushi.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
+import keiyoushi.utils.getPreferencesLazy
+import kotlinx.serialization.json.Json
 import okhttp3.FormBody
 import okhttp3.Headers
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
+import uy.kohesive.injekt.injectLazy
 import java.net.URLEncoder
 
-class Vegamovies : Source() {
-
-    override val name = "Vegamovies"
-
-    override val baseUrl = "https://vegamovies16.co.in"
-
-    override val lang = "en"
+@Source
+abstract class Vegamovies :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
-    override val client by lazy {
-        network.client.newBuilder()
-            .addInterceptor(CloudflareInterceptor(network.client))
-            .build()
-    }
+    override val hasRelatedAnime = true
+
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor(CloudflareInterceptor(network.client))
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .add("Referer", "$baseUrl/")
@@ -178,11 +184,22 @@ class Vegamovies : Source() {
             ),
         )
 
-    // =========================== Anime Details ============================
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
+    // ===================== Anime Details & Episodes =======================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
         val response = client.newCall(GET("$baseUrl${anime.url}", headers)).execute()
         val doc = response.asJsoup()
+        val updatedAnime = if (fetchDetails) parseAnimeDetails(doc, anime) else anime
+        val updatedEpisodes = if (fetchEpisodes) parseEpisodeList(doc, anime) else episodes
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
 
+    private fun parseAnimeDetails(doc: Document, anime: SAnime): SAnime {
         val titleText = doc.selectFirst("h1.entry-title, h3.entry-title")?.text()?.trim() ?: anime.title
         val thumbnail = doc.selectFirst(
             "div.entry-content img[src*=/covers/], div.entry-content img[src*=/uploads/], img.blog-picture",
@@ -234,12 +251,12 @@ class Vegamovies : Source() {
             ?: doc.select("div.entry-content a[href*=/category/], div.entry-content a[href*=/genre/]")
                 .joinToString(", ") { it.text() }.ifBlank { null }
 
-        return anime.apply {
+        return SAnime.create().apply {
+            url = anime.url
             title = titleText
             thumbnail_url = thumbnail
             genre = genreText
             status = SAnime.COMPLETED
-            initialized = true
             description = buildString {
                 if (!plotText.isNullOrBlank()) {
                     append(plotText)
@@ -259,12 +276,8 @@ class Vegamovies : Source() {
         }
     }
 
-    // ============================== Episodes ==============================
     // Parse multi-season & multi-episode TV series & movies from post DOM HTML.
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val response = client.newCall(GET("$baseUrl${anime.url}", headers)).execute()
-        val doc = response.asJsoup()
-
+    private fun parseEpisodeList(doc: Document, anime: SAnime): List<SEpisode> {
         val pageText = doc.selectFirst("div.entry-content")?.text() ?: ""
         val audioTag = when {
             pageText.contains("Dual Audio", ignoreCase = true) -> "Dual Audio"
@@ -364,7 +377,7 @@ class Vegamovies : Source() {
     }
 
     // ============================ Video Links =============================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val rawUrl = if (episode.url.startsWith("http")) episode.url else "$baseUrl${episode.url}"
         val basePostUrl = rawUrl.substringBefore("#")
         val targetEp = Regex("""#ep=(\d+)""", RegexOption.IGNORE_CASE).find(rawUrl)?.groupValues?.get(1)?.toIntOrNull()
@@ -494,7 +507,7 @@ class Vegamovies : Source() {
         return if (!sizeMatch.isNullOrBlank()) "$qual ($sizeMatch)" else qual
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val rawHosterUrl = hoster.hosterUrl
         val refHeaders = headersBuilder()
             .set("Referer", "$baseUrl/")
@@ -693,11 +706,9 @@ class Vegamovies : Source() {
     }
 
     // ============================ Recommendations ========================
-    override fun relatedAnimeListRequest(anime: SAnime): Request = GET("$baseUrl${anime.url}", headers)
-
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
-        val doc = response.asJsoup()
-        return doc.select("article.post-item, div.recent-posts li").mapNotNull { element ->
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
+        val doc = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().asJsoup()
+        val items = doc.select("article.post-item, div.recent-posts li").mapNotNull { element ->
             val linkEl = element.selectFirst("a") ?: return@mapNotNull null
             val href = linkEl.attr("href")
             if (href.isBlank() || href.contains("#")) return@mapNotNull null
@@ -707,6 +718,7 @@ class Vegamovies : Source() {
                 thumbnail_url = element.selectFirst("img")?.attr("abs:src")
             }
         }
+        return if (items.isNotEmpty()) listOf(Related("Related", items)) else emptyList()
     }
 
     // ============================== Settings ==============================

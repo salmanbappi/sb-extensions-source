@@ -6,14 +6,18 @@ plugins {
 
 yuzono {
     name = "Vidbox"
-    className = "Vidbox"
-    versionCode = 5
+    versionCode = 6
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "en"
-        baseUrl = "https://vidbox.vc"
+        baseUrl {
+            mirrors(
+                "https://vidbox.ac",
+                "https://vidbox.vc",
+            )
+        }
     }
 }
 

@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.animeextension.en.myasiantv
 
 import android.util.Base64
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -19,14 +20,17 @@ import eu.kanade.tachiyomi.lib.streamwishextractor.StreamWishExtractor
 import eu.kanade.tachiyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import extensions.utils.Source
-import extensions.utils.addBaseUrlPreference
 import extensions.utils.asJsoup
+import keiyoushi.annotation.Source
+import keiyoushi.network.rateLimit
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
+import keiyoushi.utils.getPreferencesLazy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import okhttp3.Response
 import org.json.JSONObject
 import java.net.URLDecoder
@@ -37,22 +41,16 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.time.Duration.Companion.seconds
 
-class Myasiantv : Source() {
-
-    override val name = "MyAsianTV"
-
-    override val baseUrl: String
-        get() = preferences.getString(PREF_BASE_URL_KEY, PREF_BASE_URL_DEFAULT) ?: PREF_BASE_URL_DEFAULT
-
-    override val lang = "en"
+@Source
+abstract class Myasiantv :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
-    override val client: OkHttpClient by lazy {
-        network.client.newBuilder()
-            .rateLimit(permits = 4, period = 1.seconds)
-            .build()
-    }
+    private val preferences by getPreferencesLazy()
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 4, period = 1.seconds)
 
     override fun headersBuilder() = super.headersBuilder()
         .add("Referer", "$baseUrl/")
@@ -68,47 +66,39 @@ class Myasiantv : Source() {
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int): Request {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         val url = if (page == 1) "$baseUrl/popular-series/" else "$baseUrl/popular-series/page/$page/"
-        return GET(url, headers)
+        client.newCall(GET(url, headers)).execute().use(::parseAnimeListPage)
     }
-
-    override fun popularAnimeParse(response: Response): AnimesPage = parseAnimeListPage(response)
 
     // ============================== Latest ================================
-    override fun latestUpdatesRequest(page: Int): Request {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         val url = if (page == 1) "$baseUrl/recently-added/" else "$baseUrl/recently-added/page/$page/"
-        return GET(url, headers)
+        client.newCall(GET(url, headers)).execute().use(::parseAnimeListPage)
     }
 
-    override fun latestUpdatesParse(response: Response): AnimesPage = parseAnimeListPage(response)
-
     // =============================== Search ===============================
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
-        if (query.isNotBlank()) {
-            val url = if (page == 1) {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
+        val url = if (query.isNotBlank()) {
+            if (page == 1) {
                 "$baseUrl/?type=movies&s=${query.trim()}"
             } else {
                 "$baseUrl/page/$page/?type=movies&s=${query.trim()}"
             }
-            return GET(url, headers)
-        }
-
-        var path = "popular-series"
-        filters.forEach { filter ->
-            when (filter) {
-                is Filters.GenreFilter -> if (!filter.isDefault()) path = filter.toUriPart()
-                is Filters.CountryFilter -> if (!filter.isDefault()) path = filter.toUriPart()
-                is Filters.BrowseFilter -> if (!filter.isDefault()) path = filter.toUriPart()
-                else -> {}
+        } else {
+            var path = "popular-series"
+            filters.forEach { filter ->
+                when (filter) {
+                    is Filters.GenreFilter -> if (!filter.isDefault()) path = filter.toUriPart()
+                    is Filters.CountryFilter -> if (!filter.isDefault()) path = filter.toUriPart()
+                    is Filters.BrowseFilter -> if (!filter.isDefault()) path = filter.toUriPart()
+                    else -> {}
+                }
             }
+            if (page == 1) "$baseUrl/$path/" else "$baseUrl/$path/page/$page/"
         }
-
-        val url = if (page == 1) "$baseUrl/$path/" else "$baseUrl/$path/page/$page/"
-        return GET(url, headers)
+        client.newCall(GET(url, headers)).execute().use(::parseAnimeListPage)
     }
-
-    override fun searchAnimeParse(response: Response): AnimesPage = parseAnimeListPage(response)
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
         AnimeFilter.Header("Text search ignores filter selections"),
@@ -140,90 +130,100 @@ class Myasiantv : Source() {
         return AnimesPage(animes, hasNext)
     }
 
-    // =========================== Anime Details ============================
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val doc = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().asJsoup()
+    // ===================== Anime Details & Episodes =======================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = withContext(Dispatchers.IO) {
+        val doc = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().use { it.asJsoup() }
 
-        val categoryLink = doc.selectFirst("div.category a, div.block.watch-drama div.category a")?.attr("href")
-        val detailDoc = if (!categoryLink.isNullOrBlank() && !categoryLink.contains(anime.url.trimEnd('/'))) {
-            runCatching { client.newCall(GET(categoryLink, headers)).execute().asJsoup() }.getOrDefault(doc)
-        } else {
-            doc
-        }
-
-        val title = detailDoc.selectFirst("div.details h1, div.info h1, h1")?.text()
-            ?.replace(Regex("(?i)\\s*English SUB.*"), "")
-            ?.replace(Regex("(?i)\\s*\\|\\s*Dramacool"), "")
-            ?.trim() ?: anime.title
-        val thumbnail = detailDoc.selectFirst("div.details div.img img, div.img img")?.attr("src")
-            ?: anime.thumbnail_url
-
-        val infoParas = detailDoc.select("div.info p, div.details p")
-        val statusRaw = infoParas.find { it.text().contains("Status", ignoreCase = true) }?.text() ?: ""
-        val genres = infoParas.find { it.text().contains("Genre", ignoreCase = true) }?.select("a")?.eachText()?.joinToString()
-        val director = infoParas.find { it.text().contains("Director", ignoreCase = true) }?.select("a")?.eachText()?.joinToString()
-        val country = infoParas.find { it.text().contains("Country", ignoreCase = true) }?.select("a")?.text()
-        val network = infoParas.find { it.text().contains("Original Network", ignoreCase = true) }?.select("a")?.text()
-        val otherName = detailDoc.selectFirst("p.other_name")?.text()
-        val synopsis = detailDoc.selectFirst("div.details div.desc, div.info div.desc, div.block-watch")?.text() ?: ""
-
-        return SAnime.create().apply {
-            this.title = title
-            this.thumbnail_url = thumbnail
-            this.genre = genres
-            this.author = director
-            this.status = when {
-                statusRaw.contains("Ongoing", ignoreCase = true) || statusRaw.contains("Airing", ignoreCase = true) -> SAnime.ONGOING
-                statusRaw.contains("Completed", ignoreCase = true) -> SAnime.COMPLETED
-                else -> SAnime.UNKNOWN
-            }
-            this.description = buildString {
-                if (!otherName.isNullOrBlank()) append("$otherName\n\n")
-                if (!country.isNullOrBlank()) append("Country: $country\n")
-                if (!network.isNullOrBlank()) append("Network: $network\n")
-                if (director != null && director.isNotBlank()) append("Director: $director\n")
-                if (synopsis.isNotBlank()) append("\n$synopsis")
-            }.trim()
-            this.initialized = true
-        }
-    }
-
-    // ============================== Episodes ==============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        var doc = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().asJsoup()
-        var epElements = doc.select("ul.all-episode li, ul.list-episode-item-2.all-episode li")
-
-        if (epElements.isEmpty()) {
+        val updatedAnime = if (fetchDetails) {
             val categoryLink = doc.selectFirst("div.category a, div.block.watch-drama div.category a")?.attr("href")
-            if (!categoryLink.isNullOrBlank()) {
+            val detailDoc = if (!categoryLink.isNullOrBlank() && !categoryLink.contains(anime.url.trimEnd('/'))) {
                 val fullCat = if (categoryLink.startsWith("http")) categoryLink else "$baseUrl$categoryLink"
-                doc = client.newCall(GET(fullCat, headers)).execute().asJsoup()
-                epElements = doc.select("ul.all-episode li, ul.list-episode-item-2.all-episode li")
+                runCatching { client.newCall(GET(fullCat, headers)).execute().use { it.asJsoup() } }.getOrDefault(doc)
+            } else {
+                doc
             }
+
+            val title = detailDoc.selectFirst("div.details h1, div.info h1, h1")?.text()
+                ?.replace(Regex("(?i)\\s*English SUB.*"), "")
+                ?.replace(Regex("(?i)\\s*\\|\\s*Dramacool"), "")
+                ?.trim() ?: anime.title
+            val thumbnail = detailDoc.selectFirst("div.details div.img img, div.img img")?.attr("src")
+                ?: anime.thumbnail_url
+
+            val infoParas = detailDoc.select("div.info p, div.details p")
+            val statusRaw = infoParas.find { it.text().contains("Status", ignoreCase = true) }?.text() ?: ""
+            val genres = infoParas.find { it.text().contains("Genre", ignoreCase = true) }?.select("a")?.eachText()?.joinToString()
+            val director = infoParas.find { it.text().contains("Director", ignoreCase = true) }?.select("a")?.eachText()?.joinToString()
+            val country = infoParas.find { it.text().contains("Country", ignoreCase = true) }?.select("a")?.text()
+            val network = infoParas.find { it.text().contains("Original Network", ignoreCase = true) }?.select("a")?.text()
+            val otherName = detailDoc.selectFirst("p.other_name")?.text()
+            val synopsis = detailDoc.selectFirst("div.details div.desc, div.info div.desc, div.block-watch")?.text() ?: ""
+
+            SAnime.create().apply {
+                url = anime.url
+                this.title = title
+                this.thumbnail_url = thumbnail
+                this.genre = genres
+                this.author = director
+                this.status = when {
+                    statusRaw.contains("Ongoing", ignoreCase = true) || statusRaw.contains("Airing", ignoreCase = true) -> SAnime.ONGOING
+                    statusRaw.contains("Completed", ignoreCase = true) -> SAnime.COMPLETED
+                    else -> SAnime.UNKNOWN
+                }
+                this.description = buildString {
+                    if (!otherName.isNullOrBlank()) append("$otherName\n\n")
+                    if (!country.isNullOrBlank()) append("Country: $country\n")
+                    if (!network.isNullOrBlank()) append("Network: $network\n")
+                    if (director != null && director.isNotBlank()) append("Director: $director\n")
+                    if (synopsis.isNotBlank()) append("\n$synopsis")
+                }.trim()
+            }
+        } else {
+            anime
         }
 
-        val total = epElements.size
-        val episodes = epElements.mapNotNull { element ->
-            val link = element.selectFirst("a[href]") ?: return@mapNotNull null
-            val href = link.attr("href").trim()
-            if (href.isBlank()) return@mapNotNull null
+        val updatedEpisodes = if (fetchEpisodes) {
+            var epDoc = doc
+            var epElements = epDoc.select("ul.all-episode li, ul.list-episode-item-2.all-episode li")
 
-            SEpisode.create().apply {
-                setUrlWithoutDomain(href)
-                val titleText = element.selectFirst("h3.title, .title")?.text() ?: link.text()
-                name = titleText.trim().ifBlank { "Episode" }
-                episode_number = Regex("""Episode\s+(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
-                    .find(name)?.groupValues?.get(1)?.toFloatOrNull() ?: 1f
-
-                scanlator = element.selectFirst("span.type")?.text() ?: "SUB"
-                val timeText = element.selectFirst("span.time")?.text() ?: ""
-                if (timeText.isNotBlank()) {
-                    date_upload = parseEpisodeDate(timeText)
+            if (epElements.isEmpty()) {
+                val categoryLink = epDoc.selectFirst("div.category a, div.block.watch-drama div.category a")?.attr("href")
+                if (!categoryLink.isNullOrBlank()) {
+                    val fullCat = if (categoryLink.startsWith("http")) categoryLink else "$baseUrl$categoryLink"
+                    epDoc = client.newCall(GET(fullCat, headers)).execute().use { it.asJsoup() }
+                    epElements = epDoc.select("ul.all-episode li, ul.list-episode-item-2.all-episode li")
                 }
             }
+
+            epElements.mapNotNull { element ->
+                val link = element.selectFirst("a[href]") ?: return@mapNotNull null
+                val href = link.attr("href").trim()
+                if (href.isBlank()) return@mapNotNull null
+
+                SEpisode.create().apply {
+                    setUrlWithoutDomain(href)
+                    val titleText = element.selectFirst("h3.title, .title")?.text() ?: link.text()
+                    name = titleText.trim().ifBlank { "Episode" }
+                    episode_number = Regex("""Episode\s+(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
+                        .find(name)?.groupValues?.get(1)?.toFloatOrNull() ?: 1f
+
+                    scanlator = element.selectFirst("span.type")?.text() ?: "SUB"
+                    val timeText = element.selectFirst("span.time")?.text() ?: ""
+                    if (timeText.isNotBlank()) {
+                        date_upload = parseEpisodeDate(timeText)
+                    }
+                }
+            }.sortedByDescending { it.episode_number }
+        } else {
+            episodes
         }
 
-        return episodes.sortedByDescending { it.episode_number }
+        SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
     private fun parseEpisodeDate(dateStr: String): Long {
@@ -270,9 +270,9 @@ class Myasiantv : Source() {
     }
 
     // ============================ Video Links =============================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = withContext(Dispatchers.IO) {
         val epUrl = if (episode.url.startsWith("http")) episode.url else "$baseUrl${episode.url}"
-        val doc = client.newCall(GET(epUrl, headers)).execute().asJsoup()
+        val doc = client.newCall(GET(epUrl, headers)).execute().use { it.asJsoup() }
         val excludedServers = preferences.getStringSet(PREF_EXCLUDE_SERVERS_KEY, emptySet()) ?: emptySet()
 
         val hosters = mutableListOf<Hoster>()
@@ -302,10 +302,10 @@ class Myasiantv : Source() {
         }
 
         val prefServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT) ?: PREF_SERVER_DEFAULT
-        return hosters.sortedByDescending { it.hosterName.contains(prefServer, ignoreCase = true) }
+        hosters.sortedByDescending { it.hosterName.contains(prefServer, ignoreCase = true) }
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
         val embedUrl = hoster.hosterUrl
         val embedHeaders = headers.newBuilder().set("Referer", "$baseUrl/").build()
         val videoList = mutableListOf<Video>()
@@ -360,13 +360,13 @@ class Myasiantv : Source() {
             },
         )
 
-        return videoList.sortVideos()
+        videoList.sortVideos()
     }
 
     private fun extractMegaplay(url: String): List<Video> {
         return runCatching {
-            val resp = client.newCall(GET(url, headers.newBuilder().set("Referer", "$baseUrl/").build())).execute()
-            val body = resp.body.string()
+            val body = client.newCall(GET(url, headers.newBuilder().set("Referer", "$baseUrl/").build()))
+                .execute().use { it.body.string() }
             val m3u8Url = Regex("""file:\s*["']([^"']+\.m3u8[^"']*)["']""").find(body)?.groupValues?.get(1)
                 ?: return@runCatching emptyList()
             playlistUtils.extractFromHls(
@@ -383,7 +383,7 @@ class Myasiantv : Source() {
                 ?: url.substringAfter("/kisskh/").substringBefore("/")
             val apiUrl = "https://megavid.buzz/kisskh/$id/source"
             val req = GET(apiUrl, headers.newBuilder().set("Referer", "https://megavid.buzz/kisskh/$id").build())
-            val res = client.newCall(req).execute().body.string()
+            val res = client.newCall(req).execute().use { it.body.string() }
             val json = JSONObject(res)
             val source = json.optString("source")
             if (source.isNullOrBlank()) return@runCatching emptyList()
@@ -519,12 +519,6 @@ class Myasiantv : Source() {
     }
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
-        screen.addBaseUrlPreference(
-            preferences = preferences,
-            defaultUrl = PREF_BASE_URL_DEFAULT,
-            title = "Base URL",
-            key = PREF_BASE_URL_KEY,
-        )
         screen.addListPreference(
             key = PREF_SERVER_KEY,
             title = "Preferred Server",
@@ -552,8 +546,6 @@ class Myasiantv : Source() {
     }
 
     companion object {
-        private const val PREF_BASE_URL_KEY = "pref_base_url"
-        private const val PREF_BASE_URL_DEFAULT = "https://myasiantv.com.lv"
         private const val PREF_SERVER_KEY = "pref_server"
         private const val PREF_SERVER_DEFAULT = "auto"
         private const val PREF_QUALITY_KEY = "pref_quality"

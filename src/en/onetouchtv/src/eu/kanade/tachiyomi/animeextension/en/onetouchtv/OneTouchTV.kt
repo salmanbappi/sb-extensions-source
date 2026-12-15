@@ -1,9 +1,11 @@
 package eu.kanade.tachiyomi.animeextension.en.onetouchtv
 
+import android.app.Application
 import android.util.Base64
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.m3u8server.M3u8Integration
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
@@ -14,13 +16,18 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import keiyoushi.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.getPreferencesLazy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.Json
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
+import uy.kohesive.injekt.injectLazy
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -30,21 +37,18 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.time.Duration.Companion.seconds
 
-class OneTouchTV : Source() {
-
-    override val name = "OneTouch TV"
-
-    override val baseUrl = "https://api3.devcorp.me"
-
-    override val lang = "en"
+@Source
+abstract class OneTouchTV :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
-    override val client: OkHttpClient by lazy {
-        network.client.newBuilder()
-            .rateLimit(permits = 4, period = 1.seconds)
-            .build()
-    }
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
+    private val context: Application by injectLazy()
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 4, period = 1.seconds)
 
     private val m3u8Integration by lazy { M3u8Integration(client) }
 
@@ -85,11 +89,13 @@ class OneTouchTV : Source() {
         return String(decryptedBytes, Charsets.UTF_8)
     }
 
-    private inline fun <reified T> fetchEncrypted(path: String): T? {
+    private suspend inline fun <reified T> fetchEncrypted(path: String): T? {
         val url = if (path.startsWith("http")) path else "$baseUrl$path"
-        val response = client.newCall(GET(url, headers)).execute()
-        if (!response.isSuccessful) return null
-        val encryptedText = response.body.string()
+        val encryptedText = withContext(Dispatchers.IO) {
+            client.newCall(GET(url, headers)).execute().use { response ->
+                if (!response.isSuccessful) null else response.body.string()
+            }
+        } ?: return null
         return runCatching {
             val jsonString = decrypt(encryptedText)
             val apiResponse = json.decodeFromString<ApiResponseDto<T>>(jsonString)
@@ -145,54 +151,72 @@ class OneTouchTV : Source() {
 
     override fun getFilterList(): AnimeFilterList = Filters.getFilterList()
 
-    // ============================== Anime Details ==============================
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
+    // =========================== Anime Details & Episodes ====================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) {
+            return SAnimeUpdate(anime, episodes)
+        }
+
         val contentId = anime.url.removePrefix("/vod/").substringBefore("#").substringBefore("?")
         val detail = fetchEncrypted<ContentDetailDto>("/vod/$contentId/detail")
 
-        return anime.apply {
-            if (detail != null) {
-                title = detail.title?.trim() ?: title
-                thumbnail_url = detail.image ?: detail.poster ?: thumbnail_url
+        val updatedAnime = if (fetchDetails) parseAnimeDetails(anime, detail) else anime
+        val updatedEpisodes = if (fetchEpisodes) parseEpisodeList(contentId, detail) else episodes
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
 
-                val directors = detail.director.asStringList()
-                val writers = detail.screenwriter.asStringList()
-                val ratingVal = detail.rating.asStringOrNull()
+    private fun parseAnimeDetails(anime: SAnime, detail: ContentDetailDto?): SAnime = SAnime.create().apply {
+        url = anime.url
+        title = detail?.title?.trim() ?: anime.title
+        thumbnail_url = detail?.image ?: detail?.poster ?: anime.thumbnail_url
 
-                val desc = buildString {
-                    detail.description?.let { append(it.trim()).append("\n\n") }
-                    detail.otherTitles?.takeIf { it.isNotEmpty() }?.let {
-                        append("Other Names: ").append(it.joinToString(", ")).append("\n")
-                    }
-                    detail.country?.let { append("Country: ").append(it.replaceFirstChar { c -> c.uppercase() }).append("\n") }
-                    detail.type?.let { append("Type: ").append(it.replaceFirstChar { c -> c.uppercase() }).append("\n") }
-                    detail.year?.let { append("Year: ").append(it).append("\n") }
-                    ratingVal?.takeIf { it != "0.0" && it != "0" }?.let { append("Rating: ").append(it).append("/10\n") }
-                    detail.releaseDate?.let { append("Release Date: ").append(it).append("\n") }
-                    detail.aired_start?.let { append("Aired: ").append(it).append(detail.aired_end?.let { e -> " to $e" } ?: "").append("\n") }
-                    if (writers.isNotEmpty()) {
-                        append("Screenwriter: ").append(writers.joinToString(", ")).append("\n")
-                    }
-                }.trim()
+        if (detail != null) {
+            val directors = detail.director.asStringList()
+            val writers = detail.screenwriter.asStringList()
+            val ratingVal = detail.rating.asStringOrNull()
 
-                description = desc.ifBlank { null }
-                genre = detail.genres?.joinToString(", ") { it.replaceFirstChar { c -> c.uppercase() } }
-                status = when (detail.status?.lowercase()) {
-                    "completed" -> SAnime.COMPLETED
-                    "ongoing" -> SAnime.ONGOING
-                    else -> SAnime.UNKNOWN
+            val desc = buildString {
+                detail.description?.let { append(it.trim()).append("\n\n") }
+                detail.otherTitles?.takeIf { it.isNotEmpty() }?.let {
+                    append("Other Names: ").append(it.joinToString(", ")).append("\n")
                 }
-                author = directors.joinToString(", ").takeIf { it.isNotBlank() }
-                artist = detail.actors?.mapNotNull { it.name }?.joinToString(", ")?.takeIf { it.isNotBlank() }
+                detail.country?.let { append("Country: ").append(it.replaceFirstChar { c -> c.uppercase() }).append("\n") }
+                detail.type?.let { append("Type: ").append(it.replaceFirstChar { c -> c.uppercase() }).append("\n") }
+                detail.year?.let { append("Year: ").append(it).append("\n") }
+                ratingVal?.takeIf { it != "0.0" && it != "0" }?.let { append("Rating: ").append(it).append("/10\n") }
+                detail.releaseDate?.let { append("Release Date: ").append(it).append("\n") }
+                detail.aired_start?.let { append("Aired: ").append(it).append(detail.aired_end?.let { e -> " to $e" } ?: "").append("\n") }
+                if (writers.isNotEmpty()) {
+                    append("Screenwriter: ").append(writers.joinToString(", ")).append("\n")
+                }
+            }.trim()
+
+            description = desc.ifBlank { null }
+            genre = detail.genres?.joinToString(", ") { it.replaceFirstChar { c -> c.uppercase() } }
+            status = when (detail.status?.lowercase()) {
+                "completed" -> SAnime.COMPLETED
+                "ongoing" -> SAnime.ONGOING
+                else -> SAnime.UNKNOWN
             }
-            initialized = true
+            author = directors.joinToString(", ").takeIf { it.isNotBlank() }
+            artist = detail.actors?.mapNotNull { it.name }?.joinToString(", ")?.takeIf { it.isNotBlank() }
+        } else {
+            description = anime.description
+            genre = anime.genre
+            status = anime.status
+            author = anime.author
+            artist = anime.artist
         }
     }
 
     // ============================== Episode List ===============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val contentId = anime.url.removePrefix("/vod/").substringBefore("#").substringBefore("?")
-        val detail = fetchEncrypted<ContentDetailDto>("/vod/$contentId/detail") ?: return emptyList()
+    private fun parseEpisodeList(contentId: String, detail: ContentDetailDto?): List<SEpisode> {
+        detail ?: return emptyList()
         val epList = detail.episodes
 
         if (epList.isNullOrEmpty()) {
@@ -224,7 +248,7 @@ class OneTouchTV : Source() {
     }
 
     // ============================== Hoster List ================================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val contentId = episode.url.removePrefix("/vod/").substringBefore("#")
         val playId = Regex("""playId=([^&]+)""").find(episode.url)?.groupValues?.get(1) ?: "1"
 
@@ -246,7 +270,7 @@ class OneTouchTV : Source() {
     }
 
     // ============================== Video List =================================
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val contentId = hoster.hosterUrl.removePrefix("/vod/").substringBefore("#")
         val playId = Regex("""playId=([^&]+)""").find(hoster.hosterUrl)?.groupValues?.get(1) ?: "1"
         val serverIdx = Regex("""serverIdx=(\d+)""").find(hoster.hosterUrl)?.groupValues?.get(1)?.toIntOrNull() ?: 0
@@ -358,10 +382,9 @@ class OneTouchTV : Source() {
                 return@runCatching cacheFile.toURI().toString()
             }
 
-            val response = client.newCall(GET(url, headers)).execute()
-            if (!response.isSuccessful) return@runCatching url
-
-            val raw = response.body.string()
+            val raw = client.newCall(GET(url, headers)).execute().use { response ->
+                if (!response.isSuccessful) null else response.body.string()
+            } ?: return@runCatching url
             if (!raw.contains("\uFEFF") && !raw.contains("\r\r")) {
                 // VTT is clean, no need to cache — use original URL
                 return@runCatching url

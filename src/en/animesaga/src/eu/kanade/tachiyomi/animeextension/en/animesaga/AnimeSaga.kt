@@ -1,7 +1,5 @@
 package eu.kanade.tachiyomi.animeextension.en.animesaga
 
-import android.app.Application
-import android.content.SharedPreferences
 import android.net.Uri
 import android.util.Base64
 import androidx.preference.ListPreference
@@ -21,9 +19,15 @@ import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
-import extensions.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.getPreferencesLazy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -31,8 +35,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
+import uy.kohesive.injekt.injectLazy
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.text.SimpleDateFormat
@@ -40,17 +44,15 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.min
 
-class AnimeSaga :
-    Source(),
+@Source
+abstract class AnimeSaga :
+    AniSource(),
     ConfigurableAnimeSource {
 
-    override val name = "AnimeSaga"
-
-    override val baseUrl = "https://www.animesaga.net"
-
-    override val lang = "en"
-
     override val supportsLatest = true
+
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
@@ -61,31 +63,27 @@ class AnimeSaga :
 
     // ============================== Popular / Latest ==============================
 
-    override fun popularAnimeRequest(page: Int): Request {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         val queryBody = GraphQLRequest(
             query = POPULAR_QUERY,
             variables = GraphQLVariables(page = page),
         )
         val body = json.encodeToString(queryBody).toRequestBody("application/json; charset=utf-8".toMediaType())
-        return POST("https://graphql.anilist.co", headers, body)
+        client.newCall(POST("https://graphql.anilist.co", headers, body)).execute().use(::parseSearchAnime)
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage = searchAnimeParse(response)
-
-    override fun latestUpdatesRequest(page: Int): Request {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         val queryBody = GraphQLRequest(
             query = LATEST_QUERY,
             variables = GraphQLVariables(page = page),
         )
         val body = json.encodeToString(queryBody).toRequestBody("application/json; charset=utf-8".toMediaType())
-        return POST("https://graphql.anilist.co", headers, body)
+        client.newCall(POST("https://graphql.anilist.co", headers, body)).execute().use(::parseSearchAnime)
     }
-
-    override fun latestUpdatesParse(response: Response): AnimesPage = searchAnimeParse(response)
 
     // ============================== Search ==============================
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
         var selectedSort = listOf("TRENDING_DESC")
         var selectedGenres: List<String>? = null
         var selectedFormats: List<String>? = null
@@ -142,10 +140,10 @@ class AnimeSaga :
             ),
         )
         val body = json.encodeToString(queryBody).toRequestBody("application/json; charset=utf-8".toMediaType())
-        return POST("https://graphql.anilist.co", headers, body)
+        client.newCall(POST("https://graphql.anilist.co", headers, body)).execute().use(::parseSearchAnime)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private fun parseSearchAnime(response: Response): AnimesPage {
         val responseBody = response.body.string()
         val anilistRes = json.decodeFromString<AnilistGraphQLResponse>(responseBody)
         val pageInfo = anilistRes.data?.Page
@@ -205,140 +203,152 @@ class AnimeSaga :
         YearFilter(),
     )
 
-    // ============================== Anime Details ==============================
+    // ==================== Anime Details & Episodes ========================
 
-    private fun fetchAnilistMedia(id: Int): AnilistMedia? {
-        try {
-            val queryBody = GraphQLRequest(
-                query = DETAILS_QUERY,
-                variables = GraphQLVariables(id = id),
-            )
-            val body = json.encodeToString(queryBody).toRequestBody("application/json; charset=utf-8".toMediaType())
-            val response = client.newCall(POST("https://graphql.anilist.co", headers, body)).execute()
-            if (!response.isSuccessful) {
-                response.close()
-                return null
-            }
+    private fun fetchAnilistMedia(id: Int): AnilistMedia? = try {
+        val queryBody = GraphQLRequest(
+            query = DETAILS_QUERY,
+            variables = GraphQLVariables(id = id),
+        )
+        val body = json.encodeToString(queryBody).toRequestBody("application/json; charset=utf-8".toMediaType())
+        client.newCall(POST("https://graphql.anilist.co", headers, body)).execute().use { response ->
+            if (!response.isSuccessful) return@use null
             val responseBody = response.body.string()
             val anilistRes = json.decodeFromString<AnilistGraphQLResponse>(responseBody)
-            return anilistRes.data?.Media
-        } catch (e: Exception) {
-            return null
+            anilistRes.data?.Media
         }
+    } catch (e: Exception) {
+        null
     }
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val anilistId = anime.url.substringAfter("/anime/").toIntOrNull() ?: return anime
-        val media = fetchAnilistMedia(anilistId) ?: return anime
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = withContext(Dispatchers.IO) {
+        val anilistId = anime.url.substringAfter("/anime/").toIntOrNull()
+        val media = anilistId?.let(::fetchAnilistMedia)
 
-        val studios = media.studios?.nodes?.mapNotNull { it.name }?.joinToString() ?: ""
-        val score = media.averageScore?.let { it.toFloat() / 10.0f } ?: 0.0f
+        val updatedAnime = if (fetchDetails) {
+            if (media == null) {
+                anime
+            } else {
+                val studios = media.studios?.nodes?.mapNotNull { it.name }?.joinToString() ?: ""
+                val score = media.averageScore?.let { it.toFloat() / 10.0f } ?: 0.0f
 
-        return SAnime.create().apply {
-            url = anime.url
-            val titleLang = preferences.getString(PREF_TITLE_LANG_KEY, "english") ?: "english"
-            title = when (titleLang) {
-                "romaji" -> media.title.romaji ?: media.title.english ?: media.title.native ?: anime.title
-                "native" -> media.title.native ?: media.title.english ?: media.title.romaji ?: anime.title
-                else -> media.title.english ?: media.title.romaji ?: media.title.native ?: anime.title
-            }
-            thumbnail_url = media.coverImage?.extraLarge ?: media.coverImage?.large ?: anime.thumbnail_url
-            genre = media.genres.joinToString()
-            author = studios.takeIf { it.isNotBlank() }
-            status = when (media.status) {
-                "RELEASING" -> SAnime.ONGOING
-                "FINISHED" -> SAnime.COMPLETED
-                "NOT_YET_RELEASED" -> SAnime.LICENSED
-                else -> SAnime.UNKNOWN
-            }
-            description = buildString {
-                if (score > 0.0f) {
-                    val full = (score / 2).toInt().coerceIn(0, 5)
-                    append("${"★".repeat(full)}${"☆".repeat(5 - full)} ${"%.1f".format(score)}\n\n")
+                SAnime.create().apply {
+                    url = anime.url
+                    val titleLang = preferences.getString(PREF_TITLE_LANG_KEY, "english") ?: "english"
+                    title = when (titleLang) {
+                        "romaji" -> media.title.romaji ?: media.title.english ?: media.title.native ?: anime.title
+                        "native" -> media.title.native ?: media.title.english ?: media.title.romaji ?: anime.title
+                        else -> media.title.english ?: media.title.romaji ?: media.title.native ?: anime.title
+                    }
+                    thumbnail_url = media.coverImage?.extraLarge ?: media.coverImage?.large ?: anime.thumbnail_url
+                    genre = media.genres.joinToString()
+                    author = studios.takeIf { it.isNotBlank() }
+                    status = when (media.status) {
+                        "RELEASING" -> SAnime.ONGOING
+                        "FINISHED" -> SAnime.COMPLETED
+                        "NOT_YET_RELEASED" -> SAnime.LICENSED
+                        else -> SAnime.UNKNOWN
+                    }
+                    description = buildString {
+                        if (score > 0.0f) {
+                            val full = (score / 2).toInt().coerceIn(0, 5)
+                            append("${"★".repeat(full)}${"☆".repeat(5 - full)} ${"%.1f".format(score)}\n\n")
+                        }
+                        media.description?.let { append(it) }
+                        if (studios.isNotEmpty()) {
+                            append("\n\nStudio: $studios")
+                        }
+                        media.episodes?.let {
+                            append("\nTotal Episodes: $it")
+                        }
+                    }
                 }
-                media.description?.let { append(it) }
-                if (studios.isNotEmpty()) {
-                    append("\n\nStudio: $studios")
-                }
-                media.episodes?.let {
-                    append("\nTotal Episodes: $it")
-                }
             }
-            initialized = true
-        }
-    }
-
-    // ============================== Episodes ==============================
-
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val anilistId = anime.url.substringAfter("/anime/").toIntOrNull() ?: return emptyList()
-
-        val media = fetchAnilistMedia(anilistId) ?: return emptyList()
-        val titleVal = media.title.english ?: media.title.romaji ?: media.title.native ?: ""
-        val romajiVal = media.title.romaji ?: media.title.english ?: media.title.native ?: ""
-        val totalEps = media.episodes ?: 12
-        val malId = media.idMal
-
-        val provider = preferences.getString(PREF_PROVIDER_KEY, PREF_PROVIDER_DEFAULT) ?: PREF_PROVIDER_DEFAULT
-
-        val epUrl = "$baseUrl/api/episodes/$anilistId" +
-            "?title=${Uri.encode(titleVal)}" +
-            "&romaji=${Uri.encode(romajiVal)}" +
-            "&totalEpisodes=$totalEps" +
-            "&provider=$provider"
-
-        val response = client.newCall(GET(epUrl, headers)).execute()
-        if (!response.isSuccessful) {
-            response.close()
-            return emptyList()
+        } else {
+            null
         }
 
-        val responseBody = response.body.string()
-        val decryptedBody = parseResponseBody(responseBody)
+        val updatedEpisodes = if (fetchEpisodes) {
+            if (media == null || anilistId == null) {
+                emptyList()
+            } else {
+                val titleVal = media.title.english ?: media.title.romaji ?: media.title.native ?: ""
+                val romajiVal = media.title.romaji ?: media.title.english ?: media.title.native ?: ""
+                val totalEps = media.episodes ?: 12
+                val malId = media.idMal
 
-        val episodesRes = json.decodeFromString<EpisodesResponse>(decryptedBody)
-        if (!episodesRes.success) return emptyList()
+                val provider = preferences.getString(PREF_PROVIDER_KEY, PREF_PROVIDER_DEFAULT) ?: PREF_PROVIDER_DEFAULT
 
-        val actualProvider = episodesRes.provider ?: provider
+                val epUrl = "$baseUrl/api/episodes/$anilistId" +
+                    "?title=${Uri.encode(titleVal)}" +
+                    "&romaji=${Uri.encode(romajiVal)}" +
+                    "&totalEpisodes=$totalEps" +
+                    "&provider=$provider"
 
-        return episodesRes.episodes.map { item ->
-            SEpisode.create().apply {
-                val payload = EpisodePayload(
-                    id = item.id,
-                    number = item.number,
-                    provider = actualProvider,
-                    title = titleVal,
-                    romaji = romajiVal,
-                    anilistId = anilistId,
-                    malId = malId,
-                )
-                url = json.encodeToString(payload)
-                name = item.title?.takeIf { it.isNotBlank() }?.let { "Episode ${item.number} - $it" } ?: "Episode ${item.number}"
-                episode_number = (item.number ?: 0).toFloat()
-
-                val thumb = item.img
-                if (!thumb.isNullOrBlank()) {
-                    preview_url = thumb
+                val responseBody = client.newCall(GET(epUrl, headers)).execute().use { response ->
+                    if (!response.isSuccessful) null else response.body.string()
                 }
 
-                val desc = item.description
-                if (!desc.isNullOrBlank()) {
-                    summary = desc
-                }
+                if (responseBody == null) {
+                    emptyList()
+                } else {
+                    val decryptedBody = parseResponseBody(responseBody)
+                    val episodesRes = json.decodeFromString<EpisodesResponse>(decryptedBody)
+                    if (!episodesRes.success) {
+                        emptyList()
+                    } else {
+                        val actualProvider = episodesRes.provider ?: provider
+                        episodesRes.episodes.map { item ->
+                            SEpisode.create().apply {
+                                val payload = EpisodePayload(
+                                    id = item.id,
+                                    number = item.number,
+                                    provider = actualProvider,
+                                    title = titleVal,
+                                    romaji = romajiVal,
+                                    anilistId = anilistId,
+                                    malId = malId,
+                                )
+                                url = json.encodeToString(payload)
+                                name = item.title?.takeIf { it.isNotBlank() }?.let { "Episode ${item.number} - $it" } ?: "Episode ${item.number}"
+                                episode_number = (item.number ?: 0).toFloat()
 
-                val dateStr = item.airDate
-                if (!dateStr.isNullOrBlank()) {
-                    date_upload = runCatching {
-                        SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH).parse(dateStr)?.time ?: 0L
-                    }.getOrDefault(0L)
+                                val thumb = item.img
+                                if (!thumb.isNullOrBlank()) {
+                                    preview_url = thumb
+                                }
+
+                                val desc = item.description
+                                if (!desc.isNullOrBlank()) {
+                                    summary = desc
+                                }
+
+                                val dateStr = item.airDate
+                                if (!dateStr.isNullOrBlank()) {
+                                    date_upload = runCatching {
+                                        SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH).parse(dateStr)?.time ?: 0L
+                                    }.getOrDefault(0L)
+                                }
+                            }
+                        }.sortedByDescending { it.episode_number }
+                    }
                 }
             }
-        }.sortedByDescending { it.episode_number }
+        } else {
+            null
+        }
+
+        SAnimeUpdate(updatedAnime ?: anime, updatedEpisodes ?: episodes)
     }
 
     // ============================ Video Links =============================
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = withContext(Dispatchers.IO) {
         val payload = json.decodeFromString<EpisodePayload>(episode.url)
 
         var streamUrl = "$baseUrl/api/stream?provider=${payload.provider}" +
@@ -360,19 +370,15 @@ class AnimeSaga :
             streamUrl += "&dataIds=${Uri.encode(payload.id)}"
         }
 
-        val response = client.newCall(GET(streamUrl, headers)).execute()
-        if (!response.isSuccessful) {
-            response.close()
-            return emptyList()
-        }
-
-        val responseBody = response.body.string()
+        val responseBody = client.newCall(GET(streamUrl, headers)).execute().use { response ->
+            if (!response.isSuccessful) null else response.body.string()
+        } ?: return@withContext emptyList()
         val decryptedBody = parseResponseBody(responseBody)
 
         val streamRes = json.decodeFromString<StreamResponse>(decryptedBody)
-        if (!streamRes.success) return emptyList()
+        if (!streamRes.success) return@withContext emptyList()
 
-        val sMap = streamRes.servers ?: return emptyList()
+        val sMap = streamRes.servers ?: return@withContext emptyList()
         val allServerNames = (
             sMap.sub.mapNotNull { it.name ?: it.label } +
                 sMap.dub.mapNotNull { it.name ?: it.label } +
@@ -404,16 +410,16 @@ class AnimeSaga :
         }
 
         val prefServer = preferences.getString(PREF_SERVER_KEY, "auto") ?: "auto"
-        return if (prefServer == "auto") {
+        if (prefServer == "auto") {
             hosterList
         } else {
             hosterList.sortedByDescending { it.hosterName.contains(prefServer, ignoreCase = true) }
         }
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
         val parts = hoster.hosterUrl.split("|")
-        if (parts.size < 8) return emptyList()
+        if (parts.size < 8) return@withContext emptyList()
 
         val serverName = parts[0]
         val subUrl = parts[1]
@@ -478,7 +484,7 @@ class AnimeSaga :
             }
         }
 
-        return videoList
+        videoList
     }
 
     private suspend fun extractVideos(
@@ -513,9 +519,10 @@ class AnimeSaga :
 
             when {
                 embedUrl.contains("vivibebe.site") || embedUrl.contains("vibevibe.workers.dev") || embedUrl.contains("bibiemb.xyz") -> {
-                    val response = client.newCall(GET(embedUrl, headers)).execute()
-                    if (response.isSuccessful) {
-                        val iframeHtml = response.body.string()
+                    val iframeHtml = client.newCall(GET(embedUrl, headers)).execute().use { response ->
+                        if (response.isSuccessful) response.body.string() else null
+                    }
+                    if (iframeHtml != null) {
                         val m3u8Url = vibeRegex.find(iframeHtml)?.groupValues?.get(1)
                         if (m3u8Url != null) {
                             val finalM3u8 = if (embedUrl.contains("bibiemb.xyz")) {
@@ -567,9 +574,10 @@ class AnimeSaga :
             val linkId = urlOrLinkId
             val streamUrl = "$baseUrl/api/stream?provider=$provider&linkId=${Uri.encode(linkId)}"
 
-            val response = client.newCall(GET(streamUrl, headers)).execute()
-            if (response.isSuccessful) {
-                val responseBody = response.body.string()
+            val responseBody = client.newCall(GET(streamUrl, headers)).execute().use { response ->
+                if (response.isSuccessful) response.body.string() else null
+            }
+            if (responseBody != null) {
                 val decryptedBody = parseResponseBody(responseBody)
                 val streamRes = json.decodeFromString<StreamResponse>(decryptedBody)
                 if (streamRes.success) {
@@ -845,7 +853,7 @@ class LocalProxy(private val client: OkHttpClient) {
 
     init {
         try {
-            serverSocket = ServerSocket(0)
+            serverSocket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
             port = serverSocket!!.localPort
             executor.execute {
                 while (serverSocket?.isClosed == false) {

@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.en.zinkmovies
 
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -11,12 +12,17 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import extensions.utils.addBaseUrlPreference
 import extensions.utils.asJsoup
-import keiyoushi.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -29,53 +35,47 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
+import uy.kohesive.injekt.injectLazy
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Locale
 import kotlin.time.Duration.Companion.seconds
 
-class ZinkMovies : Source() {
-
-    override val name = "ZinkMovies"
-
-    override val baseUrl: String
-        get() = preferences.getString(PREF_BASE_URL_KEY, PREF_BASE_URL_DEFAULT) ?: PREF_BASE_URL_DEFAULT
-
-    override val lang = "en"
+@Source
+abstract class ZinkMovies :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
-    override val client: OkHttpClient by lazy {
-        network.client.newBuilder()
-            .rateLimit(permits = 4, period = 1.seconds)
-            .build()
-    }
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 4, period = 1.seconds)
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .add("Referer", "$baseUrl/")
 
     // ============================== Popular ===============================
-    override suspend fun getPopularAnime(page: Int): AnimesPage {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         val url = if (page > 1) "$baseUrl/trending/page/$page/" else "$baseUrl/trending/"
-        val response = client.newCall(GET(url, headers)).execute()
-        return parseAnimeListPage(response, page)
+        client.newCall(GET(url, headers)).execute().use { parseAnimeListPage(it, page) }
     }
 
     // ============================== Latest ================================
-    override suspend fun getLatestUpdates(page: Int): AnimesPage {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         val url = if (page > 1) "$baseUrl/movies/page/$page/" else "$baseUrl/movies/"
-        val response = client.newCall(GET(url, headers)).execute()
-        return parseAnimeListPage(response, page)
+        client.newCall(GET(url, headers)).execute().use { parseAnimeListPage(it, page) }
     }
 
     // =============================== Search ===============================
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
         if (query.isNotBlank()) {
             val encodedQuery = URLEncoder.encode(query, "UTF-8")
             val url = "$baseUrl/page/$page/?s=$encodedQuery"
-            val response = client.newCall(GET(url, headers)).execute()
-            return parseAnimeListPage(response, page)
+            return@withContext client.newCall(GET(url, headers)).execute().use { parseAnimeListPage(it, page) }
         }
 
         var categoryPath = ""
@@ -93,8 +93,7 @@ class ZinkMovies : Source() {
 
         val targetPath = categoryPath.ifBlank { "movies" }
         val url = if (page > 1) "$baseUrl/$targetPath/page/$page/" else "$baseUrl/$targetPath/"
-        val response = client.newCall(GET(url, headers)).execute()
-        return parseAnimeListPage(response, page)
+        client.newCall(GET(url, headers)).execute().use { parseAnimeListPage(it, page) }
     }
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
@@ -134,10 +133,27 @@ class ZinkMovies : Source() {
         .trim()
         .ifEmpty { title.trim() }
 
-    // =========================== Anime Details ============================
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val doc = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().asJsoup()
+    // =========================== Anime Details & Episodes ============================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) {
+            return SAnimeUpdate(anime, episodes)
+        }
 
+        val doc = withContext(Dispatchers.IO) {
+            client.newCall(GET("$baseUrl${anime.url}", headers)).execute().use { it.asJsoup() }
+        }
+
+        val updatedAnime = if (fetchDetails) parseAnimeDetails(doc, anime) else anime
+        val updatedEpisodes = if (fetchEpisodes) parseEpisodeList(doc, anime) else episodes
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private fun parseAnimeDetails(doc: Document, anime: SAnime): SAnime {
         val rawTitle = doc.selectFirst(".sheader h1, .data h1, .post-title h1, h1:not(.text-logo), .entry-title")?.text() ?: anime.title
         val posterEl = doc.selectFirst("div.poster img, .sheader .poster img, img[itemprop=image]")
         val posterUrl = posterEl?.attr("data-lazy-src")?.ifEmpty { posterEl.attr("abs:src").ifEmpty { posterEl.attr("src") } }
@@ -158,7 +174,6 @@ class ZinkMovies : Source() {
             thumbnail_url = posterUrl ?: anime.thumbnail_url
             genre = doc.select("div.sgeneros a, .genres a").joinToString { it.text() }
             status = SAnime.COMPLETED
-            initialized = true
 
             description = buildString {
                 if (score != null && score > 0.0) {
@@ -173,9 +188,7 @@ class ZinkMovies : Source() {
     }
 
     // ============================== Episodes ==============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val doc = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().asJsoup()
-
+    private fun parseEpisodeList(doc: Document, anime: SAnime): List<SEpisode> {
         // 1. Check for LinkStore batch buttons (TV Series)
         val linkStoreButtons = doc.select("a[href*=linkstore.zinkcloud.net], a[href*=linkstore.]")
 
@@ -195,7 +208,7 @@ class ZinkMovies : Source() {
 
             seasonBatchMap.entries.forEach { (seasonNum, linkStoreUrl) ->
                 runCatching {
-                    val lsDoc = client.newCall(GET(linkStoreUrl, headers)).execute().asJsoup()
+                    val lsDoc = client.newCall(GET(linkStoreUrl, headers)).execute().use { it.asJsoup() }
                     val seasonEpNums = mutableSetOf<Int>()
 
                     lsDoc.select("a[href*=/file/]").forEach { epLink ->
@@ -252,7 +265,7 @@ class ZinkMovies : Source() {
     }
 
     // ============================ Video Links & Hosters ===================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val excludedServers = preferences.getStringSet(PREF_EXCLUDE_SERVERS_KEY, emptySet()) ?: emptySet()
         val prefServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT) ?: PREF_SERVER_DEFAULT
 
@@ -262,7 +275,9 @@ class ZinkMovies : Source() {
         val targetSeason = Regex("""season=(\d+)""").find(episode.url)?.groupValues?.get(1)?.toIntOrNull() ?: 1
         val targetEp = Regex("""ep=(\d+)""").find(episode.url)?.groupValues?.get(1)?.toIntOrNull() ?: 1
 
-        val doc = client.newCall(GET(baseAnimePath, headers)).execute().asJsoup()
+        val doc = withContext(Dispatchers.IO) {
+            client.newCall(GET(baseAnimePath, headers)).execute().use { it.asJsoup() }
+        }
         val qualityFiles = mutableListOf<Pair<String, String>>()
 
         if (isMovie) {
@@ -286,7 +301,7 @@ class ZinkMovies : Source() {
                     ?: Regex("""(?i)(480p|720p|1080p|4k|2160p)""").find(linkEl.text())?.groupValues?.get(1)?.uppercase()
                     ?: "HD"
 
-                val resolvedUrl = resolveLinkRedirect(linkHref)
+                val resolvedUrl = withContext(Dispatchers.IO) { resolveLinkRedirect(linkHref) }
                 if (resolvedUrl.isNotBlank() && qualityFiles.none { it.second == resolvedUrl }) {
                     qualityFiles.add(Pair(quality, resolvedUrl))
                 }
@@ -298,7 +313,9 @@ class ZinkMovies : Source() {
                 val lsText = lsBtn.text().trim()
                 if (lsHref.isNotBlank() && !lsText.contains("Season", ignoreCase = true)) {
                     runCatching {
-                        val lsDoc = client.newCall(GET(lsHref, headers)).execute().asJsoup()
+                        val lsDoc = withContext(Dispatchers.IO) {
+                            client.newCall(GET(lsHref, headers)).execute().use { it.asJsoup() }
+                        }
                         val pageTitle = lsDoc.title()
                         val quality = Regex("""(?i)(480p|720p|1080p|4k|2160p)""").find(pageTitle)?.groupValues?.get(1)?.uppercase() ?: "HD"
                         lsDoc.select("a[href*=/file/]").forEach { epLink ->
@@ -533,7 +550,7 @@ class ZinkMovies : Source() {
         return result
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val serverName = hoster.hosterName
         val qualityEntries = hoster.hosterUrl.split(";;").mapNotNull { item ->
             val parts = item.split("|")
@@ -739,12 +756,6 @@ class ZinkMovies : Source() {
     }
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
-        screen.addBaseUrlPreference(
-            preferences = preferences,
-            defaultUrl = PREF_BASE_URL_DEFAULT,
-            title = "Base URL",
-            key = PREF_BASE_URL_KEY,
-        )
         screen.addListPreference(
             key = PREF_SERVER_KEY,
             title = "Preferred Server",
@@ -772,8 +783,6 @@ class ZinkMovies : Source() {
     }
 
     companion object {
-        private const val PREF_BASE_URL_KEY = "pref_base_url"
-        private const val PREF_BASE_URL_DEFAULT = "https://new2.zinkmovies.mobi"
         private const val PREF_SERVER_KEY = "pref_server"
         private const val PREF_SERVER_DEFAULT = "Fast Cloud"
         private const val PREF_QUALITY_KEY = "pref_quality"

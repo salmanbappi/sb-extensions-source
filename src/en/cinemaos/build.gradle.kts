@@ -6,12 +6,12 @@ plugins {
 
 yuzono {
     name = "Cinemaos"
-    className = "Cinemaos"
-    versionCode = 5
+    versionCode = 6
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
+        name = "CinemaOS"
         lang = "en"
         baseUrl = "https://cinemaos.live"
     }

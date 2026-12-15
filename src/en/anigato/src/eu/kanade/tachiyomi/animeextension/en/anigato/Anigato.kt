@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.animeextension.en.anigato
 import android.util.Base64
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.m3u8server.M3u8ServerManager
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.FetchType
@@ -13,13 +14,21 @@ import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import keiyoushi.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.network.rateLimit
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSwitchPreference
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -28,6 +37,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.jsoup.Jsoup
+import uy.kohesive.injekt.injectLazy
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -37,22 +47,18 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.time.Duration.Companion.seconds
 
-class Anigato : Source() {
-
-    override val name = "Anigato"
-
-    override val baseUrl = "https://anigato.lol"
-
-    override val lang = "en"
+@Source
+abstract class Anigato :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
-    override val client: OkHttpClient by lazy {
-        network.client.newBuilder()
-            .rateLimit(permits = 4, period = 1.seconds)
-            .addInterceptor(selfPlaylistInterceptor())
-            .build()
-    }
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 4, period = 1.seconds)
+        .addInterceptor(selfPlaylistInterceptor())
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .set("Referer", "$baseUrl/")
@@ -71,20 +77,20 @@ class Anigato : Source() {
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage = fetchFeed("recent", page)
 
-    private fun fetchFeed(kind: String, page: Int): AnimesPage {
+    private suspend fun fetchFeed(kind: String, page: Int): AnimesPage = withContext(Dispatchers.IO) {
         val url = "$baseUrl/api/catalog/feed".toHttpUrl().newBuilder()
             .addQueryParameter("kind", kind)
             .addQueryParameter("page", page.toString())
             .addQueryParameter("perPage", PER_PAGE.toString())
             .build()
-        val dto = client.newCall(GET(url, headers)).execute().parseAs<CatalogResponseDto>(json)
+        val dto = client.newCall(GET(url, headers)).execute().use { it.parseAs<CatalogResponseDto>(json) }
         val animes = dto.media.orEmpty().map { it.toSAnime(titlePref()) }
-        return AnimesPage(animes, dto.hasNextPage ?: false)
+        AnimesPage(animes, dto.hasNextPage ?: false)
     }
 
     // =============================== Search ===============================
 
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
         val sort = filters.filterIsInstance<Filters.SortFilter>().firstOrNull()?.toUriPart()
             ?.takeIf { it.isNotEmpty() } ?: "POPULARITY_DESC"
         val format = filters.filterIsInstance<Filters.FormatFilter>().firstOrNull()?.toUriPart().orEmpty()
@@ -105,92 +111,114 @@ class Anigato : Source() {
             addQueryParameter("perPage", PER_PAGE.toString())
         }.build()
 
-        val dto = client.newCall(GET(url, headers)).execute().parseAs<CatalogResponseDto>(json)
+        val dto = client.newCall(GET(url, headers)).execute().use { it.parseAs<CatalogResponseDto>(json) }
         val animes = dto.media.orEmpty().map { it.toSAnime(titlePref()) }
-        return AnimesPage(animes, dto.hasNextPage ?: false)
+        AnimesPage(animes, dto.hasNextPage ?: false)
     }
 
     override fun getFilterList(): AnimeFilterList = Filters.build()
 
-    // =========================== Anime Details ============================
+    // ==================== Anime Details & Episodes ========================
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val id = anime.url.trim('/')
-        val dto = client.newCall(GET("$baseUrl/api/catalog/anime/$id", headers))
-            .execute()
-            .parseAs<AnimeMediaDto>(json)
-        return dto.toSAnime(titlePref()).apply {
-            initialized = true
-        }
-    }
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = withContext(Dispatchers.IO) {
+        coroutineScope {
+            val id = anime.url.trim('/')
 
-    // ============================== Episodes ==============================
-
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val id = anime.url.trim('/')
-        val epUrl = "$baseUrl/api/episodes/$id".toHttpUrl().newBuilder()
-            .addQueryParameter("title", anime.title)
-            .build()
-
-        val dto = runCatching {
-            client.newCall(GET(epUrl, headers)).execute().parseAs<EpisodesResponseDto>(json)
-        }.getOrNull()
-
-        val episodes = dto?.episodes.orEmpty()
-        if (episodes.isNotEmpty()) {
-            return episodes.mapIndexed { idx, ep ->
-                val num = ep.number ?: (idx + 1).toFloat()
-                val numInt = num.toInt()
-                val numStr = if (num == numInt.toFloat()) numInt.toString() else num.toString()
-                val epTitle = ep.title?.trim().orEmpty()
-                SEpisode.create().apply {
-                    episode_number = num
-                    name = if (epTitle.isNotBlank() && !epTitle.equals("Episode $numStr", ignoreCase = true)) {
-                        "Episode $numStr: $epTitle"
-                    } else {
-                        "Episode $numStr"
-                    }
-                    date_upload = parseIsoDate(ep.airDate)
-                    url = json.encodeToString(
-                        EpisodeData(
-                            id = id,
-                            number = numStr,
-                            title = anime.title,
-                        ),
-                    )
-                }
-            }.reversed()
-        }
-
-        // Fallback using total episode count from anime details
-        val details = runCatching {
-            client.newCall(GET("$baseUrl/api/catalog/anime/$id", headers))
-                .execute()
-                .parseAs<AnimeMediaDto>(json)
-        }.getOrNull()
-        val count = details?.episodes ?: 0
-        if (count <= 0) return emptyList()
-
-        return (count downTo 1).map { epNum ->
-            SEpisode.create().apply {
-                episode_number = epNum.toFloat()
-                name = "Episode $epNum"
-                url = json.encodeToString(
-                    EpisodeData(
-                        id = id,
-                        number = epNum.toString(),
-                        title = anime.title,
-                    ),
-                )
+            val detailsDeferred = async {
+                runCatching {
+                    client.newCall(GET("$baseUrl/api/catalog/anime/$id", headers))
+                        .execute().use { it.parseAs<AnimeMediaDto>(json) }
+                }.getOrNull()
             }
+
+            val episodesDeferred = if (fetchEpisodes) {
+                async {
+                    val epUrl = "$baseUrl/api/episodes/$id".toHttpUrl().newBuilder()
+                        .addQueryParameter("title", anime.title)
+                        .build()
+                    runCatching {
+                        client.newCall(GET(epUrl, headers)).execute().use { it.parseAs<EpisodesResponseDto>(json) }
+                    }.getOrNull()
+                }
+            } else {
+                null
+            }
+
+            val details = detailsDeferred.await()
+
+            val updatedAnime = if (fetchDetails) {
+                details?.toSAnime(titlePref()) ?: SAnime.create().apply {
+                    url = anime.url
+                    title = anime.title
+                    thumbnail_url = anime.thumbnail_url
+                }
+            } else {
+                null
+            }
+
+            val updatedEpisodes = if (fetchEpisodes) {
+                val epList = episodesDeferred?.await()?.episodes.orEmpty()
+                if (epList.isNotEmpty()) {
+                    epList.mapIndexed { idx, ep ->
+                        val num = ep.number ?: (idx + 1).toFloat()
+                        val numInt = num.toInt()
+                        val numStr = if (num == numInt.toFloat()) numInt.toString() else num.toString()
+                        val epTitle = ep.title?.trim().orEmpty()
+                        SEpisode.create().apply {
+                            episode_number = num
+                            name = if (epTitle.isNotBlank() && !epTitle.equals("Episode $numStr", ignoreCase = true)) {
+                                "Episode $numStr: $epTitle"
+                            } else {
+                                "Episode $numStr"
+                            }
+                            date_upload = parseIsoDate(ep.airDate)
+                            url = json.encodeToString(
+                                EpisodeData(
+                                    id = id,
+                                    number = numStr,
+                                    title = anime.title,
+                                ),
+                            )
+                        }
+                    }.reversed()
+                } else {
+                    val count = details?.episodes ?: 0
+                    if (count <= 0) {
+                        emptyList()
+                    } else {
+                        (count downTo 1).map { epNum ->
+                            SEpisode.create().apply {
+                                episode_number = epNum.toFloat()
+                                name = "Episode $epNum"
+                                url = json.encodeToString(
+                                    EpisodeData(
+                                        id = id,
+                                        number = epNum.toString(),
+                                        title = anime.title,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                null
+            }
+
+            SAnimeUpdate(updatedAnime ?: anime, updatedEpisodes ?: episodes)
         }
     }
 
     // ============================ Video Links =============================
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = withContext(Dispatchers.IO) {
         val data = runCatching { episode.url.parseAs<EpisodeData>(json) }.getOrNull()
-            ?: return emptyList()
+            ?: return@withContext emptyList()
 
         val audioPref = preferences.getString(PREF_AUDIO_KEY, PREF_AUDIO_DEFAULT) ?: PREF_AUDIO_DEFAULT
         val modes = when (audioPref) {
@@ -208,7 +236,7 @@ class Anigato : Source() {
                 .build()
 
             val watchDto = runCatching {
-                client.newCall(GET(watchUrl, headers)).execute().parseAs<WatchResponseDto>(json)
+                client.newCall(GET(watchUrl, headers)).execute().use { it.parseAs<WatchResponseDto>(json) }
             }.getOrNull() ?: continue
 
             for (stream in watchDto.streams.orEmpty()) {
@@ -231,7 +259,7 @@ class Anigato : Source() {
             }
         }
 
-        return grouped.values.map { entries ->
+        grouped.values.map { entries ->
             val hosterName = entries.first().displayName
             Hoster(
                 hosterName = hosterName,
@@ -240,7 +268,7 @@ class Anigato : Source() {
         }
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val data = runCatching { hoster.hosterUrl.parseAs<HosterData>(json) }.getOrNull()
             ?: return emptyList()
 

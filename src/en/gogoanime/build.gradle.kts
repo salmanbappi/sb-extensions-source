@@ -6,8 +6,7 @@ plugins {
 
 yuzono {
     name = "Gogoanime"
-    className = "Gogoanime"
-    versionCode = 10
+    versionCode = 12
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

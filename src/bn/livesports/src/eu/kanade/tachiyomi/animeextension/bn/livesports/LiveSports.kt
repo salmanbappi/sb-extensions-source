@@ -4,26 +4,27 @@ import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
-import extensions.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-class LiveSports :
-    Source(),
+@Source
+abstract class LiveSports :
+    AniSource(),
     ConfigurableAnimeSource {
 
-    override val name = "Live Sports"
-    override val baseUrl = "http://10.20.30.40"
-    override val lang = "bn"
     override val supportsLatest = false
-    override val id: Long = 8246513271928475192L
 
-    override suspend fun getPopularAnime(page: Int): AnimesPage {
-        val response = client.newCall(GET(baseUrl, headers)).execute()
-        val doc = response.asJsoup()
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        val doc = client.newCall(GET(baseUrl, headers)).execute().use { it.asJsoup() }
         val channelElements = doc.select("div.channel-item")
         val animeList = channelElements.map { element ->
             val dataChannel = element.attr("data-channel")
@@ -45,7 +46,7 @@ class LiveSports :
             }
         }
 
-        return AnimesPage(animeList, false)
+        return@withContext AnimesPage(animeList, false)
     }
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage = AnimesPage(emptyList(), false)
@@ -57,24 +58,44 @@ class LiveSports :
         return AnimesPage(filtered, false)
     }
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime = anime.apply {
-        status = SAnime.UNKNOWN
-        description = "Live Sports Channel: ${anime.title}"
-        initialized = true
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        val updatedAnime = if (fetchDetails) {
+            SAnime.create().apply {
+                url = anime.url
+                title = anime.title
+                thumbnail_url = anime.thumbnail_url
+                status = SAnime.UNKNOWN
+                description = "Live Sports Channel: ${anime.title}"
+            }
+        } else {
+            anime
+        }
+        val updatedEpisodes = if (fetchEpisodes) {
+            listOf(
+                SEpisode.create().apply {
+                    name = anime.title
+                    url = anime.url
+                    episode_number = 1F
+                },
+            )
+        } else {
+            episodes
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> = listOf(
-        SEpisode.create().apply {
-            name = anime.title
-            url = anime.url
-            episode_number = 1F
-        },
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = listOf(
+        Hoster(hosterName = "Live Stream", hosterUrl = episode.url),
     )
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
-        val url = episode.url
-        return listOf(Video(videoUrl = url, videoTitle = "Live Stream"))
-    }
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = listOf(
+        Video(videoUrl = hoster.hosterUrl, videoTitle = "Live Stream"),
+    )
 
     private fun fixUrl(url: String): String = if (url.startsWith("http")) url else "$baseUrl${if (url.startsWith("/")) "" else "/"}$url"
 

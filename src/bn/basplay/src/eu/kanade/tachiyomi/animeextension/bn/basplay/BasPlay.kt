@@ -5,12 +5,15 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
-import extensions.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.parseAs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -24,48 +27,43 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
 
-class BasPlay :
-    Source(),
+@Source
+abstract class BasPlay :
+    AniSource(),
     ConfigurableAnimeSource {
 
-    override val name = "Bas play"
-    override val baseUrl = "http://103.87.212.46"
-    override val lang = "bn"
     override val supportsLatest = true
-    override val id: Long = 5181466391484419847L
 
     private val cursorCache = mutableMapOf<Int, String>()
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = getLatestUpdates(page)
 
-    override suspend fun getLatestUpdates(page: Int): AnimesPage {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         if (page == 1) {
             cursorCache.clear()
-            val response = client.newCall(GET(baseUrl)).execute()
-            val doc = response.asJsoup()
+            val doc = client.newCall(GET(baseUrl)).execute().use { it.asJsoup() }
             val cursor = doc.selectFirst("#feedState")?.attr("data-cursor")
             if (cursor != null) cursorCache[2] = cursor
             val items = doc.select("div#dateFeed a.cp-card, div#dateFeed div.date-block a").take(30)
-            return parseBasAnimeListItems(items, hasNextPage = cursor != null)
+            parseBasAnimeListItems(items, hasNextPage = cursor != null)
         } else {
-            val cursor = cursorCache[page] ?: return AnimesPage(emptyList(), false)
+            val cursor = cursorCache[page] ?: return@withContext AnimesPage(emptyList(), false)
             val url = "$baseUrl/fetch_more.php?cursor=$cursor"
-            val response = client.newCall(GET(url).newBuilder().addHeader("X-Requested-With", "fetch").build()).execute()
-            try {
-                val jsonObject = response.parseAs<JsonObject>()
-                val html = jsonObject["html"]?.jsonPrimitive?.content ?: ""
-                val nextCursor = jsonObject["next_cursor"]?.jsonPrimitive?.contentOrNull
-                if (!nextCursor.isNullOrBlank()) cursorCache[page + 1] = nextCursor
-                val doc = Jsoup.parseBodyFragment(html)
-                val items = doc.select("a.cp-card").take(30)
-                return parseBasAnimeListItems(items, hasNextPage = !nextCursor.isNullOrBlank())
-            } catch (e: Exception) {
-                return AnimesPage(emptyList(), false)
-            }
+            runCatching {
+                client.newCall(GET(url).newBuilder().addHeader("X-Requested-With", "fetch").build()).execute().use { response ->
+                    val jsonObject = response.parseAs<JsonObject>()
+                    val html = jsonObject["html"]?.jsonPrimitive?.content ?: ""
+                    val nextCursor = jsonObject["next_cursor"]?.jsonPrimitive?.contentOrNull
+                    if (!nextCursor.isNullOrBlank()) cursorCache[page + 1] = nextCursor
+                    val doc = Jsoup.parseBodyFragment(html)
+                    val items = doc.select("a.cp-card").take(30)
+                    parseBasAnimeListItems(items, hasNextPage = !nextCursor.isNullOrBlank())
+                }
+            }.getOrDefault(AnimesPage(emptyList(), false))
         }
     }
 
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
         var url: String = if (query.isNotBlank()) {
             "$baseUrl/search.php?q=$query"
         } else {
@@ -93,11 +91,10 @@ class BasPlay :
         }
         val separator = if (url.contains("?")) "&" else "?"
         url += "${separator}page=$page"
-        val response = client.newCall(GET(url)).execute()
-        val doc = response.asJsoup()
+        val doc = client.newCall(GET(url)).execute().use { it.asJsoup() }
         val items = doc.select("div.grid a.cp-card, div.grid a[href^='view.php'], div.grid a[href^='tview.php'], a.cp-card, a[class*='bg-white/5']").take(30)
         val hasNextPage = doc.selectFirst("nav a:contains(Next), nav a[href*='page=${page + 1}']") != null
-        return parseBasAnimeListItems(items, hasNextPage)
+        parseBasAnimeListItems(items, hasNextPage)
     }
 
     private fun parseBasAnimeListItems(items: List<Element>, hasNextPage: Boolean): AnimesPage {
@@ -133,20 +130,43 @@ class BasPlay :
         return AnimesPage(animeList, hasNextPage)
     }
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val response = client.newCall(GET("$baseUrl/${anime.url}")).execute()
-        val doc = response.asJsoup()
-        return anime.apply {
-            description = doc.selectFirst("p.leading-relaxed, p.text-slate-800")?.text()
-            genre = doc.select("span.chip").joinToString { it.text() }
-            status = SAnime.COMPLETED
-            initialized = true
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) {
+            return SAnimeUpdate(anime, episodes)
         }
+
+        val doc = withContext(Dispatchers.IO) {
+            client.newCall(GET("$baseUrl/${anime.url}")).execute().use { it.asJsoup() }
+        }
+
+        val updatedAnime = if (fetchDetails) {
+            SAnime.create().apply {
+                url = anime.url
+                title = anime.title
+                thumbnail_url = anime.thumbnail_url
+                description = doc.selectFirst("p.leading-relaxed, p.text-slate-800")?.text()
+                genre = doc.select("span.chip").joinToString { it.text() }
+                status = SAnime.COMPLETED
+            }
+        } else {
+            anime
+        }
+
+        val updatedEpisodes = if (fetchEpisodes) {
+            parseBasEpisodes(doc, anime)
+        } else {
+            episodes
+        }
+
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val response = client.newCall(GET("$baseUrl/${anime.url}")).execute()
-        val doc = response.asJsoup()
+    private suspend fun parseBasEpisodes(doc: Document, anime: SAnime): List<SEpisode> {
         val isMovie = anime.url.contains("view.php") && !anime.url.contains("tview.php")
         if (isMovie) {
             val videoLink = doc.selectFirst("a#dlBtn")?.attr("href")
@@ -156,7 +176,7 @@ class BasPlay :
             return listOf(
                 SEpisode.create().apply {
                     name = "Play Movie"
-                    this.url = videoLink ?: anime.url
+                    this.url = videoLink
                     episode_number = 1F
                 },
             )
@@ -187,11 +207,11 @@ class BasPlay :
                         otherSeasons.map { (url, sVal) ->
                             async {
                                 try {
-                                    val seasonDoc = client.newCall(GET(url)).execute().asJsoup()
+                                    val seasonDoc = client.newCall(GET(url)).execute().use { it.asJsoup() }
                                     synchronized(episodes) {
                                         parseEpisodesFromDoc(seasonDoc, episodes, sVal)
                                     }
-                                } catch (e: Exception) {}
+                                } catch (_: Exception) {}
                             }
                         }.awaitAll()
                     }
@@ -229,11 +249,16 @@ class BasPlay :
         }
     }
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
-        var url = if (episode.url.startsWith("http")) episode.url else fixUrl(episode.url)
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = listOf(
+        Hoster(hosterName = "Direct", hosterUrl = episode.url),
+    )
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        var url = if (hoster.hosterUrl.startsWith("http")) hoster.hosterUrl else fixUrl(hoster.hosterUrl)
         if (url.contains("player.php")) {
-            val response = client.newCall(GET(url)).execute()
-            val doc = response.asJsoup()
+            val doc = withContext(Dispatchers.IO) {
+                client.newCall(GET(url)).execute().use { it.asJsoup() }
+            }
             val videoSrc = doc.selectFirst("video source")?.attr("src")
             if (videoSrc != null) url = fixUrl(videoSrc)
         }

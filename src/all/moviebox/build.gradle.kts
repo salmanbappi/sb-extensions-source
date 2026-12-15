@@ -6,12 +6,13 @@ plugins {
 
 yuzono {
     name = "Moviebox"
-    className = "MovieBox"
-    versionCode = 1162
+    versionCode = 1163
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
+        id = 3508466391484419848L
+        name = "MovieBox"
         lang = "all"
         baseUrl = "https://moviebox.ph"
     }

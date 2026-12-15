@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.animeextension.en.animotvslash
 
 import android.util.Base64
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -15,33 +16,39 @@ import eu.kanade.tachiyomi.lib.streamwishextractor.StreamWishExtractor
 import eu.kanade.tachiyomi.lib.vidaraextractor.VidaraExtractor
 import eu.kanade.tachiyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.network.GET
-import extensions.utils.addBaseUrlPreference
 import extensions.utils.asJsoup
-import keiyoushi.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.addSwitchPreference
 import keiyoushi.utils.delegate
+import keiyoushi.utils.getPreferencesLazy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.Jsoup
+import uy.kohesive.injekt.injectLazy
 import java.text.SimpleDateFormat
 import java.util.Locale
 
-class Animotvslash : Source() {
-
-    override val name = "ANIMOTVSLASH"
-
-    override val baseUrl: String
-        get() = preferences.getString(PREF_DOMAIN_KEY, PREF_DOMAIN_DEFAULT) ?: PREF_DOMAIN_DEFAULT
-
-    override val lang = "en"
+@Source
+abstract class Animotvslash :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
+    override val hasRelatedAnime = true
+
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
 
     // Preferences with property delegates
     private val preferredQuality by preferences.delegate(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)
@@ -61,23 +68,21 @@ class Animotvslash : Source() {
 
     // ============================== Popular ==============================
 
-    override suspend fun getPopularAnime(page: Int): AnimesPage {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         val url = if (page == 1) "$baseUrl/anime/?order=popular" else "$baseUrl/anime/?page=$page&order=popular"
-        val response = client.newCall(GET(url, headers)).execute()
-        return parseAnimeListPage(response)
+        client.newCall(GET(url, headers)).execute().use(::parseAnimeListPage)
     }
 
     // ============================== Latest ==============================
 
-    override suspend fun getLatestUpdates(page: Int): AnimesPage {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         val url = if (page == 1) "$baseUrl/anime/?order=update" else "$baseUrl/anime/?page=$page&order=update"
-        val response = client.newCall(GET(url, headers)).execute()
-        return parseAnimeListPage(response)
+        client.newCall(GET(url, headers)).execute().use(::parseAnimeListPage)
     }
 
     // ============================== Search ==============================
 
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
         val urlBuilder = if (query.isNotBlank()) {
             "$baseUrl/".toHttpUrl().newBuilder().apply {
                 addQueryParameter("s", query)
@@ -117,8 +122,7 @@ class Animotvslash : Source() {
             }
         }
 
-        val response = client.newCall(GET(urlBuilder.build(), headers)).execute()
-        return parseAnimeListPage(response)
+        client.newCall(GET(urlBuilder.build(), headers)).execute().use(::parseAnimeListPage)
     }
 
     override fun getFilterList() = AnimeFilterList(
@@ -149,63 +153,113 @@ class Animotvslash : Source() {
         return AnimesPage(animeList, hasNext)
     }
 
-    // ============================== Details ==============================
+    // ============================== Details & Episodes ==============================
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val response = client.newCall(GET("$baseUrl${anime.url}", headers)).execute()
-        val doc = response.asJsoup()
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = withContext(Dispatchers.IO) {
+        val doc = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().use { it.asJsoup() }
 
-        val titleVal = doc.selectFirst("h1.entry-title")?.text()?.trim() ?: anime.title
-        val thumbnailVal = doc.selectFirst("div.thumb img, div.poster img")?.attr("abs:src")
-            ?: anime.thumbnail_url
+        val updatedAnime = if (fetchDetails) {
+            val titleVal = doc.selectFirst("h1.entry-title")?.text()?.trim() ?: anime.title
+            val thumbnailVal = doc.selectFirst("div.thumb img, div.poster img")?.attr("abs:src")
+                ?: anime.thumbnail_url
 
-        val genres = doc.select("div.genxed a, div.genres a").joinToString { it.text() }
-        val studios = doc.select("span:contains(Studio) a").joinToString { it.text() }
-        val statusText = doc.selectFirst("span:contains(Status)")?.text() ?: ""
-        val synopsis = doc.selectFirst("div.ts-syn-body, div.entry-content, div.desc")?.text()?.trim()
-        val scoreStr = doc.selectFirst("div.rating strong, span.num")?.text()?.trim()
-        val scoreVal = scoreStr?.substringAfter(" ")?.toDoubleOrNull() ?: scoreStr?.toDoubleOrNull()
+            val genres = doc.select("div.genxed a, div.genres a").joinToString { it.text() }
+            val studios = doc.select("span:contains(Studio) a").joinToString { it.text() }
+            val statusText = doc.selectFirst("span:contains(Status)")?.text() ?: ""
+            val synopsis = doc.selectFirst("div.ts-syn-body, div.entry-content, div.desc")?.text()?.trim()
+            val scoreStr = doc.selectFirst("div.rating strong, span.num")?.text()?.trim()
+            val scoreVal = scoreStr?.substringAfter(" ")?.toDoubleOrNull() ?: scoreStr?.toDoubleOrNull()
 
-        return SAnime.create().apply {
-            title = titleVal
-            thumbnail_url = thumbnailVal
-            genre = genres.ifBlank { null }
-            author = studios.ifBlank { null }
-            status = when {
-                statusText.contains("Ongoing", ignoreCase = true) -> SAnime.ONGOING
-                statusText.contains("Completed", ignoreCase = true) -> SAnime.COMPLETED
-                else -> SAnime.UNKNOWN
+            SAnime.create().apply {
+                url = anime.url
+                title = titleVal
+                thumbnail_url = thumbnailVal
+                genre = genres.ifBlank { null }
+                author = studios.ifBlank { null }
+                status = when {
+                    statusText.contains("Ongoing", ignoreCase = true) -> SAnime.ONGOING
+                    statusText.contains("Completed", ignoreCase = true) -> SAnime.COMPLETED
+                    else -> SAnime.UNKNOWN
+                }
+                description = buildDescription(synopsis, scoreVal, scorePosition, statusText, studios)
             }
-            description = buildDescription(synopsis, scoreVal, scorePosition, statusText, studios)
-            initialized = true
+        } else {
+            null
         }
+
+        val updatedEpisodes = if (fetchEpisodes) {
+            val episodeElements = doc.select("ul#ts-ep-list li, div.eplister ul li")
+            val animeThumb = doc.selectFirst("div.thumb img, div.poster img")?.attr("abs:src") ?: anime.thumbnail_url
+
+            episodeElements.mapNotNull { li ->
+                val link = li.selectFirst("a") ?: return@mapNotNull null
+                val epUrl = link.attr("href")
+                val epNumStr = li.selectFirst(".epl-num, .numep")?.text()?.trim()
+                    ?: link.text().substringAfter("Episode ").substringBefore(" ")
+                val epNum = epNumStr.toFloatOrNull() ?: 0.0f
+                val epTitle = li.selectFirst(".epl-title, .title")?.text()?.trim()
+                    ?: link.text().trim()
+
+                val nameFormatted = if (epTitle.isNotBlank() && !epTitle.equals("Episode $epNumStr", ignoreCase = true)) {
+                    if (epTitle.startsWith("Episode ", ignoreCase = true)) epTitle else "Episode $epNumStr - $epTitle"
+                } else {
+                    "Episode $epNumStr"
+                }
+
+                val dateStr = li.selectFirst(".epl-date, .date")?.text()?.trim()
+                val dateUpload = parseDate(dateStr)
+
+                val subBadge = li.selectFirst(".sb, .sub, .typez")?.text()?.trim() ?: "Sub"
+
+                SEpisode.create().apply {
+                    setUrlWithoutDomain(epUrl)
+                    name = nameFormatted
+                    episode_number = epNum
+                    date_upload = dateUpload
+                    scanlator = subBadge
+                    if (showThumbnails) {
+                        preview_url = animeThumb
+                    }
+                }
+            }.sortedByDescending { it.episode_number }
+        } else {
+            null
+        }
+
+        SAnimeUpdate(updatedAnime ?: anime, updatedEpisodes ?: episodes)
     }
 
     // ============================== Related ==============================
 
-    override fun relatedAnimeListRequest(anime: SAnime): Request = GET("$baseUrl${anime.url}", headers)
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = withContext(Dispatchers.IO) {
+        val related = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().use { response ->
+            val doc = response.asJsoup()
+            val currentPath = response.request.url.encodedPath.trimEnd('/')
+            doc.select("div.ts-related-sidebar ul.ts-related-list li, div#ts-rec-side ul.ts-related-list li")
+                .mapNotNull { element ->
+                    val link = element.selectFirst("a") ?: return@mapNotNull null
+                    val href = link.attr("href").ifBlank { return@mapNotNull null }
+                    val titleStr = element.selectFirst("span.ts-rel-title")?.text()?.trim()
+                        ?: link.attr("title").ifBlank { link.text().trim() }
+                    if (titleStr.isBlank()) return@mapNotNull null
 
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
-        val doc = response.asJsoup()
-        val currentPath = response.request.url.encodedPath.trimEnd('/')
-        return doc.select("div.ts-related-sidebar ul.ts-related-list li, div#ts-rec-side ul.ts-related-list li")
-            .mapNotNull { element ->
-                val link = element.selectFirst("a") ?: return@mapNotNull null
-                val href = link.attr("href").ifBlank { return@mapNotNull null }
-                val titleStr = element.selectFirst("span.ts-rel-title")?.text()?.trim()
-                    ?: link.attr("title").ifBlank { link.text().trim() }
-                if (titleStr.isBlank()) return@mapNotNull null
-
-                SAnime.create().apply {
-                    title = titleStr
-                    setUrlWithoutDomain(href)
-                    thumbnail_url = element.selectFirst("img")?.let {
-                        it.attr("abs:src").ifBlank { it.attr("src") }
+                    SAnime.create().apply {
+                        title = titleStr
+                        setUrlWithoutDomain(href)
+                        thumbnail_url = element.selectFirst("img")?.let {
+                            it.attr("abs:src").ifBlank { it.attr("src") }
+                        }
                     }
                 }
-            }
-            .filter { it.url.trimEnd('/') != currentPath }
-            .distinctBy { it.url }
+                .filter { it.url.trimEnd('/') != currentPath }
+                .distinctBy { it.url }
+        }
+        if (related.isEmpty()) emptyList() else listOf(Related("Related", related))
     }
 
     private fun buildDescription(
@@ -236,48 +290,6 @@ class Animotvslash : Source() {
         }
     }.trim()
 
-    // ============================== Episodes ==============================
-
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val response = client.newCall(GET("$baseUrl${anime.url}", headers)).execute()
-        val doc = response.asJsoup()
-
-        val episodeElements = doc.select("ul#ts-ep-list li, div.eplister ul li")
-        val animeThumb = doc.selectFirst("div.thumb img, div.poster img")?.attr("abs:src") ?: anime.thumbnail_url
-
-        return episodeElements.mapNotNull { li ->
-            val link = li.selectFirst("a") ?: return@mapNotNull null
-            val epUrl = link.attr("href")
-            val epNumStr = li.selectFirst(".epl-num, .numep")?.text()?.trim()
-                ?: link.text().substringAfter("Episode ").substringBefore(" ")
-            val epNum = epNumStr.toFloatOrNull() ?: 0.0f
-            val epTitle = li.selectFirst(".epl-title, .title")?.text()?.trim()
-                ?: link.text().trim()
-
-            val nameFormatted = if (epTitle.isNotBlank() && !epTitle.equals("Episode $epNumStr", ignoreCase = true)) {
-                if (epTitle.startsWith("Episode ", ignoreCase = true)) epTitle else "Episode $epNumStr - $epTitle"
-            } else {
-                "Episode $epNumStr"
-            }
-
-            val dateStr = li.selectFirst(".epl-date, .date")?.text()?.trim()
-            val dateUpload = parseDate(dateStr)
-
-            val subBadge = li.selectFirst(".sb, .sub, .typez")?.text()?.trim() ?: "Sub"
-
-            SEpisode.create().apply {
-                setUrlWithoutDomain(epUrl)
-                name = nameFormatted
-                episode_number = epNum
-                date_upload = dateUpload
-                scanlator = subBadge
-                if (showThumbnails) {
-                    preview_url = animeThumb
-                }
-            }
-        }.sortedByDescending { it.episode_number }
-    }
-
     private fun parseDate(dateStr: String?): Long {
         if (dateStr.isNullOrBlank()) return 0L
         return runCatching {
@@ -295,9 +307,8 @@ class Animotvslash : Source() {
 
     // ============================== Hoster & Videos ==============================
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
-        val response = client.newCall(GET("$baseUrl${episode.url}", headers)).execute()
-        val doc = response.asJsoup()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = withContext(Dispatchers.IO) {
+        val doc = client.newCall(GET("$baseUrl${episode.url}", headers)).execute().use { it.asJsoup() }
 
         val excludedServers = preferences.getStringSet(PREF_EXCLUDE_SERVERS_KEY, emptySet()) ?: emptySet()
         val excludedAudios = preferences.getStringSet(PREF_EXCLUDE_AUDIO_KEY, emptySet()) ?: emptySet()
@@ -346,15 +357,16 @@ class Animotvslash : Source() {
             )
         }
 
-        return sortHostersByPreference(hosters)
+        sortHostersByPreference(hosters)
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
         val embeds = runCatching {
             json.decodeFromString<List<HosterEmbed>>(hoster.hosterUrl)
         }.getOrElse {
             val parts = hoster.hosterUrl.split("|")
-            val url = parts.getOrNull(0) ?: return emptyList()
+            val url = parts.getOrNull(0)
+            if (url.isNullOrBlank()) return@withContext emptyList()
             val audio = parts.getOrNull(1) ?: "SUB"
             listOf(HosterEmbed(url, audio))
         }
@@ -408,7 +420,7 @@ class Animotvslash : Source() {
                     }
 
                     embedUrl.contains("p2pplay") -> {
-                        val html = client.newCall(GET(embedUrl, headers)).execute().body.string()
+                        val html = client.newCall(GET(embedUrl, headers)).execute().use { it.body.string() }
                         val m3u8Url = Regex("""["']?(https?://[^"'\s]+\.m3u8[^"'\s]*)["']?""").find(html)?.groupValues?.get(1)
                         if (!m3u8Url.isNullOrBlank()) {
                             videoList.addAll(
@@ -422,7 +434,7 @@ class Animotvslash : Source() {
                     }
 
                     else -> {
-                        val html = client.newCall(GET(embedUrl, headers)).execute().body.string()
+                        val html = client.newCall(GET(embedUrl, headers)).execute().use { it.body.string() }
                         val m3u8Url = Regex("""["']?(https?://[^"'\s]+\.m3u8[^"'\s]*)["']?""").find(html)?.groupValues?.get(1)
                         if (!m3u8Url.isNullOrBlank()) {
                             videoList.addAll(
@@ -438,7 +450,7 @@ class Animotvslash : Source() {
             }
         }
 
-        return videoList.sortVideos()
+        videoList.sortVideos()
     }
 
     private fun jsoupParseSrc(html: String): String? {
@@ -469,13 +481,6 @@ class Animotvslash : Source() {
     // ============================== Settings ==============================
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
-        screen.addBaseUrlPreference(
-            preferences = preferences,
-            defaultUrl = PREF_DOMAIN_DEFAULT,
-            title = "Base URL",
-            key = PREF_DOMAIN_KEY,
-        )
-
         screen.addListPreference(
             key = PREF_SERVER_KEY,
             default = PREF_SERVER_DEFAULT,
@@ -539,9 +544,6 @@ class Animotvslash : Source() {
     }
 
     companion object {
-        private const val PREF_DOMAIN_KEY = "pref_domain"
-        private const val PREF_DOMAIN_DEFAULT = "https://animotvslash.org"
-
         private const val PREF_SERVER_KEY = "pref_server"
         private const val PREF_SERVER_DEFAULT = "auto"
 

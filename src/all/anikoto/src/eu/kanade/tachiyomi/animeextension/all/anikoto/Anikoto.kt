@@ -1,23 +1,26 @@
 package eu.kanade.tachiyomi.animeextension.all.anikoto
 
+import android.util.Base64
 import eu.kanade.tachiyomi.multisrc.anikototheme.AnikotoTheme
+import keiyoushi.annotation.Source
+import keiyoushi.utils.rc4
+import java.net.URLEncoder
 
-class Anikoto : AnikotoTheme() {
+@Source
+abstract class Anikoto :
+    AnikotoTheme(
+        hosterNames = listOf("HD-1", "HD-2", "VidPlay", "Kiwi-Stream"),
+    ) {
 
-    override val name = "Anikoto"
-    override val defaultBaseUrl = "https://anikototv.bz"
-    override val lang = "all"
+    override val detailThumbnailSelector = "div.poster img"
 
-    // Mirrors offered in Settings → Playback → Preferred domain, same list as the reference.
-    override val domainMirrors = listOf(
-        "anikototv.bz (Primary)" to "https://anikototv.bz",
-        "anikototv.to (Redirect mirror)" to "https://anikototv.to",
-        "anikoto.cz (Regional mirror)" to "https://anikoto.cz",
-        "anikoto.me (Short TLD mirror)" to "https://anikoto.me",
-        "anikoto.net (Network mirror)" to "https://anikoto.net",
-        "anikototv.se (Nordic mirror)" to "https://anikototv.se",
-        "anikototv.com (Legacy mirror)" to "https://anikototv.com",
-    )
+    override fun vrfEncrypt(input: String): String {
+        val encrypted = rc4(VRF_KEY, input.toByteArray())
+        val encoded = Base64.encodeToString(encrypted, Base64.NO_WRAP)
+        return URLEncoder.encode(encoded, "UTF-8")
+    }
 
-    override val useMapper = true
+    companion object {
+        private val VRF_KEY = "simple-hash".toByteArray()
+    }
 }

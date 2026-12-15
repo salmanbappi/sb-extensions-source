@@ -6,6 +6,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.OutputStream
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.Executors
@@ -51,7 +52,7 @@ class AniLightStreamProxy(private val client: OkHttpClient) {
         synchronized(this) {
             if (serverSocket?.isClosed == false) return
             val socket = try {
-                ServerSocket(0)
+                ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
             } catch (_: Exception) {
                 return
             }

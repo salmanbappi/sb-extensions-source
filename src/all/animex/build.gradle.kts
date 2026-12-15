@@ -6,12 +6,12 @@ plugins {
 
 yuzono {
     name = "Animex"
-    className = "Animex"
-    versionCode = 1067
+    versionCode = 1069
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
+        id = 7391826450193847201L
         lang = "all"
         baseUrl = "https://animex.one"
     }

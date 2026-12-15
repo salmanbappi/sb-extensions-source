@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.animeextension.ar.witanime
 import android.util.Base64
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.SharedExtractor
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -20,11 +21,13 @@ import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.lib.streamtapeextractor.StreamTapeExtractor
 import eu.kanade.tachiyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import extensions.utils.addBaseUrlPreference
 import extensions.utils.asJsoup
-import keiyoushi.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.network.rateLimit
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonString
@@ -45,23 +48,17 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import kotlin.time.Duration.Companion.seconds
 
-class WitAnime : Source() {
-
-    override val name = "WIT ANIME"
-
-    override val baseUrl: String
-        get() = preferences.getString(PREF_BASE_URL_KEY, PREF_BASE_URL_DEFAULT) ?: PREF_BASE_URL_DEFAULT
-
-    override val lang = "ar"
+@Source
+abstract class WitAnime :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
-    override val client: OkHttpClient by lazy {
-        network.client.newBuilder()
-            .addInterceptor(CloudflareInterceptor(network.client))
-            .rateLimit(permits = 1, period = 2.seconds)
-            .build()
-    }
+    private val preferences by getPreferencesLazy()
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor(CloudflareInterceptor(network.client))
+        .rateLimit(1, 2.seconds)
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .add("Referer", "$baseUrl/")
@@ -229,9 +226,22 @@ class WitAnime : Source() {
         GenreFilter(),
     )
 
-    // =========================== Anime Details ============================
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
+    // ===================== Anime Details & Episodes =======================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
         val doc = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().asJsoup()
+        return SAnimeUpdate(
+            anime = if (fetchDetails) parseAnimeDetails(doc, anime) else anime,
+            episodes = if (fetchEpisodes) parseEpisodeList(doc) else episodes,
+        )
+    }
+
+    private fun parseAnimeDetails(doc: org.jsoup.nodes.Document, anime: SAnime): SAnime {
         val title = doc.selectFirst("h1")?.text()?.ifBlank { null } ?: anime.title
         val thumb = doc.selectFirst("img[src*='posters']")?.let { img ->
             img.attr("abs:src").ifBlank { img.attr("src") }
@@ -261,13 +271,10 @@ class WitAnime : Source() {
                     append(synopsis)
                 }
             }.trim()
-            initialized = true
         }
     }
 
-    // ============================== Episodes ==============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val doc = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().asJsoup()
+    private fun parseEpisodeList(doc: org.jsoup.nodes.Document): List<SEpisode> {
         val episodes = mutableListOf<SEpisode>()
 
         val epElements = doc.select("div[data-episode-list] a.group.rounded-xl[href*='/watch/']").distinctBy { it.attr("href") }
@@ -322,7 +329,7 @@ class WitAnime : Source() {
     }
 
     // ============================ Video Links =============================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val cleanBaseUrl = baseUrl.trimEnd('/')
         val cleanEpUrl = "/" + episode.url.removePrefix(cleanBaseUrl).trimStart('/')
         val watchUrl = "$cleanBaseUrl$cleanEpUrl"
@@ -499,7 +506,7 @@ class WitAnime : Source() {
         }.sortedByDescending { it.hosterName.contains(prefServer, ignoreCase = true) }
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         if (!hoster.hosterUrl.startsWith("[")) {
             return extractVideosFromUrl(hoster.hosterUrl, hoster.hosterName)
         }
@@ -652,12 +659,6 @@ class WitAnime : Source() {
 
     // ============================== Settings ==============================
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
-        screen.addBaseUrlPreference(
-            preferences = preferences,
-            defaultUrl = PREF_BASE_URL_DEFAULT,
-            title = "Base URL",
-            key = PREF_BASE_URL_KEY,
-        )
         screen.addListPreference(
             key = PREF_QUALITY_KEY,
             title = "Preferred Quality",
@@ -698,8 +699,6 @@ class WitAnime : Source() {
     )
 
     companion object {
-        private const val PREF_BASE_URL_KEY = "pref_base_url"
-        private const val PREF_BASE_URL_DEFAULT = "https://witanime.site"
         private const val PREF_SERVER_KEY = "pref_server"
         private const val PREF_SERVER_DEFAULT = "auto"
         private const val PREF_QUALITY_KEY = "pref_quality"

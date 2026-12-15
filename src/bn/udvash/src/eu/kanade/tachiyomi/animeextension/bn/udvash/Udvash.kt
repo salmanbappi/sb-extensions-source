@@ -1,65 +1,59 @@
 package eu.kanade.tachiyomi.animeextension.bn.udvash
 
-import android.app.Application
-import android.content.SharedPreferences
 import androidx.preference.EditTextPreference
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
-import eu.kanade.tachiyomi.network.awaitSuccess
-import extensions.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.getPreferencesLazy
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.Jsoup
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
 import java.util.Collections
 
-class Udvash : Source() {
-
-    override val name = "Udvash"
-
-    override val baseUrl = "https://online.udvash-unmesh.com"
-
-    override val lang = "bn"
+@Source
+abstract class Udvash :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = false
 
-    override val id: Long = 5181466391484419846L
+    private val preferences by getPreferencesLazy()
 
-    override val client: OkHttpClient = network.client.newBuilder()
-        .addInterceptor { chain ->
-            val originalRequest = chain.request()
-            val response = chain.proceed(originalRequest)
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor { chain ->
+        val originalRequest = chain.request()
+        val response = chain.proceed(originalRequest)
 
-            if (response.request.url.encodedPath.contains("Account/Login") && !originalRequest.url.encodedPath.contains("Account/Login")) {
-                response.close()
-                login()
-                val newRequest = originalRequest.newBuilder()
-                    .header("Referer", "$baseUrl/Account/Login")
-                    .build()
-                chain.proceed(newRequest)
-            } else {
-                response
-            }
+        if (response.request.url.encodedPath.contains("Account/Login") && !originalRequest.url.encodedPath.contains("Account/Login")) {
+            response.close()
+            login()
+            val newRequest = originalRequest.newBuilder()
+                .header("Referer", "$baseUrl/Account/Login")
+                .build()
+            chain.proceed(newRequest)
+        } else {
+            response
         }
-        .build()
+    }
 
     private fun login() {
         val regNo = preferences.getString(PREF_REG_NO, "") ?: ""
@@ -71,8 +65,8 @@ class Udvash : Source() {
 
         // Step 1: Get Token from Login Page
         val loginPageRequest = GET("$baseUrl/Account/Login")
-        val loginPageResponse = network.client.newCall(loginPageRequest).execute()
-        val loginPageDoc = Jsoup.parse(loginPageResponse.body?.string().orEmpty())
+        val loginPageHtml = network.client.newCall(loginPageRequest).execute().use { it.body.string() }
+        val loginPageDoc = Jsoup.parse(loginPageHtml)
         val token1 = loginPageDoc.select("input[name=__RequestVerificationToken]").attr("value")
 
         // Step 2: POST to Password page
@@ -83,8 +77,8 @@ class Udvash : Source() {
             .build()
 
         val passwordPageRequest = POST("$baseUrl/Account/Password", headers, passwordForm)
-        val passwordPageResponse = network.client.newCall(passwordPageRequest).execute()
-        val passwordPageDoc = Jsoup.parse(passwordPageResponse.body?.string().orEmpty())
+        val passwordPageHtml = network.client.newCall(passwordPageRequest).execute().use { it.body.string() }
+        val passwordPageDoc = Jsoup.parse(passwordPageHtml)
         val token2 = passwordPageDoc.select("input[name=__RequestVerificationToken]").attr("value")
 
         // Step 3: Final Login
@@ -102,7 +96,7 @@ class Udvash : Source() {
 
     // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int): Request {
+    private fun buildPopularAnimeRequest(page: Int): Request {
         val courseUrl = preferences.getString(PREF_LAST_COURSE_URL, "")
         val url = if (courseUrl.isNullOrEmpty()) {
             val courses = getMyCourses()
@@ -120,8 +114,8 @@ class Udvash : Source() {
         return GET("$baseUrl$url", headers)
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
-        val doc = Jsoup.parse(response.body?.string().orEmpty())
+    private fun parsePopularAnimeResponse(response: Response): AnimesPage {
+        val doc = Jsoup.parse(response.body.string())
         val items = doc.select("a[href*=subjectId=]").map { element ->
             SAnime.create().apply {
                 title = element.text().trim()
@@ -132,15 +126,13 @@ class Udvash : Source() {
         return AnimesPage(items, false)
     }
 
-    // =============================== Latest ===============================
-
-    override fun latestUpdatesRequest(page: Int): Request = throw UnsupportedOperationException()
-
-    override fun latestUpdatesParse(response: Response): AnimesPage = throw UnsupportedOperationException()
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(buildPopularAnimeRequest(page)).execute().use { parsePopularAnimeResponse(it) }
+    }
 
     // =============================== Search ===============================
 
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
         val courseFilter = filters.filterIsInstance<CourseFilter>().firstOrNull()
         if (courseFilter != null && courseFilter.state > 0) {
             val selectedCourse = courseFilter.courses[courseFilter.state]
@@ -160,8 +152,8 @@ class Udvash : Source() {
                 }
 
                 val request = GET("$baseUrl${selectedCourse.url}", headers)
-                val response = client.newCall(request).awaitSuccess()
-                val doc = Jsoup.parse(response.body?.string().orEmpty())
+                val html = client.newCall(request).execute().use { it.body.string() }
+                val doc = Jsoup.parse(html)
 
                 val items = doc.select("a[href*=subjectId=]").map { element ->
                     SAnime.create().apply {
@@ -175,30 +167,30 @@ class Udvash : Source() {
                         thumbnail_url = "https://online.udvash-unmesh.com/Content/UmsTheme/assets/images/favicon.png"
                     }
                 }
-                return AnimesPage(items, false)
+                return@withContext AnimesPage(items, false)
             }
         }
-        return super.getSearchAnime(page, query, filters)
+        getPopularAnime(page)
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = popularAnimeRequest(page)
+    // =========================== Anime Details & Episodes ============================
 
-    override fun searchAnimeParse(response: Response): AnimesPage = popularAnimeParse(response)
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        val updatedEpisodes = if (fetchEpisodes) {
+            val fixedSectionId = anime.url.substringAfter("fixedSectionId=", "")
+                .substringBefore("&").toIntOrNull() ?: preferences.getInt(PREF_LAST_SECTION_ID, 0).takeIf { it > 0 }
 
-    // =========================== Anime Details ============================
-
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime = anime.apply { initialized = true }
-
-    override fun animeDetailsParse(response: Response): SAnime = throw UnsupportedOperationException()
-
-    // ============================== Episodes ==============================
-
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val fixedSectionId = anime.url.substringAfter("fixedSectionId=", "")
-            .substringBefore("&").toIntOrNull() ?: preferences.getInt(PREF_LAST_SECTION_ID, 0).takeIf { it > 0 }
-
-        val visitedUrls = Collections.synchronizedSet(mutableSetOf<String>())
-        return recursiveEpisodeFetch(anime.url, "", fixedSectionId, visitedUrls, 0, false).reversed()
+            val visitedUrls = Collections.synchronizedSet(mutableSetOf<String>())
+            recursiveEpisodeFetch(anime.url, "", fixedSectionId, visitedUrls, 0, false).reversed()
+        } else {
+            episodes
+        }
+        return SAnimeUpdate(anime, updatedEpisodes)
     }
 
     private suspend fun recursiveEpisodeFetch(
@@ -230,9 +222,11 @@ class Udvash : Source() {
         val currentlyInside = isInsideTargetSection || (fixedSectionId != null && currentUrlSectionId == fixedSectionId)
 
         val doc = try {
-            val response = client.newCall(GET(absoluteUrl, headers)).awaitSuccess()
-            Jsoup.parse(response.body?.string().orEmpty())
-        } catch (e: Exception) {
+            val html = withContext(Dispatchers.IO) {
+                client.newCall(GET(absoluteUrl, headers)).execute().use { it.body.string() }
+            }
+            Jsoup.parse(html)
+        } catch (_: Exception) {
             return@coroutineScope emptyList()
         }
 
@@ -287,18 +281,20 @@ class Udvash : Source() {
         episodes + nextTasks.awaitAll().flatten()
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> = throw UnsupportedOperationException()
-
     // ============================ Video Links =============================
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
-        val response = client.newCall(GET("$baseUrl${episode.url}", headers)).execute()
-        val doc = Jsoup.parse(response.body?.string().orEmpty())
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = listOf(
+        Hoster(hosterName = "Udvash", hosterUrl = episode.url),
+    )
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
+        val html = client.newCall(GET("$baseUrl${hoster.hosterUrl}", headers)).execute().use { it.body.string() }
+        val doc = Jsoup.parse(html)
 
         val videoSourcesAttr = doc.select("[data-all-video-source]").attr("data-all-video-source")
-        if (videoSourcesAttr.isEmpty()) return emptyList()
+        if (videoSourcesAttr.isEmpty()) return@withContext emptyList()
 
-        return videoSourcesAttr.split(",").mapIndexed { index, url ->
+        videoSourcesAttr.split(",").mapIndexed { index, url ->
             val decodedUrl = url.replace("&amp;", "&")
             val quality = when {
                 decodedUrl.contains("1080P", true) -> "1080p"
@@ -310,8 +306,6 @@ class Udvash : Source() {
             Video(videoUrl = decodedUrl, videoTitle = quality)
         }
     }
-
-    override fun videoListParse(response: Response): List<Video> = throw UnsupportedOperationException()
 
     // ============================== Filters ===============================
 
@@ -336,8 +330,8 @@ class Udvash : Source() {
         )
         var fetchSuccess = false
         try {
-            val response = client.newCall(GET("$baseUrl/Dashboard", headers)).execute()
-            val doc = Jsoup.parse(response.body?.string().orEmpty())
+            val html = client.newCall(GET("$baseUrl/Dashboard", headers)).execute().use { it.body.string() }
+            val doc = Jsoup.parse(html)
 
             // Find all unique Content/Index links from the dashboard
             val indexLinks = doc.select("a[href*=/Content/Index?id=]").map { it.attr("href") }.toMutableSet()
@@ -353,8 +347,8 @@ class Udvash : Source() {
                         val localList = mutableListOf<Course>()
                         try {
                             val url = if (path.startsWith("http")) path else "$baseUrl$path"
-                            val res = client.newCall(GET(url, headers)).execute()
-                            val d = Jsoup.parse(res.body?.string().orEmpty())
+                            val html = client.newCall(GET(url, headers)).execute().use { it.body.string() }
+                            val d = Jsoup.parse(html)
                             d.select("a[href*=masterCourseId=]").forEach {
                                 val name = it.select("h3, .action-title").text().trim().ifEmpty { it.text().trim() }
                                 val courseUrl = it.attr("href")

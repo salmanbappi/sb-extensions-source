@@ -6,14 +6,15 @@ plugins {
 
 yuzono {
     name = "Fullraces"
-    className = "Fullraces"
-    versionCode = 11
+    versionCode = 12
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "en"
-        baseUrl = "https://fullraces.com"
+        baseUrl {
+            custom("https://fullraces.com")
+        }
     }
 }
 

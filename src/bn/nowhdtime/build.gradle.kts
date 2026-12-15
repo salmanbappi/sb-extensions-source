@@ -6,14 +6,16 @@ plugins {
 
 yuzono {
     name = "Nowhdtime"
-    className = "Nowhdtime"
-    versionCode = 12
+    versionCode = 13
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "bn"
-        baseUrl = "https://new.vidnest.fun"
+        baseUrl {
+            custom("https://nowhdtime.com.bd")
+        }
+        id = 673928172938476251L
     }
 }
 

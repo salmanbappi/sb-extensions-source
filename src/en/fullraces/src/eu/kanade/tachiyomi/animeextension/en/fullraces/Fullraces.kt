@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.en.fullraces
 
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -20,9 +21,14 @@ import eu.kanade.tachiyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
 import extensions.utils.asJsoup
-import keiyoushi.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
+import keiyoushi.utils.getPreferencesLazy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import java.net.URLEncoder
@@ -30,21 +36,16 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 import kotlin.time.Duration.Companion.seconds
 
-class Fullraces : Source() {
-
-    override val name = "Fullraces"
-
-    override val baseUrl = "https://fullraces.com"
-
-    override val lang = "en"
+@Source
+abstract class Fullraces :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
-    override val client: OkHttpClient by lazy {
-        network.client.newBuilder()
-            .rateLimit(permits = 4, period = 1.seconds)
-            .build()
-    }
+    private val preferences by getPreferencesLazy()
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 4, period = 1.seconds)
 
     override fun headersBuilder() = super.headersBuilder()
         .add("Referer", "$baseUrl/")
@@ -60,39 +61,37 @@ class Fullraces : Source() {
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
     // ============================== Popular ===============================
-    override suspend fun getPopularAnime(page: Int): AnimesPage {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         val url = if (page == 1) "$baseUrl/" else "$baseUrl/?page$page"
-        val response = client.newCall(GET(url, headers)).execute()
-        return parseAnimeListPage(response)
+        client.newCall(GET(url, headers)).execute().use(::parseAnimeListPage)
     }
 
     // ============================== Latest ================================
-    override suspend fun getLatestUpdates(page: Int): AnimesPage {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         val url = if (page == 1) "$baseUrl/" else "$baseUrl/?page$page"
-        val response = client.newCall(GET(url, headers)).execute()
-        return parseAnimeListPage(response)
+        client.newCall(GET(url, headers)).execute().use(::parseAnimeListPage)
     }
 
     // =============================== Search ===============================
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = if (query.isNotBlank()) {
-        val encodedQuery = URLEncoder.encode(query, "UTF-8")
-        val url = "$baseUrl/search/?q=$encodedQuery&p=$page"
-        val response = client.newCall(GET(url, headers)).execute()
-        parseSearchPage(response)
-    } else {
-        var path = ""
-        filters.forEach { filter ->
-            if (filter is Filters.SeriesFilter && !filter.isDefault()) {
-                path = filter.toUriPart()
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
+        if (query.isNotBlank()) {
+            val encodedQuery = URLEncoder.encode(query, "UTF-8")
+            val url = "$baseUrl/search/?q=$encodedQuery&p=$page"
+            client.newCall(GET(url, headers)).execute().use(::parseSearchPage)
+        } else {
+            var path = ""
+            filters.forEach { filter ->
+                if (filter is Filters.SeriesFilter && !filter.isDefault()) {
+                    path = filter.toUriPart()
+                }
             }
+            val url = when {
+                path.isBlank() -> if (page == 1) "$baseUrl/" else "$baseUrl/?page$page"
+                path.contains("/watch/") -> if (page == 1) "$baseUrl$path" else "$baseUrl$path-$page"
+                else -> if (page == 1) "$baseUrl$path" else "$baseUrl$path?page$page"
+            }
+            client.newCall(GET(url, headers)).execute().use(::parseAnimeListPage)
         }
-        val url = when {
-            path.isBlank() -> if (page == 1) "$baseUrl/" else "$baseUrl/?page$page"
-            path.contains("/watch/") -> if (page == 1) "$baseUrl$path" else "$baseUrl$path-$page"
-            else -> if (page == 1) "$baseUrl$path" else "$baseUrl$path?page$page"
-        }
-        val response = client.newCall(GET(url, headers)).execute()
-        parseAnimeListPage(response)
     }
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
@@ -150,36 +149,48 @@ class Fullraces : Source() {
         return AnimesPage(animes, hasNext)
     }
 
-    // =========================== Anime Details ============================
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val doc = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().asJsoup()
-        val synopsis = doc.select("div.full_content p, div.short_descr p").text().trim()
-        val category = doc.selectFirst(".speedbar a:last-of-type, .short_cat a")?.text()?.trim()
+    // ===================== Anime Details & Episodes =======================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = withContext(Dispatchers.IO) {
+        val doc = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().use { it.asJsoup() }
 
-        return SAnime.create().apply {
-            title = anime.title.ifBlank { doc.selectFirst("h1.h_title, .full_content h1")?.text() ?: "" }
-            thumbnail_url = anime.thumbnail_url ?: doc.selectFirst("meta[property='og:image']")?.attr("content")
-            genre = category
-            status = SAnime.COMPLETED
-            description = synopsis
-            initialized = true
+        val updatedAnime = if (fetchDetails) {
+            val synopsis = doc.select("div.full_content p, div.short_descr p").text().trim()
+            val category = doc.selectFirst(".speedbar a:last-of-type, .short_cat a")?.text()?.trim()
+
+            SAnime.create().apply {
+                url = anime.url
+                title = anime.title.ifBlank { doc.selectFirst("h1.h_title, .full_content h1")?.text() ?: "" }
+                thumbnail_url = anime.thumbnail_url ?: doc.selectFirst("meta[property='og:image']")?.attr("content")
+                genre = category
+                status = SAnime.COMPLETED
+                description = synopsis
+            }
+        } else {
+            null
         }
-    }
 
-    // ============================== Episodes ==============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val doc = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().asJsoup()
-        val dateStr = doc.selectFirst(".gameplayer .gp-when, .speedbar")?.text() ?: anime.title
-        val dateUpload = parseDate(dateStr) ?: parseDate(anime.title) ?: 0L
+        val updatedEpisodes = if (fetchEpisodes) {
+            val dateStr = doc.selectFirst(".gameplayer .gp-when, .speedbar")?.text() ?: anime.title
+            val dateUpload = parseDate(dateStr) ?: parseDate(anime.title) ?: 0L
 
-        return listOf(
-            SEpisode.create().apply {
-                name = "Full Race Replay"
-                setUrlWithoutDomain(anime.url)
-                episode_number = 1f
-                date_upload = dateUpload
-            },
-        )
+            listOf(
+                SEpisode.create().apply {
+                    name = "Full Race Replay"
+                    setUrlWithoutDomain(anime.url)
+                    episode_number = 1f
+                    date_upload = dateUpload
+                },
+            )
+        } else {
+            null
+        }
+
+        SAnimeUpdate(updatedAnime ?: anime, updatedEpisodes ?: episodes)
     }
 
     private fun parseDate(text: String): Long? {
@@ -189,8 +200,8 @@ class Fullraces : Source() {
     }
 
     // ============================ Video Links =============================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
-        val doc = client.newCall(GET("$baseUrl${episode.url}", headers)).execute().asJsoup()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = withContext(Dispatchers.IO) {
+        val doc = client.newCall(GET("$baseUrl${episode.url}", headers)).execute().use { it.asJsoup() }
         val excludedServers = preferences.getStringSet(PREF_EXCLUDE_SERVERS_KEY, emptySet()) ?: emptySet()
         val hosters = mutableListOf<Hoster>()
         val seenUrls = mutableSetOf<String>()
@@ -251,10 +262,10 @@ class Fullraces : Source() {
         }
 
         val prefServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT) ?: PREF_SERVER_DEFAULT
-        return hosters.sortedByDescending { it.hosterName.contains(prefServer, ignoreCase = true) }
+        hosters.sortedByDescending { it.hosterName.contains(prefServer, ignoreCase = true) }
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val url = hoster.hosterUrl
         val prefix = "${hoster.hosterName} - "
 

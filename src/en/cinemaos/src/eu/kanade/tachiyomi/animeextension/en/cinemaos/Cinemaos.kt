@@ -19,40 +19,41 @@ import eu.kanade.tachiyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.lib.vidsrcextractor.VidsrcExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
+import keiyoushi.annotation.Source
 import keiyoushi.network.get
-import keiyoushi.utils.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.applicationContext
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelMap
 import keiyoushi.utils.parseAs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import uy.kohesive.injekt.injectLazy
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.seconds
 
-class Cinemaos :
-    Source(),
+@Source
+abstract class Cinemaos :
+    AniSource(),
     ConfigurableAnimeSource {
-
-    override val name = "CinemaOS"
-
-    override val baseUrl = "https://cinemaos.live"
 
     private val sheguApiUrl = "https://api.shegu.st"
     private val sheguDownloadsUrl = "https://downloads.shegu.st"
 
-    override val lang = "en"
-
     override val supportsLatest = true
 
-    override val client: OkHttpClient by lazy {
-        network.client.newBuilder()
-            .rateLimit(permits = 4, period = 1.seconds)
-            .build()
-    }
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 4, period = 1.seconds)
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .add("Referer", "$baseUrl/")
@@ -65,27 +66,25 @@ class Cinemaos :
     private val hlsServer by lazy { CinemaosHlsServer(client) }
 
     // ============================== Popular ===============================
-    override suspend fun getPopularAnime(page: Int): AnimesPage {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         val request = GET("$baseUrl/api/tmdb?requestID=trendingMovie&language=en-US&page=$page", headers)
-        val response = client.newCall(request).execute()
-        val dto = response.parseAs<SearchResponseDto>(json)
+        val dto = client.newCall(request).execute().use { it.parseAs<SearchResponseDto>(json) }
         val animes = (dto.results ?: emptyList()).mapNotNull { it.toSAnime() }
         val hasNext = (dto.page ?: page) < (dto.total_pages ?: page)
-        return AnimesPage(animes, hasNext)
+        AnimesPage(animes, hasNext)
     }
 
     // ============================== Latest ================================
-    override suspend fun getLatestUpdates(page: Int): AnimesPage {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         val request = GET("$baseUrl/api/tmdb?requestID=latestMovie&language=en-US&page=$page", headers)
-        val response = client.newCall(request).execute()
-        val dto = response.parseAs<SearchResponseDto>(json)
+        val dto = client.newCall(request).execute().use { it.parseAs<SearchResponseDto>(json) }
         val animes = (dto.results ?: emptyList()).mapNotNull { it.toSAnime() }
         val hasNext = (dto.page ?: page) < (dto.total_pages ?: page)
-        return AnimesPage(animes, hasNext)
+        AnimesPage(animes, hasNext)
     }
 
     // =============================== Search ===============================
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
         val request = if (query.isNotBlank()) {
             GET("$baseUrl/api/tmdb?requestID=searchMulti&query=${Uri.encode(query)}&language=en-US&page=$page", headers)
         } else {
@@ -134,75 +133,95 @@ class Cinemaos :
             GET(endpoint, headers)
         }
 
-        val response = client.newCall(request).execute()
-        val dto = response.parseAs<SearchResponseDto>(json)
+        val dto = client.newCall(request).execute().use { it.parseAs<SearchResponseDto>(json) }
         val animes = (dto.results ?: emptyList()).mapNotNull { it.toSAnime() }
         val hasNext = (dto.page ?: page) < (dto.total_pages ?: page)
-        return AnimesPage(animes, hasNext)
+        AnimesPage(animes, hasNext)
     }
 
     override fun getFilterList(): AnimeFilterList = Filters.getFilterList()
 
-    // =========================== Anime Details ============================
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val isMovie = anime.url.contains("movie")
-        val id = anime.url.substringAfterLast("/").substringBefore("?")
-        val endpoint = if (isMovie) {
-            "$baseUrl/api/tmdb?id=$id&requestID=movieData&language=en-US"
-        } else {
-            "$baseUrl/api/tmdb?id=$id&requestID=tvData&language=en-US"
-        }
-
-        return try {
-            val response = client.newCall(GET(endpoint, headers)).execute()
-            if (isMovie) {
-                val details = response.parseAs<MovieDetailsDto>(json)
-                details.toSAnime(anime.url)
-            } else {
-                val details = response.parseAs<TvDetailsDto>(json)
-                details.toSAnime(anime.url)
-            }
-        } catch (_: Exception) {
-            anime
-        }.apply {
-            initialized = true
-        }
-    }
-
-    // ============================== Episodes ==============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+    // =========================== Anime Details & Episodes ============================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = withContext(Dispatchers.IO) {
         val isMovie = anime.url.contains("movie")
         val id = anime.url.substringAfterLast("/").substringBefore("?")
 
         if (isMovie) {
-            return listOf(
-                SEpisode.create().apply {
-                    name = "Full Movie"
-                    episode_number = 1.0f
-                    url = "/watch/movie/$id"
-                },
-            )
-        }
-
-        val episodeList = mutableListOf<SEpisode>()
-        try {
-            val tvResponse = client.get("$baseUrl/api/tmdb?id=$id&requestID=tvData&language=en-US", headers)
-            val tvDetails = tvResponse.parseAs<TvDetailsDto>(json)
-            val seasons = tvDetails.seasons ?: emptyList()
-            val validSeasons = seasons.filter {
-                val sNum = it.season_number ?: 0
-                sNum > 0 && (it.episode_count ?: 0) > 0
-            }.ifEmpty {
-                seasons.filter { (it.episode_count ?: 0) > 0 }
+            val updatedAnime = if (fetchDetails) {
+                try {
+                    val details = client.newCall(
+                        GET("$baseUrl/api/tmdb?id=$id&requestID=movieData&language=en-US", headers),
+                    ).execute().use { it.parseAs<MovieDetailsDto>(json) }
+                    details.toSAnime(anime.url)
+                } catch (_: Exception) {
+                    anime
+                }.apply { initialized = true }
+            } else {
+                anime
             }
 
-            episodeList.addAll(
-                validSeasons.parallelMap { season ->
+            val updatedEpisodes = if (fetchEpisodes) {
+                listOf(
+                    SEpisode.create().apply {
+                        name = "Full Movie"
+                        episode_number = 1.0f
+                        url = "/watch/movie/$id"
+                    },
+                )
+            } else {
+                episodes
+            }
+
+            return@withContext SAnimeUpdate(updatedAnime, updatedEpisodes)
+        }
+
+        val tvDetails = if (fetchDetails || fetchEpisodes) {
+            runCatching {
+                client.get("$baseUrl/api/tmdb?id=$id&requestID=tvData&language=en-US", headers).use {
+                    it.parseAs<TvDetailsDto>(json)
+                }
+            }.getOrNull()
+        } else {
+            null
+        }
+
+        val updatedAnime = if (fetchDetails) {
+            (tvDetails?.toSAnime(anime.url) ?: anime).apply { initialized = true }
+        } else {
+            anime
+        }
+
+        val updatedEpisodes = if (fetchEpisodes) {
+            if (tvDetails == null) {
+                listOf(
+                    SEpisode.create().apply {
+                        name = "Full Movie / Episode 1"
+                        episode_number = 1.0f
+                        url = "/watch/movie/$id"
+                    },
+                )
+            } else {
+                val seasons = tvDetails.seasons ?: emptyList()
+                val validSeasons = seasons.filter {
+                    val sNum = it.season_number ?: 0
+                    sNum > 0 && (it.episode_count ?: 0) > 0
+                }.ifEmpty {
+                    seasons.filter { (it.episode_count ?: 0) > 0 }
+                }
+
+                val episodeList = validSeasons.parallelMap { season ->
                     val seasonNum = season.season_number ?: 1
                     val count = season.episode_count ?: 1
                     val seasonEpisodes = try {
-                        val seasonRes = client.get("$baseUrl/api/tmdb?id=$id&season=$seasonNum&requestID=tvEpisodes&language=en-US", headers)
-                        val seasonDetails = seasonRes.parseAs<SeasonDetailsDto>(json)
+                        val seasonDetails = client.get(
+                            "$baseUrl/api/tmdb?id=$id&season=$seasonNum&requestID=tvEpisodes&language=en-US",
+                            headers,
+                        ).use { it.parseAs<SeasonDetailsDto>(json) }
                         val eps = seasonDetails.episodes ?: emptyList()
                         eps.map { ep -> ep.toSEpisode(id.toLong(), seasonNum) }
                     } catch (_: Exception) {
@@ -223,39 +242,33 @@ class Cinemaos :
                             emptyList()
                         }
                     }
-                }.flatten(),
-            )
-        } catch (_: Exception) {
-            return listOf(
-                SEpisode.create().apply {
-                    name = "Full Movie / Episode 1"
-                    episode_number = 1.0f
-                    url = "/watch/movie/$id"
-                },
-            )
+                }.flatten()
+
+                episodeList.ifEmpty {
+                    listOf(
+                        SEpisode.create().apply {
+                            name = "Episode 1"
+                            episode_number = 1.0f
+                            url = "/watch/tv/$id/1/1"
+                        },
+                    )
+                }.distinctBy { it.url }.reversed()
+            }
+        } else {
+            episodes
         }
 
-        if (episodeList.isEmpty()) {
-            episodeList.add(
-                SEpisode.create().apply {
-                    name = "Episode 1"
-                    episode_number = 1.0f
-                    url = "/watch/tv/$id/1/1"
-                },
-            )
-        }
-
-        return episodeList.distinctBy { it.url }.reversed()
+        SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
     // ============================ Dynamic Hoster Discovery =============================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = withContext(Dispatchers.IO) {
         val watchUrl = episode.url
         val isTv = watchUrl.startsWith("/watch/tv/") || watchUrl.startsWith("/tv/")
         val parts = watchUrl.removePrefix("/watch/").removePrefix("/").split("/")
 
         val mediaType = if (isTv) "tv" else "movie"
-        val id = parts.getOrNull(1) ?: return emptyList()
+        val id = parts.getOrNull(1) ?: return@withContext emptyList()
         val season = if (isTv) parts.getOrNull(2) ?: "1" else ""
         val ep = if (isTv) parts.getOrNull(3) ?: "1" else ""
 
@@ -314,12 +327,13 @@ class Cinemaos :
             hosters.add(Hoster(hosterName = "Public Server ($label)", hosterUrl = "embed:$label:$embedUrl"))
         }
 
-        return orderHostersByPref(hosters)
+        orderHostersByPref(hosters)
     }
 
     private fun getActiveServers(): List<String> = runCatching {
-        val response = client.newCall(GET("$sheguApiUrl/servers", headers)).execute()
-        val dto = response.parseAs<SheguServersResponseDto>(json)
+        val dto = client.newCall(GET("$sheguApiUrl/servers", headers)).execute().use {
+            it.parseAs<SheguServersResponseDto>(json)
+        }
         dto.servers?.filter { it.status == "ok" && it.name != "Canaias" }?.mapNotNull { it.name }?.ifEmpty { null }
     }.getOrNull() ?: listOf("Lisbon", "Nebula", "Solara", "Athens", "Joy", "Castle", "Sakura")
 
@@ -329,7 +343,7 @@ class Cinemaos :
     }
 
     // ============================ Stream Extraction =============================
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
         val rawUrl = hoster.hosterUrl
         val videoList = mutableListOf<Video>()
 
@@ -338,7 +352,7 @@ class Cinemaos :
             rawUrl.startsWith("shegu:") -> {
                 val parts = rawUrl.removePrefix("shegu:").split(":")
                 val mediaType = parts.getOrNull(0) ?: "movie"
-                val id = parts.getOrNull(1) ?: return emptyList()
+                val id = parts.getOrNull(1) ?: return@withContext emptyList()
                 val season = parts.getOrNull(2) ?: "1"
                 val ep = parts.getOrNull(3) ?: "1"
 
@@ -349,8 +363,9 @@ class Cinemaos :
                 }
 
                 try {
-                    val res = client.newCall(GET(endpoint, headers)).execute()
-                    val dto = res.parseAs<SheguDownloadsDto>(json)
+                    val dto = client.newCall(GET(endpoint, headers)).execute().use {
+                        it.parseAs<SheguDownloadsDto>(json)
+                    }
                     val links = dto.links ?: emptyList()
 
                     val directHeaders = Headers.Builder()
@@ -382,7 +397,7 @@ class Cinemaos :
                 val parts = rawUrl.removePrefix("sheguserver:").split(":")
                 val serverName = parts.getOrNull(0) ?: "Lisbon"
                 val mediaType = parts.getOrNull(1) ?: "movie"
-                val id = parts.getOrNull(2) ?: return emptyList()
+                val id = parts.getOrNull(2) ?: return@withContext emptyList()
                 val season = parts.getOrNull(3) ?: "1"
                 val ep = parts.getOrNull(4) ?: "1"
 
@@ -391,7 +406,7 @@ class Cinemaos :
                     .set("Origin", baseUrl)
                     .build()
 
-                val streamUrl = resolveStreamUrlWithWebView(mediaType, id, season, ep, serverName) ?: return emptyList()
+                val streamUrl = resolveStreamUrlWithWebView(mediaType, id, season, ep, serverName) ?: return@withContext emptyList()
                 if (streamUrl.startsWith("http")) {
                     if (!streamUrl.contains(".m3u8", ignoreCase = true)) {
                         val proxiedUrl = hlsServer.proxyMasterUrl(streamUrl, videoHeaders, quality = "auto")
@@ -404,7 +419,7 @@ class Cinemaos :
                         )
                     } else {
                         val masterPlaylist = runCatching {
-                            client.newCall(GET(streamUrl, videoHeaders)).execute().body.string()
+                            client.newCall(GET(streamUrl, videoHeaders)).execute().use { it.body.string() }
                         }.getOrNull()
 
                         if (!masterPlaylist.isNullOrBlank() && masterPlaylist.contains("#EXT-X-STREAM-INF")) {
@@ -483,7 +498,7 @@ class Cinemaos :
             }
         }
 
-        return videoList.sortVideos()
+        videoList.sortVideos()
     }
 
     @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")

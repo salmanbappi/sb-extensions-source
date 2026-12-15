@@ -6,13 +6,14 @@ plugins {
 
 yuzono {
     name = "Castle TV"
-    className = "CastleTv"
-    versionCode = 11
+    versionCode = 12
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "all"
-        baseUrl = "https://api.hlowb.com"
+        baseUrl {
+            custom("https://api.hlowb.com")
+        }
     }
 }

@@ -6,12 +6,12 @@ plugins {
 
 yuzono {
     name = "Seanime"
-    className = "Seanime"
-    versionCode = 41
+    versionCode = 42
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
+        id = 85274903847291047L
         lang = "all"
         baseUrl = "https://graphql.anilist.co"
     }

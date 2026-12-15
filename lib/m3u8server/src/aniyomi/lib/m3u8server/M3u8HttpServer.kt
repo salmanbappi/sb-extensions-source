@@ -28,7 +28,7 @@ class M3u8HttpServer(
     private val client: OkHttpClient,
     port: Int = 0, // 0 means random port
     private val fallbackClient: OkHttpClient? = null,
-) : NanoHTTPD(port) {
+) : NanoHTTPD("127.0.0.1", port) {
 
     val port: Int
         get() = super.getListeningPort()
@@ -125,25 +125,51 @@ class M3u8HttpServer(
         }
 
         val hasAes = keyUrl != null && iv != null
+        val isHead = session.method == NanoHTTPD.Method.HEAD
         return try {
-            Log.d(tag, "Starting segment processing for: $url (aes=$hasAes)")
+            Log.d(tag, "Starting segment processing for: $url (aes=$hasAes, head=$isHead)")
             val segmentData = runBlocking {
                 processSegmentUrl(url, headers, keyUrl, iv)
             }
             Log.d(tag, "Segment processing completed successfully, data size: ${segmentData.size} bytes")
-            val inputStream = ByteArrayInputStream(segmentData)
-            // The whole segment is already buffered, so declare its exact
-            // length instead of using chunked transfer-encoding: players can
-            // then size and seek the segment without waiting for EOF. This
-            // matches the fixed-length/chunked fallback pattern already used
-            // by the lunar/reanime/shuttletv proxies.
-            newFixedLengthResponse(Status.OK, "video/mp2t", inputStream, segmentData.size.toLong())
+            respondSegmentBytes(segmentData, session.headers["range"], isHead)
         } catch (e: UpstreamStatusException) {
             Log.w(tag, "Upstream segment HTTP ${e.code} for $url: ${e.message}")
             passThroughStatus(e)
         } catch (e: Exception) {
             Log.e(tag, "Error processing segment: ${e.message}", e)
             newFixedLengthResponse(Status.INTERNAL_ERROR, MIME_PLAINTEXT, "Error: ${e.message}")
+        }
+    }
+
+    private fun respondSegmentBytes(
+        segmentData: ByteArray,
+        rangeHeader: String?,
+        isHead: Boolean,
+    ): Response {
+        val total = segmentData.size
+        val range = rangeHeader?.trim()?.let { RANGE_REGEX.matchEntire(it) }
+        var start = 0
+        var end = total - 1
+        if (range != null) {
+            val (from, to) = range.destructured
+            if (from.isEmpty()) {
+                start = (total - (to.toIntOrNull() ?: 0)).coerceAtLeast(0)
+            } else {
+                start = from.toIntOrNull() ?: Int.MAX_VALUE
+                end = to.toIntOrNull()?.coerceAtMost(end) ?: end
+            }
+            if (start > end || start >= total) {
+                return newFixedLengthResponse(Status.RANGE_NOT_SATISFIABLE, MIME_PLAINTEXT, "")
+                    .apply { addHeader("Content-Range", "bytes */$total") }
+            }
+        }
+        val length = (end - start + 1).coerceAtLeast(0)
+        val status = if (range == null) Status.OK else Status.PARTIAL_CONTENT
+        val bodyStream = if (isHead) ByteArrayInputStream(ByteArray(0)) else ByteArrayInputStream(segmentData, start, length)
+        return newFixedLengthResponse(status, "video/mp2t", bodyStream, length.toLong()).apply {
+            addHeader("Accept-Ranges", "bytes")
+            if (range != null) addHeader("Content-Range", "bytes $start-$end/$total")
         }
     }
 
@@ -267,13 +293,26 @@ class M3u8HttpServer(
         }
         val request = requestBuilder.build()
 
-        client.newCall(request).execute().use { response ->
-            Log.d(tag, "Segment HTTP response code: ${response.code}")
-            if (!response.isSuccessful) {
-                Log.e(tag, "Failed to fetch segment, HTTP code: ${response.code}")
-                throw UpstreamStatusException(response.code, url, "Failed to fetch segment")
+        try {
+            client.newCall(request).execute().use { response ->
+                Log.d(tag, "Segment HTTP response code: ${response.code}")
+                if (!response.isSuccessful) {
+                    Log.e(tag, "Failed to fetch segment, HTTP code: ${response.code}")
+                    throw UpstreamStatusException(response.code, url, "Failed to fetch segment")
+                }
+                response.body.bytes()
             }
-            response.body.bytes()
+        } catch (primary: UpstreamStatusException) {
+            throw primary
+        } catch (primary: Exception) {
+            val fb = fallbackClient ?: throw primary
+            Log.w(tag, "Primary segment fetch failed for $url: ${primary.message}; attempting fallback")
+            fb.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw UpstreamStatusException(response.code, url, "Fallback segment fetch failed: ${primary.message}", primary)
+                }
+                response.body.bytes()
+            }
         }
     }
 
@@ -514,6 +553,10 @@ class M3u8HttpServer(
     private data class HlsKey(val url: String, val iv: String)
 
     private val hlsAttributeRegex = Regex("""([A-Z0-9-]+)=("[^"]*"|[^,]*)""")
+
+    companion object {
+        private val RANGE_REGEX = Regex("""bytes=(\d*)-(\d*)""")
+    }
 
     private fun parseHlsAttributes(line: String): Map<String, String> = hlsAttributeRegex.findAll(line.substringAfter(":")).associate {
         it.groupValues[1] to it.groupValues[2].trim('"')

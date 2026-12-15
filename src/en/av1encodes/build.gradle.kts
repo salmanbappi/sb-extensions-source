@@ -6,8 +6,7 @@ plugins {
 
 yuzono {
     name = "AV1Encodes"
-    className = "AV1Encodes"
-    versionCode = 18
+    versionCode = 19
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -18,5 +17,6 @@ yuzono {
 }
 
 dependencies {
+    implementation(project(":lib:cloudflareinterceptor"))
     implementation(project(":lib:episodemetadatafetcher"))
 }

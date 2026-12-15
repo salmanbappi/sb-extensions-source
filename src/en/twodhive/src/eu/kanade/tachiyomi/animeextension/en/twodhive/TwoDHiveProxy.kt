@@ -5,6 +5,7 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.Executors
@@ -19,7 +20,7 @@ class TwoDHiveProxy(private val client: OkHttpClient) {
     fun start(): Boolean {
         if (serverSocket != null && serverSocket?.isClosed == false) return true
         return try {
-            serverSocket = ServerSocket(0).also { socket ->
+            serverSocket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")).also { socket ->
                 port = socket.localPort
                 executor.execute {
                     while (serverSocket?.isClosed == false) {

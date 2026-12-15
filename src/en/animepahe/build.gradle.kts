@@ -6,14 +6,17 @@ plugins {
 
 yuzono {
     name = "AnimePahe"
-    className = "AnimePahe"
-    versionCode = 88
-    contentWarning = ContentWarning.SAFE
+    versionCode = 89
+    contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
     source {
         lang = "en"
-        baseUrl = "https://kwik.cx"
+        baseUrl {
+            mirrors(
+                "https://animepahe.pw",
+            )
+        }
     }
 }
 

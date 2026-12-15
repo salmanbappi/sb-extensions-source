@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.animeextension.en.av1encodes
 import android.net.Uri
 import android.os.SystemClock
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -10,22 +11,29 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.lib.cloudflareinterceptor.CloudflareInterceptor
 import eu.kanade.tachiyomi.lib.episodemetadatafetcher.EpisodeMetadataFetcher
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.network.awaitSuccess
-import extensions.utils.Source
 import extensions.utils.UrlUtils
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.bodyString
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.parallelMapNotNullBlocking
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import okhttp3.CacheControl
 import okhttp3.Dispatcher
 import okhttp3.FormBody
@@ -39,15 +47,20 @@ import okhttp3.Response
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import uy.kohesive.injekt.injectLazy
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.Locale
 
-class AV1Encodes : Source() {
+@Source
+abstract class AV1Encodes :
+    AniSource(),
+    ConfigurableAnimeSource {
 
-    override val name = "AV1Encodes"
-    override val lang = "en"
     override val supportsLatest = true
+
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
 
     override val baseUrl: String
         get() {
@@ -62,9 +75,8 @@ class AV1Encodes : Source() {
     private val prefQuality: String
         get() = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT) ?: PREF_QUALITY_DEFAULT
 
-    override val client: OkHttpClient = network.cloudflareClient.newBuilder()
-        .dispatcher(Dispatcher().apply { maxRequestsPerHost = 10 })
-        .build()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = dispatcher(Dispatcher().apply { maxRequestsPerHost = 10 })
+        .addInterceptor(CloudflareInterceptor(network.client))
 
     private val metadataFetcher by lazy { EpisodeMetadataFetcher(network.client, json) }
 
@@ -96,9 +108,11 @@ class AV1Encodes : Source() {
     // POPULAR
     // ══════════════════════════════════════════════════════════════════════════
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/anime?page=$page", headers)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(GET("$baseUrl/anime?page=$page", headers)).execute().use(::parsePopularAnime)
+    }
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun parsePopularAnime(response: Response): AnimesPage {
         val doc = response.useAsJsoup()
         val path = response.request.url.encodedPath
         return if (path == "/" || path.isBlank()) {
@@ -242,15 +256,19 @@ class AV1Encodes : Source() {
     // LATEST
     // ══════════════════════════════════════════════════════════════════════════
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/airing/sub", headers)
-
-    override fun latestUpdatesParse(response: Response): AnimesPage = parseCardList(response.useAsJsoup())
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(GET("$baseUrl/airing/sub", headers)).execute().use { parseCardList(it.useAsJsoup()) }
+    }
 
     // ══════════════════════════════════════════════════════════════════════════
     // SEARCH
     // ══════════════════════════════════════════════════════════════════════════
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(buildSearchAnimeRequest(page, query, filters)).execute().use(::parseSearchAnime)
+    }
+
+    private fun buildSearchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         if (query.isNotBlank()) {
             val url = "$baseUrl/search".toHttpUrl().newBuilder()
                 .addQueryParameter("q", query)
@@ -290,7 +308,7 @@ class AV1Encodes : Source() {
         return GET(url.build().toString(), headers)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private fun parseSearchAnime(response: Response): AnimesPage {
         val doc = response.useAsJsoup()
         val url = response.request.url
         val path = url.encodedPath
@@ -448,86 +466,174 @@ class AV1Encodes : Source() {
     // ══════════════════════════════════════════════════════════════════════════
     // ANIME DETAIL
     // ══════════════════════════════════════════════════════════════════════════
+    // ANIME DETAILS & EPISODES
+    // ══════════════════════════════════════════════════════════════════════════
 
-    override fun animeDetailsRequest(anime: SAnime): Request = GET(baseUrl + anime.url, headers)
-
-    override fun animeDetailsParse(response: Response): SAnime {
-        val doc = response.useAsJsoup()
-        return SAnime.create().apply {
-            title = doc.selectFirst(
-                ".anime-hero h1, h1.anime-title, [class*='anime-hero'] h1, [class*='detail'] h1, main h1, h1",
-            )?.text()?.trim() ?: ""
-
-            val img = doc.selectFirst(
-                "img.anime-poster, img.poster, .anime-hero img, [class*='poster'] img, [class*='hero'] img, main img",
-            )
-            thumbnail_url = img?.attr("abs:data-src")?.ifBlank { img.attr("abs:src") }
-                ?: doc.selectFirst("meta[property=og:image]")?.attr("content")
-                ?: extractBg(
-                    doc.selectFirst(
-                        ".anime-poster, .poster, .anime-hero, [class*='poster'], [class*='hero']",
-                    ) ?: doc,
-                )
-
-            description = doc.selectFirst(
-                ".anime-synopsis, .synopsis, .description, [class*='synopsis'], [class*='description'], [class*='overview'], .desc",
-            )?.text()?.trim()
-            genre = doc.select(
-                ".genre-tag, .tag, a[href*='/genre/'], a[href*='/tag/'], [class*='genre'] a",
-            ).joinToString { it.text().trim() }.ifBlank { null }
-            author = doc.selectFirst(".studio, .studio-name, [class*='studio']")?.text()?.trim()
-            status = if (doc.selectFirst("[class*='airing'], .status-airing, .airing-badge") != null) {
-                SAnime.ONGOING
-            } else {
-                SAnime.COMPLETED
-            }
-            initialized = true
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = withContext(Dispatchers.IO) {
+        if (!fetchDetails && !fetchEpisodes) {
+            return@withContext SAnimeUpdate(anime, episodes)
         }
+
+        val (html, urlPath) = client.newCall(GET(baseUrl + anime.url, headers)).execute().use { response ->
+            response.bodyString() to response.request.url.encodedPath
+        }
+        val doc = Jsoup.parse(html, "$baseUrl$urlPath")
+
+        val updatedAnime = if (fetchDetails) {
+            val details = parseAnimeDetails(doc)
+            runCatching {
+                val meta = metadataFetcher.fetchAnimeMetadata(details.title)
+                if (meta != null) {
+                    val allAltTitles = meta.altTitles.toTypedArray()
+                    val altTitlesBlock = if (allAltTitles.isNotEmpty()) {
+                        EpisodeMetadataFetcher.formatAlternativeTitles(details.title, *allAltTitles)
+                    } else {
+                        null
+                    }
+
+                    val linksBlock = EpisodeMetadataFetcher.formatDatabaseLinks(
+                        malId = meta.malId,
+                        anilistId = meta.anilistId,
+                        imdbId = meta.imdbId,
+                        tmdbId = meta.tmdbId,
+                        tvdbId = meta.tvdbId,
+                        anidbId = meta.anidbId,
+                    )
+
+                    val synopsis = meta.synopsis?.takeIf { it.isNotBlank() } ?: details.description
+                    val bannerUrl = meta.bannerUrl
+
+                    details.description = EpisodeMetadataFetcher.buildStructuredDescription(
+                        synopsis = synopsis,
+                        bannerUrl = bannerUrl,
+                        altTitlesBlock = altTitlesBlock,
+                        detailsBlock = null,
+                        linksBlock = linksBlock,
+                    )
+
+                    if (details.thumbnail_url.isNullOrBlank() && !bannerUrl.isNullOrBlank()) {
+                        details.thumbnail_url = bannerUrl
+                    }
+                }
+            }
+            details.initialized = true
+            details
+        } else {
+            anime
+        }
+
+        val updatedEpisodes = if (fetchEpisodes) {
+            val parsedEpisodes = parseEpisodeList(doc, urlPath)
+            if (parsedEpisodes.isEmpty()) {
+                parsedEpisodes
+            } else {
+                val animeTitle = updatedAnime.title.ifBlank { anime.title }
+                val animeThumb = updatedAnime.thumbnail_url ?: anime.thumbnail_url
+                runCatching {
+                    val seasonRegex = Regex("""^S(\d+)\s*E(\d+)""")
+                    val seasons = parsedEpisodes.mapNotNull { ep ->
+                        seasonRegex.find(ep.name)?.groupValues?.get(1)?.toIntOrNull()
+                    }.distinct()
+
+                    val cleanAnimeTitle = sanitizeAnimeTitle(animeTitle)
+                    val seasonMetadataMaps = mutableMapOf<Int, Map<Int, EpisodeMetadataFetcher.EpisodeMetadata>>()
+
+                    for (s in seasons) {
+                        val metaMap = if (s == 1) {
+                            metadataFetcher.fetch(
+                                malId = "",
+                                animeTitle = cleanAnimeTitle,
+                                fallbackThumbnailUrl = animeThumb,
+                            ).ifEmpty {
+                                metadataFetcher.fetchMedia(cleanAnimeTitle, season = 1, isTv = true)
+                            }
+                        } else {
+                            metadataFetcher.fetch(
+                                malId = "",
+                                animeTitle = "$cleanAnimeTitle Season $s",
+                                fallbackThumbnailUrl = animeThumb,
+                            ).ifEmpty {
+                                metadataFetcher.fetch(
+                                    malId = "",
+                                    animeTitle = "$cleanAnimeTitle $s",
+                                    fallbackThumbnailUrl = animeThumb,
+                                )
+                            }.ifEmpty {
+                                metadataFetcher.fetchMedia(cleanAnimeTitle, season = s, isTv = true)
+                            }
+                        }
+                        if (metaMap.isNotEmpty()) {
+                            seasonMetadataMaps[s] = metaMap
+                        }
+                    }
+
+                    parsedEpisodes.map { episode ->
+                        val match = seasonRegex.find(episode.name)
+                        val sNum = match?.groupValues?.get(1)?.toIntOrNull() ?: 1
+                        val epNum = match?.groupValues?.get(2)?.toIntOrNull() ?: episode.episode_number.toInt()
+
+                        val meta = seasonMetadataMaps[sNum]?.get(epNum)
+                        if (meta != null) {
+                            if (!meta.thumbnailUrl.isNullOrBlank()) {
+                                episode.preview_url = meta.thumbnailUrl
+                            }
+                            if (!meta.description.isNullOrBlank()) {
+                                episode.summary = meta.description
+                            }
+                            if (!meta.title.isNullOrBlank()) {
+                                val audioTag = episode.scanlator ?: subdubRegex.find(episode.name)?.groupValues?.get(1)
+                                episode.name = formatEpisodeName(sNum, epNum, meta.title, audioTag)
+                            }
+                        }
+                        episode
+                    }
+                }.getOrDefault(parsedEpisodes)
+            }
+        } else {
+            episodes
+        }
+
+        SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val details = super.getAnimeDetails(anime)
-        runCatching {
-            val meta = metadataFetcher.fetchAnimeMetadata(details.title)
-            if (meta != null) {
-                val allAltTitles = meta.altTitles.toTypedArray()
-                val altTitlesBlock = if (allAltTitles.isNotEmpty()) {
-                    EpisodeMetadataFetcher.formatAlternativeTitles(details.title, *allAltTitles)
-                } else {
-                    null
-                }
+    private fun parseAnimeDetails(doc: Document): SAnime = SAnime.create().apply {
+        title = doc.selectFirst(
+            ".anime-hero h1, h1.anime-title, [class*='anime-hero'] h1, [class*='detail'] h1, main h1, h1",
+        )?.text()?.trim() ?: ""
 
-                val linksBlock = EpisodeMetadataFetcher.formatDatabaseLinks(
-                    malId = meta.malId,
-                    anilistId = meta.anilistId,
-                    imdbId = meta.imdbId,
-                    tmdbId = meta.tmdbId,
-                    tvdbId = meta.tvdbId,
-                    anidbId = meta.anidbId,
-                )
+        val img = doc.selectFirst(
+            "img.anime-poster, img.poster, .anime-hero img, [class*='poster'] img, [class*='hero'] img, main img",
+        )
+        thumbnail_url = img?.attr("abs:data-src")?.ifBlank { img.attr("abs:src") }
+            ?: doc.selectFirst("meta[property=og:image]")?.attr("content")
+            ?: extractBg(
+                doc.selectFirst(
+                    ".anime-poster, .poster, .anime-hero, [class*='poster'], [class*='hero']",
+                ) ?: doc,
+            )
 
-                val synopsis = meta.synopsis?.takeIf { it.isNotBlank() } ?: details.description
-                val bannerUrl = meta.bannerUrl
-
-                details.description = EpisodeMetadataFetcher.buildStructuredDescription(
-                    synopsis = synopsis,
-                    bannerUrl = bannerUrl,
-                    altTitlesBlock = altTitlesBlock,
-                    detailsBlock = null,
-                    linksBlock = linksBlock,
-                )
-
-                if (details.thumbnail_url.isNullOrBlank() && !bannerUrl.isNullOrBlank()) {
-                    details.thumbnail_url = bannerUrl
-                }
-            }
+        description = doc.selectFirst(
+            ".anime-synopsis, .synopsis, .description, [class*='synopsis'], [class*='description'], [class*='overview'], .desc",
+        )?.text()?.trim()
+        genre = doc.select(
+            ".genre-tag, .tag, a[href*='/genre/'], a[href*='/tag/'], [class*='genre'] a",
+        ).joinToString { it.text().trim() }.ifBlank { null }
+        author = doc.selectFirst(".studio, .studio-name, [class*='studio']")?.text()?.trim()
+        status = if (doc.selectFirst("[class*='airing'], .status-airing, .airing-badge") != null) {
+            SAnime.ONGOING
+        } else {
+            SAnime.COMPLETED
         }
-        details.initialized = true
-        return details
+        initialized = true
     }
 
     // ══════════════════════════════════════════════════════════════════════════
-    // EPISODE LIST
+    // EPISODE LIST HELPERS
     // ══════════════════════════════════════════════════════════════════════════
 
     private class ParsedEp(
@@ -538,11 +644,7 @@ class AV1Encodes : Source() {
         val audio: String?,
     )
 
-    override fun episodeListRequest(anime: SAnime): Request = GET(baseUrl + anime.url, headers)
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val doc = Jsoup.parse(response.bodyString())
-        val urlPath = response.request.url.encodedPath
+    private fun parseEpisodeList(doc: Document, urlPath: String): List<SEpisode> {
         val slug = urlPath.split("/").last { it.isNotBlank() }
 
         val seasons = doc.select(".season-tab[data-season], .season-option[data-season], [data-season]")
@@ -637,77 +739,11 @@ class AV1Encodes : Source() {
         return episodes.reversed()
     }
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val episodes = super.getEpisodeList(anime)
-        if (episodes.isEmpty()) return episodes
-
-        return runCatching {
-            val seasonRegex = Regex("""^S(\d+)\s*E(\d+)""")
-            val seasons = episodes.mapNotNull { ep ->
-                seasonRegex.find(ep.name)?.groupValues?.get(1)?.toIntOrNull()
-            }.distinct()
-
-            val cleanAnimeTitle = sanitizeAnimeTitle(anime.title)
-
-            val seasonMetadataMaps = mutableMapOf<Int, Map<Int, EpisodeMetadataFetcher.EpisodeMetadata>>()
-
-            for (s in seasons) {
-                val metaMap = if (s == 1) {
-                    metadataFetcher.fetch(
-                        malId = "",
-                        animeTitle = cleanAnimeTitle,
-                        fallbackThumbnailUrl = anime.thumbnail_url,
-                    ).ifEmpty {
-                        metadataFetcher.fetchMedia(cleanAnimeTitle, season = 1, isTv = true)
-                    }
-                } else {
-                    metadataFetcher.fetch(
-                        malId = "",
-                        animeTitle = "$cleanAnimeTitle Season $s",
-                        fallbackThumbnailUrl = anime.thumbnail_url,
-                    ).ifEmpty {
-                        metadataFetcher.fetch(
-                            malId = "",
-                            animeTitle = "$cleanAnimeTitle $s",
-                            fallbackThumbnailUrl = anime.thumbnail_url,
-                        )
-                    }.ifEmpty {
-                        metadataFetcher.fetchMedia(cleanAnimeTitle, season = s, isTv = true)
-                    }
-                }
-                if (metaMap.isNotEmpty()) {
-                    seasonMetadataMaps[s] = metaMap
-                }
-            }
-
-            episodes.map { episode ->
-                val match = seasonRegex.find(episode.name)
-                val sNum = match?.groupValues?.get(1)?.toIntOrNull() ?: 1
-                val epNum = match?.groupValues?.get(2)?.toIntOrNull() ?: episode.episode_number.toInt()
-
-                val meta = seasonMetadataMaps[sNum]?.get(epNum)
-                if (meta != null) {
-                    if (!meta.thumbnailUrl.isNullOrBlank()) {
-                        episode.preview_url = meta.thumbnailUrl
-                    }
-                    if (!meta.description.isNullOrBlank()) {
-                        episode.summary = meta.description
-                    }
-                    if (!meta.title.isNullOrBlank()) {
-                        val audioTag = episode.scanlator ?: subdubRegex.find(episode.name)?.groupValues?.get(1)
-                        episode.name = formatEpisodeName(sNum, epNum, meta.title, audioTag)
-                    }
-                }
-                episode
-            }
-        }.getOrDefault(episodes)
-    }
-
     // ══════════════════════════════════════════════════════════════════════════
     // HOSTER & VIDEO LIST
     // ══════════════════════════════════════════════════════════════════════════
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val hosters = mutableListOf<Hoster>()
         hosters.add(Hoster(hosterName = "Stream", hosterUrl = "${episode.url}#server=Stream"))
         hosters.add(Hoster(hosterName = "Direct DL", hosterUrl = "${episode.url}#server=Direct DL"))
@@ -719,15 +755,13 @@ class AV1Encodes : Source() {
         return hosters.sortedByDescending { it.hosterName.equals(prefLinkType, ignoreCase = true) }
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val serverName = hoster.hosterName
         val episodeUrl = hoster.hosterUrl.substringBefore("#server=")
         val allVideos = extractAllVideos(episodeUrl)
         val filtered = allVideos.filter { it.videoTitle.contains(serverName, ignoreCase = true) }
-        return if (filtered.isNotEmpty()) filtered else allVideos
+        return (if (filtered.isNotEmpty()) filtered else allVideos).sortVideos()
     }
-
-    override suspend fun getVideoList(episode: SEpisode): List<Video> = extractAllVideos(episode.url).sortVideos()
 
     private val playbackMutex = Mutex()
     private var cachedPlayback: Triple<String, Long, List<Video>>? = null

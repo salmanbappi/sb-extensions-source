@@ -19,8 +19,10 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import keiyoushi.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.network.rateLimit
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
@@ -35,6 +37,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Response
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import uy.kohesive.injekt.injectLazy
 import java.text.SimpleDateFormat
 import java.util.Locale
 import javax.crypto.Cipher
@@ -42,23 +45,22 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.time.Duration.Companion.seconds
 
-class Oneshows :
-    Source(),
+@Source
+abstract class Oneshows :
+    AniSource(),
     ConfigurableAnimeSource {
-
-    override val name = "1Shows"
-
-    override val baseUrl = "https://www.1shows.bz"
-
-    override val lang = "en"
 
     override val supportsLatest = true
 
-    override val client: OkHttpClient by lazy {
-        network.client.newBuilder()
-            .rateLimit(permits = 2, period = 1.seconds)
-            .build()
+    private val json: Json by injectLazy()
+    private val preferences by getPreferencesLazy {
+        val currentHoster = getString(PREF_HOSTER_KEY, null)
+        if (currentHoster == null || currentHoster == "Vidzee") {
+            edit().putString(PREF_HOSTER_KEY, PREF_HOSTER_DEFAULT).apply()
+        }
     }
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(2)
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .add("Referer", "$baseUrl/")
@@ -151,48 +153,66 @@ class Oneshows :
         Filters.GenreFilter(),
     )
 
-    // =========================== Anime Details ============================
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val isMovie = anime.url.contains("movie")
-        val id = anime.url.substringAfterLast("/").substringBefore("?")
-        val endpoint = if (isMovie) "$baseUrl/api/movie/$id" else "$baseUrl/api/tv/$id"
-
-        return try {
-            val response = client.newCall(GET(endpoint, headers)).execute()
-            if (isMovie) {
-                val details = response.parseAs<MovieDetailsDto>(json)
-                details.toSAnime(anime.url)
-            } else {
-                val details = response.parseAs<TvDetailsDto>(json)
-                details.toSAnime(anime.url)
-            }
-        } catch (_: Exception) {
-            anime
-        }.apply {
-            initialized = true
-        }
-    }
-
-    // ============================== Episodes ==============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+    // ===================== Anime Details & Episodes =======================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
         val isMovie = anime.url.contains("movie")
         val id = anime.url.substringAfterLast("/").substringBefore("?")
 
         if (isMovie) {
-            return listOf(
-                SEpisode.create().apply {
-                    name = "Full Movie"
-                    episode_number = 1.0f
-                    url = if (anime.url.startsWith("/")) anime.url else "/movie/$id"
-                },
-            )
+            val updatedAnime = if (fetchDetails) {
+                try {
+                    val response = client.newCall(GET("$baseUrl/api/movie/$id", headers)).execute()
+                    response.parseAs<MovieDetailsDto>(json).toSAnime(anime.url)
+                } catch (_: Exception) {
+                    anime
+                }
+            } else {
+                anime
+            }
+            val updatedEpisodes = if (fetchEpisodes) {
+                listOf(
+                    SEpisode.create().apply {
+                        name = "Full Movie"
+                        episode_number = 1.0f
+                        url = if (anime.url.startsWith("/")) anime.url else "/movie/$id"
+                    },
+                )
+            } else {
+                episodes
+            }
+            return SAnimeUpdate(updatedAnime, updatedEpisodes)
         }
 
-        val episodeList = mutableListOf<SEpisode>()
-        try {
-            val tvResponse = client.newCall(GET("$baseUrl/api/tv/$id", headers)).execute()
-            val tvDetails = tvResponse.parseAs<TvDetailsDto>(json)
-            val seasons = tvDetails.seasons ?: emptyList()
+        val tvDetails = try {
+            client.newCall(GET("$baseUrl/api/tv/$id", headers)).execute().parseAs<TvDetailsDto>(json)
+        } catch (_: Exception) {
+            null
+        }
+
+        val updatedAnime = if (fetchDetails) {
+            tvDetails?.toSAnime(anime.url) ?: anime
+        } else {
+            anime
+        }
+
+        val updatedEpisodes = if (fetchEpisodes) {
+            parseTvEpisodes(id, tvDetails)
+        } else {
+            episodes
+        }
+
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private suspend fun parseTvEpisodes(id: String, tvDetails: TvDetailsDto?): List<SEpisode> {
+        val episodeList = try {
+            val seasons = tvDetails?.seasons ?: emptyList()
             val validSeasons = seasons.filter {
                 val sNum = it.season_number ?: 0
                 sNum > 0 && (it.episode_count ?: 0) > 0
@@ -200,44 +220,45 @@ class Oneshows :
                 seasons.filter { (it.episode_count ?: 0) > 0 }
             }
 
-            for (season in validSeasons) {
-                val seasonNum = season.season_number ?: 1
-                val count = season.episode_count ?: 1
-                var loadedFromApi = false
-
-                try {
-                    val seasonRes = client.newCall(GET("$baseUrl/api/tv/$id/season/$seasonNum", headers)).execute()
-                    val seasonDetails = seasonRes.parseAs<SeasonDetailsDto>(json)
-                    val eps = seasonDetails.episodes ?: emptyList()
-                    if (eps.isNotEmpty()) {
-                        eps.forEach { ep ->
-                            val epNum = ep.episode_number ?: 1
-                            episodeList.add(
+            coroutineScope {
+                validSeasons.map { season ->
+                    async(Dispatchers.IO) {
+                        val seasonNum = season.season_number ?: 1
+                        val count = season.episode_count ?: 1
+                        val loaded = try {
+                            val seasonRes = client.newCall(GET("$baseUrl/api/tv/$id/season/$seasonNum", headers)).execute()
+                            val seasonDetails = seasonRes.parseAs<SeasonDetailsDto>(json)
+                            val eps = seasonDetails.episodes ?: emptyList()
+                            eps.map { ep ->
+                                val epNum = ep.episode_number ?: 1
                                 SEpisode.create().apply {
                                     name = "S$seasonNum E$epNum - ${ep.name ?: "Episode $epNum"}"
                                     episode_number = epNum.toFloat()
                                     date_upload = parseDate(ep.air_date)
                                     url = "/tv/$id?season=$seasonNum&episode=$epNum"
                                     scanlator = "Season $seasonNum"
-                                },
-                            )
+                                }
+                            }
+                        } catch (_: Exception) {
+                            emptyList()
                         }
-                        loadedFromApi = true
-                    }
-                } catch (_: Exception) {}
 
-                if (!loadedFromApi && count > 0) {
-                    for (epNum in 1..count) {
-                        episodeList.add(
-                            SEpisode.create().apply {
-                                name = "S$seasonNum E$epNum - Episode $epNum"
-                                episode_number = epNum.toFloat()
-                                url = "/tv/$id?season=$seasonNum&episode=$epNum"
-                                scanlator = "Season $seasonNum"
-                            },
-                        )
+                        if (loaded.isNotEmpty()) {
+                            loaded
+                        } else if (count > 0) {
+                            (1..count).map { epNum ->
+                                SEpisode.create().apply {
+                                    name = "S$seasonNum E$epNum - Episode $epNum"
+                                    episode_number = epNum.toFloat()
+                                    url = "/tv/$id?season=$seasonNum&episode=$epNum"
+                                    scanlator = "Season $seasonNum"
+                                }
+                            }
+                        } else {
+                            emptyList()
+                        }
                     }
-                }
+                }.awaitAll().flatten()
             }
         } catch (_: Exception) {
             return listOf(
@@ -250,7 +271,7 @@ class Oneshows :
         }
 
         if (episodeList.isEmpty()) {
-            episodeList.add(
+            return listOf(
                 SEpisode.create().apply {
                     name = "Episode 1"
                     episode_number = 1.0f
@@ -262,15 +283,8 @@ class Oneshows :
         return episodeList.distinctBy { it.url }.reversed()
     }
 
-    override val migration: SharedPreferences.() -> Unit = {
-        val currentHoster = getString(PREF_HOSTER_KEY, null)
-        if (currentHoster == null || currentHoster == "Vidzee") {
-            edit().putString(PREF_HOSTER_KEY, PREF_HOSTER_DEFAULT).apply()
-        }
-    }
-
     // ============================ Video Links =============================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val isMovie = episode.url.contains("movie")
         val id = if (isMovie) {
             episode.url.substringAfterLast("/").substringBefore("?")
@@ -372,7 +386,7 @@ class Oneshows :
         return hosters.sortedByDescending { it.hosterName.contains(prefServer, ignoreCase = true) }
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val rawUrl = hoster.hosterUrl
         val subTracks = mutableListOf<Track>()
 

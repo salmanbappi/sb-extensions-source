@@ -1,7 +1,5 @@
 package eu.kanade.tachiyomi.animeextension.bn.bdixlivetv
 
-import android.app.Application
-import android.content.SharedPreferences
 import androidx.preference.EditTextPreference
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
@@ -9,23 +7,26 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
-import extensions.utils.Source
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.getPreferencesLazy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-class BDIXLiveTV :
-    Source(),
+@Source
+abstract class BDIXLiveTV :
+    AniSource(),
     ConfigurableAnimeSource {
 
-    override val name = "BDIX Live TV"
-    override val baseUrl = "http://172.16.29.28"
-    override val lang = "bn"
     override val supportsLatest = false
-    override val id: Long = 4519283712345678910L
+
+    private val preferences by getPreferencesLazy()
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = getSearchAnime(page, "", getFilterList())
 
@@ -41,9 +42,8 @@ class BDIXLiveTV :
         }
     }
 
-    private suspend fun getWebsiteChannels(query: String, filters: AnimeFilterList): AnimesPage {
-        val response = client.newCall(GET(baseUrl, headers)).execute()
-        val html = response.body?.string() ?: ""
+    private suspend fun getWebsiteChannels(query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
+        val html = client.newCall(GET(baseUrl, headers)).execute().use { it.body.string() }
 
         val categoryFilter = filters.find { it is CategoryFilter } as? CategoryFilter
         val selectedCategory = categoryFilter?.let { it.values[it.state] } ?: "ALL"
@@ -76,15 +76,14 @@ class BDIXLiveTV :
                 }
             }
         }
-        return AnimesPage(animeList, false)
+        return@withContext AnimesPage(animeList, false)
     }
 
-    private suspend fun getM3UChannels(query: String): AnimesPage {
+    private suspend fun getM3UChannels(query: String): AnimesPage = withContext(Dispatchers.IO) {
         val m3uUrl = preferences.getString("m3u_url", "http://172.16.29.34/playlist.m3u") ?: ""
-        if (m3uUrl.isBlank()) return AnimesPage(emptyList(), false)
+        if (m3uUrl.isBlank()) return@withContext AnimesPage(emptyList(), false)
 
-        val response = client.newCall(GET(m3uUrl, headers)).execute()
-        val content = response.body?.string() ?: ""
+        val content = client.newCall(GET(m3uUrl, headers)).execute().use { it.body.string() }
 
         val animeList = mutableListOf<SAnime>()
         val lines = content.lines()
@@ -109,22 +108,21 @@ class BDIXLiveTV :
                 }
             }
         }
-        return AnimesPage(animeList, false)
+        return@withContext AnimesPage(animeList, false)
     }
 
-    private suspend fun getXtreamChannels(query: String): AnimesPage {
+    private suspend fun getXtreamChannels(query: String): AnimesPage = withContext(Dispatchers.IO) {
         val xtreamApiUrl = preferences.getString("xtream_url", "http://172.16.29.34") ?: ""
         val xtreamUsername = preferences.getString("xtream_username", "") ?: ""
         val xtreamPassword = preferences.getString("xtream_password", "") ?: ""
 
         if (xtreamApiUrl.isBlank() || xtreamUsername.isBlank() || xtreamPassword.isBlank()) {
-            return AnimesPage(emptyList(), false)
+            return@withContext AnimesPage(emptyList(), false)
         }
 
         val baseUrl = xtreamApiUrl.trimEnd('/')
         val xtreamUrl = "$baseUrl/player_api.php?username=$xtreamUsername&password=$xtreamPassword&action=get_live_streams"
-        val response = client.newCall(GET(xtreamUrl, headers)).execute()
-        val json = response.body?.string() ?: ""
+        val json = client.newCall(GET(xtreamUrl, headers)).execute().use { it.body.string() }
 
         val nameRegex = Regex(""""name":"(.*?)"""")
         val idRegex = Regex(""""stream_id":(\d+)""")
@@ -151,27 +149,48 @@ class BDIXLiveTV :
                 )
             }
         }
-        return AnimesPage(animeList, false)
+        return@withContext AnimesPage(animeList, false)
     }
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime = anime.apply {
-        status = SAnime.UNKNOWN
-        description = "Live Stream: ${anime.title}"
-        initialized = true
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        val updatedAnime = if (fetchDetails) {
+            SAnime.create().apply {
+                url = anime.url
+                title = anime.title
+                thumbnail_url = anime.thumbnail_url
+                genre = anime.genre
+                status = SAnime.UNKNOWN
+                description = "Live Stream: ${anime.title}"
+            }
+        } else {
+            anime
+        }
+        val updatedEpisodes = if (fetchEpisodes) {
+            listOf(
+                SEpisode.create().apply {
+                    name = anime.title
+                    url = anime.url
+                    episode_number = 1F
+                },
+            )
+        } else {
+            episodes
+        }
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> = listOf(
-        SEpisode.create().apply {
-            name = anime.title
-            url = anime.url
-            episode_number = 1F
-        },
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = listOf(
+        Hoster(hosterName = "Live Stream", hosterUrl = episode.url),
     )
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
-        val url = episode.url
-        return listOf(Video(videoUrl = url, videoTitle = "Live Stream"))
-    }
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = listOf(
+        Video(videoUrl = hoster.hosterUrl, videoTitle = "Live Stream"),
+    )
 
     private fun fixUrl(url: String): String = if (url.startsWith("http")) url else "$baseUrl${if (url.startsWith("/")) "" else "/"}$url"
 

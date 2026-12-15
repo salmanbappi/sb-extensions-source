@@ -1,24 +1,29 @@
 package eu.kanade.tachiyomi.animeextension.bn.iccftp
 
-import android.app.Application
-import android.content.SharedPreferences
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.util.asJsoup
-import extensions.utils.Source
-import keiyoushi.utils.addEditTextPreference
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.CustomUrlPreferences
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.delegate
 import keiyoushi.utils.get
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import okhttp3.Cookie
 import okhttp3.FormBody
 import okhttp3.Headers
@@ -31,8 +36,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.jsoup.nodes.Document
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
+import uy.kohesive.injekt.injectLazy
 import java.io.IOException
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
@@ -41,18 +45,22 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
-class IccFtp :
-    Source(),
+@Source
+abstract class IccFtp :
+    AniSource(),
     ConfigurableAnimeSource {
 
-    override val name = "ICC FTP"
-    override val baseUrl: String
-        get() = preferences.getString(PREF_DOMAIN_KEY, PREF_DOMAIN_DEFAULT) ?: PREF_DOMAIN_DEFAULT
-    override val lang = "bn"
     override val supportsLatest = true
-    override val id: Long = 84726193058274619L
 
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
     private var sessionId: String by preferences.delegate("session_id", "")
+
+    init {
+        // The old settings screen saved the mirror under pref_domain. Carry it over before the generated
+        // preference is created, because that resets overrideBaseUrl when no default is stored yet.
+        CustomUrlPreferences.migrate(preferences, LEGACY_DOMAIN_KEY, DEFAULT_BASE_URL)
+    }
 
     private val unsafeTrustManager = object : X509TrustManager {
         override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
@@ -113,11 +121,14 @@ class IccFtp :
         response
     }
 
-    override val client: OkHttpClient = unsafeBaseClient.newBuilder()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = this
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .sslSocketFactory(unsafeSslSocketFactory, unsafeTrustManager)
+        .hostnameVerifier { _, _ -> true }
         .addInterceptor(sessionInterceptor)
         .followRedirects(true)
         .followSslRedirects(true)
-        .build()
 
     @Synchronized
     private fun fetchSessionId() {
@@ -170,10 +181,9 @@ class IccFtp :
     }
 
     // Popular = Top Slider items (Page 1 only)
-    override suspend fun getPopularAnime(page: Int): AnimesPage {
-        if (page > 1) return AnimesPage(emptyList(), false)
-        val response = client.newCall(GET("$baseUrl/dashboard.php?category=0", headers)).execute()
-        val doc = response.asJsoup()
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        if (page > 1) return@withContext AnimesPage(emptyList(), false)
+        val doc = client.newCall(GET("$baseUrl/dashboard.php?category=0", headers)).execute().use { it.asJsoup() }
         val items = doc.select("div#post-slider-multipost div.item")
         val animeList = items.mapNotNull { item ->
             val link = item.parent() ?: return@mapNotNull null
@@ -198,11 +208,11 @@ class IccFtp :
                 null
             }
         }
-        return AnimesPage(animeList, false)
+        AnimesPage(animeList, false)
     }
 
     // Latest = Grid items with working infinite scroll
-    override suspend fun getLatestUpdates(page: Int): AnimesPage {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         val request = if (page == 1) {
             GET("$baseUrl/dashboard.php?category=0", headers)
         } else {
@@ -212,20 +222,21 @@ class IccFtp :
                 .build()
             POST("$baseUrl/command.php", body = body)
         }
-        val response = client.newCall(request).execute()
-        return parseAnimeList(response.asJsoup(), true)
+        val doc = client.newCall(request).execute().use { it.asJsoup() }
+        parseAnimeList(doc, true)
     }
 
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
         if (query.isNotBlank()) {
-            if (page > 1) return AnimesPage(emptyList(), false)
+            if (page > 1) return@withContext AnimesPage(emptyList(), false)
             val mediaType = "application/x-www-form-urlencoded".toMediaType()
             val body = "cSearch=$query".toRequestBody(mediaType)
-            val response = client.newCall(POST("$baseUrl/command.php", body = body)).execute()
-            val searchJson = try {
-                response.parseAs<List<SearchJsonItem>>(json)
-            } catch (e: Exception) {
-                emptyList()
+            val searchJson = client.newCall(POST("$baseUrl/command.php", body = body)).execute().use { response ->
+                try {
+                    response.parseAs<List<SearchJsonItem>>(json)
+                } catch (_: Exception) {
+                    emptyList()
+                }
             }
             val animeList = searchJson.map { item ->
                 SAnime.create().apply {
@@ -234,7 +245,7 @@ class IccFtp :
                     this.thumbnail_url = "$baseUrl/files/${item.image}"
                 }
             }
-            return AnimesPage(animeList, false)
+            return@withContext AnimesPage(animeList, false)
         }
 
         var category = "0"
@@ -257,8 +268,8 @@ class IccFtp :
                 .build()
             POST("$baseUrl/command.php", body = body)
         }
-        val response = client.newCall(request).execute()
-        return parseAnimeList(response.asJsoup(), true)
+        val doc = client.newCall(request).execute().use { it.asJsoup() }
+        parseAnimeList(doc, true)
     }
 
     private fun parseAnimeList(document: Document, hasNext: Boolean): AnimesPage {
@@ -304,7 +315,16 @@ class IccFtp :
         return AnimesPage(animeList, hasNext && animeList.isNotEmpty())
     }
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) {
+            return SAnimeUpdate(anime, episodes)
+        }
+
         val url = if (anime.url.contains("session=")) {
             anime.url
         } else if (anime.url.contains("?")) {
@@ -312,58 +332,66 @@ class IccFtp :
         } else {
             "${anime.url}?session=$sessionId"
         }
-        val doc = client.newCall(GET("$baseUrl/$url", headers)).execute().asJsoup()
-        val table = doc.select(".table > tbody:nth-child(1)")
-        return anime.apply {
-            description = table.select("tr:contains(Plot) td:last-child").text()
-            genre = table.select("tr:contains(Genre) td:last-child").text()
-            author = table.select("tr:nth-child(1)").text()
-            initialized = true
-        }
-    }
-
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val url = if (anime.url.contains("session=")) {
-            anime.url
-        } else if (anime.url.contains("?")) {
-            "${anime.url}&session=$sessionId"
-        } else {
-            "${anime.url}?session=$sessionId"
-        }
-        val doc = client.newCall(GET("$baseUrl/$url", headers)).execute().asJsoup()
-        val downloadEpisode = doc.select(".btn-group > ul > li")
-
-        if (downloadEpisode.isEmpty()) {
-            val videoLink = doc.selectFirst("video source")?.attr("src")
-                ?: doc.selectFirst("a.btn:contains(DOWNLOAD)")?.attr("href")
-                ?: doc.selectFirst("a.btn")?.attr("href") ?: ""
-
-            return listOf(
-                SEpisode.create().apply {
-                    name = "Play Movie"
-                    this.url = videoLink
-                    episode_number = 1F
-                },
-            )
+        val doc = withContext(Dispatchers.IO) {
+            client.newCall(GET("$baseUrl/$url", headers)).execute().use { it.asJsoup() }
         }
 
-        return downloadEpisode.mapIndexed { index, it ->
-            val link = it.select("a").attr("href")
-            val nameText = it.select("a").text()
-            val span = it.select("span").text()
-            SEpisode.create().apply {
-                this.name = nameText.replace(span, "").trim()
-                this.url = link
-                this.episode_number = (index + 1).toFloat()
+        val updatedAnime = if (fetchDetails) {
+            val table = doc.select(".table > tbody:nth-child(1)")
+            SAnime.create().apply {
+                this.url = anime.url
+                title = anime.title
+                thumbnail_url = anime.thumbnail_url
+                description = table.select("tr:contains(Plot) td:last-child").text()
+                genre = table.select("tr:contains(Genre) td:last-child").text()
+                author = table.select("tr:nth-child(1)").text()
             }
-        }.reversed()
+        } else {
+            anime
+        }
+
+        val updatedEpisodes = if (fetchEpisodes) {
+            val downloadEpisode = doc.select(".btn-group > ul > li")
+            if (downloadEpisode.isEmpty()) {
+                val videoLink = doc.selectFirst("video source")?.attr("src")
+                    ?: doc.selectFirst("a.btn:contains(DOWNLOAD)")?.attr("href")
+                    ?: doc.selectFirst("a.btn")?.attr("href") ?: ""
+
+                listOf(
+                    SEpisode.create().apply {
+                        name = "Play Movie"
+                        this.url = videoLink
+                        episode_number = 1F
+                    },
+                )
+            } else {
+                downloadEpisode.mapIndexed { index, it ->
+                    val link = it.select("a").attr("href")
+                    val nameText = it.select("a").text()
+                    val span = it.select("span").text()
+                    SEpisode.create().apply {
+                        this.name = nameText.replace(span, "").trim()
+                        this.url = link
+                        this.episode_number = (index + 1).toFloat()
+                    }
+                }.reversed()
+            }
+        } else {
+            episodes
+        }
+
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         if (episode.url.isBlank()) throw IOException("Video URL is empty")
         val videoUrl = if (episode.url.startsWith("http")) episode.url else "$baseUrl/${episode.url}"
-        return listOf(Video(videoUrl = videoUrl, videoTitle = "Direct"))
+        return listOf(Hoster(hosterName = "Direct", hosterUrl = videoUrl))
     }
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = listOf(
+        Video(videoUrl = hoster.hosterUrl, videoTitle = "Direct"),
+    )
 
     override fun getFilterList() = AnimeFilterList(
         AnimeFilter.Header("Use only one filter at a time"),
@@ -409,20 +437,13 @@ class IccFtp :
 
     @Serializable data class SearchJsonItem(val id: String? = null, val image: String? = null, val name: String? = null)
 
-    override fun setupPreferenceScreen(screen: PreferenceScreen) {
-        screen.addEditTextPreference(
-            key = PREF_DOMAIN_KEY,
-            default = PREF_DOMAIN_DEFAULT,
-            title = "Base URL",
-            summary = "The base URL for the ICC FTP server",
-            getSummary = { it },
-            validate = { it.startsWith("http://") || it.startsWith("https://") },
-            validationMessage = { "The URL must start with http:// or https://" },
-        )
-    }
+    override fun setupPreferenceScreen(screen: PreferenceScreen) {}
 
-    companion object {
-        private const val PREF_DOMAIN_KEY = "pref_domain"
-        private const val PREF_DOMAIN_DEFAULT = "http://10.16.100.244"
+    private companion object {
+        /** Same default as `custom(...)` in build.gradle.kts. */
+        const val DEFAULT_BASE_URL = "http://10.16.100.244"
+
+        /** Key the extension saved the mirror under before it declared a custom base URL. */
+        const val LEGACY_DOMAIN_KEY = "pref_domain"
     }
 }

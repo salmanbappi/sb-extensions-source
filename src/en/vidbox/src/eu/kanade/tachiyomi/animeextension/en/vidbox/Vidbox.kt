@@ -15,40 +15,39 @@ import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.lib.vidsrcextractor.VidsrcExtractor
 import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import keiyoushi.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.network.rateLimit
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.serialization.json.Json
 import okhttp3.Headers
 import okhttp3.OkHttpClient
+import uy.kohesive.injekt.injectLazy
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
-import kotlin.time.Duration.Companion.seconds
 
-class Vidbox :
-    Source(),
+@Source
+abstract class Vidbox :
+    AniSource(),
     ConfigurableAnimeSource {
-
-    override val name = "Vidbox"
-
-    override val baseUrl = "https://vidbox.vc"
 
     private val tmdbApiKey = "ef311eb0b9b07b9c73e9fb0a732cc150"
     private val apiBaseUrl = "https://api.themoviedb.org/3"
 
-    override val lang = "en"
-
     override val supportsLatest = true
 
-    override val client: OkHttpClient by lazy {
-        network.client.newBuilder()
-            .rateLimit(permits = 4, period = 1.seconds)
-            .build()
-    }
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(4)
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .add("Referer", "$baseUrl/")
@@ -137,52 +136,66 @@ class Vidbox :
 
     override fun getFilterList(): AnimeFilterList = Filters.getFilterList()
 
-    // =========================== Anime Details ============================
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val isMovie = anime.url.contains("movie")
-        val id = anime.url.substringAfterLast("/").substringBefore("?")
-        val endpoint = if (isMovie) {
-            "$apiBaseUrl/movie/$id?api_key=$tmdbApiKey"
-        } else {
-            "$apiBaseUrl/tv/$id?api_key=$tmdbApiKey"
-        }
-
-        return try {
-            val response = client.newCall(GET(endpoint, headers)).execute()
-            if (isMovie) {
-                val details = response.parseAs<MovieDetailsDto>(json)
-                details.toSAnime(anime.url)
-            } else {
-                val details = response.parseAs<TvDetailsDto>(json)
-                details.toSAnime(anime.url)
-            }
-        } catch (_: Exception) {
-            anime
-        }.apply {
-            initialized = true
-        }
-    }
-
-    // ============================== Episodes ==============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+    // ===================== Anime Details & Episodes =======================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
         val isMovie = anime.url.contains("movie")
         val id = anime.url.substringAfterLast("/").substringBefore("?")
 
         if (isMovie) {
-            return listOf(
-                SEpisode.create().apply {
-                    name = "Full Movie"
-                    episode_number = 1.0f
-                    url = if (anime.url.startsWith("/")) anime.url else "/movie/$id"
-                },
-            )
+            val updatedAnime = if (fetchDetails) {
+                try {
+                    val response = client.newCall(GET("$apiBaseUrl/movie/$id?api_key=$tmdbApiKey", headers)).execute()
+                    response.parseAs<MovieDetailsDto>(json).toSAnime(anime.url)
+                } catch (_: Exception) {
+                    anime
+                }
+            } else {
+                anime
+            }
+            val updatedEpisodes = if (fetchEpisodes) {
+                listOf(
+                    SEpisode.create().apply {
+                        name = "Full Movie"
+                        episode_number = 1.0f
+                        url = if (anime.url.startsWith("/")) anime.url else "/movie/$id"
+                    },
+                )
+            } else {
+                episodes
+            }
+            return SAnimeUpdate(updatedAnime, updatedEpisodes)
         }
 
-        val episodeList = mutableListOf<SEpisode>()
-        try {
-            val tvResponse = client.newCall(GET("$apiBaseUrl/tv/$id?api_key=$tmdbApiKey", headers)).execute()
-            val tvDetails = tvResponse.parseAs<TvDetailsDto>(json)
-            val seasons = tvDetails.seasons ?: emptyList()
+        val tvDetails = try {
+            client.newCall(GET("$apiBaseUrl/tv/$id?api_key=$tmdbApiKey", headers)).execute().parseAs<TvDetailsDto>(json)
+        } catch (_: Exception) {
+            null
+        }
+
+        val updatedAnime = if (fetchDetails) {
+            tvDetails?.toSAnime(anime.url) ?: anime
+        } else {
+            anime
+        }
+
+        val updatedEpisodes = if (fetchEpisodes) {
+            parseTvEpisodes(id, tvDetails)
+        } else {
+            episodes
+        }
+
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private suspend fun parseTvEpisodes(id: String, tvDetails: TvDetailsDto?): List<SEpisode> {
+        val episodeList = try {
+            val seasons = tvDetails?.seasons ?: emptyList()
             val validSeasons = seasons.filter {
                 val sNum = it.season_number ?: 0
                 sNum > 0 && (it.episode_count ?: 0) > 0
@@ -190,35 +203,36 @@ class Vidbox :
                 seasons.filter { (it.episode_count ?: 0) > 0 }
             }
 
-            for (season in validSeasons) {
-                val seasonNum = season.season_number ?: 1
-                val count = season.episode_count ?: 1
-                var loadedFromApi = false
-
-                try {
-                    val seasonRes = client.newCall(GET("$apiBaseUrl/tv/$id/season/$seasonNum?api_key=$tmdbApiKey", headers)).execute()
-                    val seasonDetails = seasonRes.parseAs<SeasonDetailsDto>(json)
-                    val eps = seasonDetails.episodes ?: emptyList()
-                    if (eps.isNotEmpty()) {
-                        eps.forEach { ep ->
-                            episodeList.add(ep.toSEpisode(id.toLong(), seasonNum))
+            coroutineScope {
+                validSeasons.map { season ->
+                    async(Dispatchers.IO) {
+                        val seasonNum = season.season_number ?: 1
+                        val count = season.episode_count ?: 1
+                        val loaded = try {
+                            val seasonRes = client.newCall(GET("$apiBaseUrl/tv/$id/season/$seasonNum?api_key=$tmdbApiKey", headers)).execute()
+                            val seasonDetails = seasonRes.parseAs<SeasonDetailsDto>(json)
+                            val eps = seasonDetails.episodes ?: emptyList()
+                            eps.map { it.toSEpisode(id.toLong(), seasonNum) }
+                        } catch (_: Exception) {
+                            emptyList()
                         }
-                        loadedFromApi = true
-                    }
-                } catch (_: Exception) {}
 
-                if (!loadedFromApi && count > 0) {
-                    for (epNum in 1..count) {
-                        episodeList.add(
-                            SEpisode.create().apply {
-                                name = "S$seasonNum E$epNum - Episode $epNum"
-                                episode_number = epNum.toFloat()
-                                url = "/tv/$id?season=$seasonNum&episode=$epNum"
-                                scanlator = "Season $seasonNum"
-                            },
-                        )
+                        if (loaded.isNotEmpty()) {
+                            loaded
+                        } else if (count > 0) {
+                            (1..count).map { epNum ->
+                                SEpisode.create().apply {
+                                    name = "S$seasonNum E$epNum - Episode $epNum"
+                                    episode_number = epNum.toFloat()
+                                    url = "/tv/$id?season=$seasonNum&episode=$epNum"
+                                    scanlator = "Season $seasonNum"
+                                }
+                            }
+                        } else {
+                            emptyList()
+                        }
                     }
-                }
+                }.awaitAll().flatten()
             }
         } catch (_: Exception) {
             return listOf(
@@ -231,7 +245,7 @@ class Vidbox :
         }
 
         if (episodeList.isEmpty()) {
-            episodeList.add(
+            return listOf(
                 SEpisode.create().apply {
                     name = "Episode 1"
                     episode_number = 1.0f
@@ -244,7 +258,7 @@ class Vidbox :
     }
 
     // ============================ Dynamic Hoster Discovery =============================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val isMovie = episode.url.contains("movie")
         val id = if (isMovie) {
             episode.url.substringAfterLast("/").substringBefore("?")
@@ -312,7 +326,7 @@ class Vidbox :
     }
 
     // ============================ Stream Extraction =============================
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val rawUrl = hoster.hosterUrl
         val subTracks = mutableListOf<Track>()
 

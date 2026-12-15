@@ -6,14 +6,15 @@ plugins {
 
 yuzono {
     name = "AnimeStream"
-    className = "AnimeStream"
-    versionCode = 28
+    versionCode = 29
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "en"
-        baseUrl = "https://anime.uniquestream.net"
+        baseUrl {
+            custom("https://anime.uniquestream.net")
+        }
     }
 }
 

@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.animeextension.en.moviesmod
 
 import android.util.Base64
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
@@ -14,8 +15,10 @@ import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.lib.drivelinkresolver.DriveLinkResolver
 import keiyoushi.network.get
 import keiyoushi.network.head
-import keiyoushi.utils.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parallelMapNotNullBlocking
 import kotlinx.coroutines.Dispatchers
@@ -23,15 +26,22 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Response
+import uy.kohesive.injekt.injectLazy
 import java.util.concurrent.atomic.AtomicBoolean
 
 @keiyoushi.annotation.Source
-abstract class MoviesMod : Source() {
+abstract class MoviesMod :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = false
+
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
 
     // mmodlist redirects to the current domain; check it responds, else follow wherever baseUrl redirects
     private val currentBaseUrl by lazy {
@@ -89,122 +99,133 @@ abstract class MoviesMod : Source() {
         return AnimesPage(animes, hasNextPage)
     }
 
-    // =========================== Anime Details ============================
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val response = client.get(currentBaseUrl + anime.url, headers)
-        val document = response.asJsoup()
-        return SAnime.create().apply {
-            initialized = true
-            title = document.selectFirst(".entry-title")?.text()
-                ?.replace("Download", "", true)?.trim() ?: "Movie"
-            status = SAnime.UNKNOWN
-            author = document.selectFirst("div.entry-content > div.thecontent > div.imdbwp > div.imdbwp__content > div.imdbwp__footer > span")?.text()
-            description = document.selectFirst("div.entry-content > div.thecontent > div.imdbwp > div.imdbwp__content > div.imdbwp__teaser")?.text()
-        }
-    }
+    // ===================== Anime Details & Episodes =======================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = withContext(Dispatchers.IO) {
+        val doc = client.get(currentBaseUrl + anime.url, headers).use { it.asJsoup() }
 
-    // ============================== Episodes ==============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> = withContext(Dispatchers.IO) {
-        val doc = client.newCall(GET(currentBaseUrl + anime.url, headers)).execute().asJsoup()
-        // Original selector + fallback for site redesign / domain change
-        val episodeElements = doc.select("p:has(a.maxbutton-episode-links,a.maxbutton-download-links)")
-            .ifEmpty { doc.select("p:has(a[class*=maxbutton])") }
-            .asSequence()
-
-        if (!episodeElements.iterator().hasNext()) {
-            throw Exception("No episode links found. Site may have changed or is behind Cloudflare.")
+        val updatedAnime = if (fetchDetails) {
+            SAnime.create().apply {
+                url = anime.url
+                title = doc.selectFirst(".entry-title")?.text()
+                    ?.replace("Download", "", true)?.trim() ?: "Movie"
+                status = SAnime.UNKNOWN
+                author = doc.selectFirst("div.entry-content > div.thecontent > div.imdbwp > div.imdbwp__content > div.imdbwp__footer > span")?.text()
+                description = doc.selectFirst("div.entry-content > div.thecontent > div.imdbwp > div.imdbwp__content > div.imdbwp__teaser")?.text()
+            }
+        } else {
+            null
         }
 
-        val qualityRegex = "\\d{3,4}p(?:\\s+\\w+)?".toRegex(RegexOption.IGNORE_CASE)
-        val seasonRegex = "[ .]?S(?:eason)?[ .]?(\\d{1,2})[ .]?".toRegex(RegexOption.IGNORE_CASE)
-        val movieTitleRegex = "^[^(]+\n?".toRegex(RegexOption.IGNORE_CASE)
+        val updatedEpisodes = if (fetchEpisodes) {
+            // Original selector + fallback for site redesign / domain change
+            val episodeElements = doc.select("p:has(a.maxbutton-episode-links,a.maxbutton-download-links)")
+                .ifEmpty { doc.select("p:has(a[class*=maxbutton])") }
+                .asSequence()
 
-        // Safe check for series vs movie; avoid NPE on empty or missing text
-        val isSerie = episodeElements.firstOrNull()?.selectFirst("a")?.text()?.equals("Episode Links", ignoreCase = true) == true
+            if (!episodeElements.iterator().hasNext()) {
+                throw Exception("No episode links found. Site may have changed or is behind Cloudflare.")
+            }
 
-        // Parallelize child-page fetches to avoid performance regression vs sequential Jsoup.connect
-        val childPageLoaded = AtomicBoolean(false)
-        val triples = episodeElements.toList().parallelMapNotNullBlocking { row ->
-            runCatching {
-                val prevP = row.previousElementSiblings()
-                    .firstOrNull { it.text().isNotBlank() }?.text().orEmpty()
+            val qualityRegex = "\\d{3,4}p(?:\\s+\\w+)?".toRegex(RegexOption.IGNORE_CASE)
+            val seasonRegex = "[ .]?S(?:eason)?[ .]?(\\d{1,2})[ .]?".toRegex(RegexOption.IGNORE_CASE)
+            val movieTitleRegex = "^[^(]+\n?".toRegex(RegexOption.IGNORE_CASE)
 
-                val quality = qualityRegex.find(prevP)?.value ?: "HD"
-                val defaultName = if (isSerie) {
-                    seasonRegex.find(prevP)?.value ?: "Season 1"
-                } else {
-                    movieTitleRegex.find(prevP.replace("Download", "").trim())?.value ?: "Movie"
-                }
+            // Safe check for series vs movie; avoid NPE on empty or missing text
+            val isSerie = episodeElements.firstOrNull()?.selectFirst("a")?.text()?.equals("Episode Links", ignoreCase = true) == true
 
-                val episodePageUrl = row.selectFirst("a[href]")?.attr("abs:href")?.takeUnless { it.isBlank() }
-                    ?: return@parallelMapNotNullBlocking null
+            // Parallelize child-page fetches to avoid performance regression vs sequential Jsoup.connect
+            val childPageLoaded = AtomicBoolean(false)
+            val triples = episodeElements.toList().parallelMapNotNullBlocking { row ->
+                runCatching {
+                    val prevP = row.previousElementSiblings()
+                        .firstOrNull { it.text().isNotBlank() }?.text().orEmpty()
 
-                val childUrl = extractChildUrl(episodePageUrl)
-
-                val episodePageDocument = runCatching {
-                    client.newCall(GET(childUrl, headers)).execute().asJsoup()
-                }.getOrNull() ?: return@parallelMapNotNullBlocking null
-                childPageLoaded.set(true)
-
-                val links = episodePageDocument.select("div.timed-content-client_show_0_5_0 a")
-                    .ifEmpty {
-                        episodePageDocument.select("""a[href*="?sid="], a[href*="r?key="]""")
-                    }
-
-                links.mapIndexedNotNull { index, linkElement ->
-                    val episode = if (isSerie) {
-                        linkElement.text()
-                            .replace("Episode", "", true)
-                            .trim()
-                            .toIntOrNull() ?: (index + 1)
+                    val quality = qualityRegex.find(prevP)?.value ?: "HD"
+                    val defaultName = if (isSerie) {
+                        seasonRegex.find(prevP)?.value ?: "Season 1"
                     } else {
-                        0
+                        movieTitleRegex.find(prevP.replace("Download", "").trim())?.value ?: "Movie"
                     }
 
-                    val url = linkElement.attr("abs:href").takeUnless(String::isBlank)
-                        ?: return@mapIndexedNotNull null
+                    val episodePageUrl = row.selectFirst("a[href]")?.attr("abs:href")?.takeUnless { it.isBlank() }
+                        ?: return@parallelMapNotNullBlocking null
 
-                    Triple(
-                        Pair(defaultName, episode),
-                        url,
-                        if (isSerie) quality else "$quality ${linkElement.text()}".trim(),
-                    )
-                }
-            }.getOrNull()
-        }.flatten()
+                    val childUrl = extractChildUrl(episodePageUrl)
 
-        val grouped = triples.groupBy { it.first }.values.mapIndexed { index, items ->
-            val (itemName, episodeNum) = items.first().first
+                    val episodePageDocument = runCatching {
+                        client.newCall(GET(childUrl, headers)).execute().use { it.asJsoup() }
+                    }.getOrNull() ?: return@parallelMapNotNullBlocking null
+                    childPageLoaded.set(true)
 
-            SEpisode.create().apply {
-                url = EpLinks(
-                    urls = items.map { triple ->
-                        EpUrl(url = triple.second, quality = triple.third)
-                    },
-                ).toJson()
+                    val links = episodePageDocument.select("div.timed-content-client_show_0_5_0 a")
+                        .ifEmpty {
+                            episodePageDocument.select("""a[href*="?sid="], a[href*="r?key="]""")
+                        }
 
-                name = if (isSerie) "$itemName Ep $episodeNum" else itemName
+                    links.mapIndexedNotNull { index, linkElement ->
+                        val episode = if (isSerie) {
+                            linkElement.text()
+                                .replace("Episode", "", true)
+                                .trim()
+                                .toIntOrNull() ?: (index + 1)
+                        } else {
+                            0
+                        }
 
-                episode_number = if (isSerie) episodeNum.toFloat() else (index + 1).toFloat()
+                        val url = linkElement.attr("abs:href").takeUnless(String::isBlank)
+                            ?: return@mapIndexedNotNull null
 
-                scanlator = if (isSerie) {
-                    seasonRegex.find(itemName)?.groupValues?.get(1)?.let { "Season $it" } ?: itemName.trim()
-                } else {
-                    null
+                        Triple(
+                            Pair(defaultName, episode),
+                            url,
+                            if (isSerie) quality else "$quality ${linkElement.text()}".trim(),
+                        )
+                    }
+                }.getOrNull()
+            }.flatten()
+
+            val grouped = triples.groupBy { it.first }.values.mapIndexed { index, items ->
+                val (itemName, episodeNum) = items.first().first
+
+                SEpisode.create().apply {
+                    url = EpLinks(
+                        urls = items.map { triple ->
+                            EpUrl(url = triple.second, quality = triple.third)
+                        },
+                    ).toJson()
+
+                    name = if (isSerie) "$itemName Ep $episodeNum" else itemName
+
+                    episode_number = if (isSerie) episodeNum.toFloat() else (index + 1).toFloat()
+
+                    scanlator = if (isSerie) {
+                        seasonRegex.find(itemName)?.groupValues?.get(1)?.let { "Season $it" } ?: itemName.trim()
+                    } else {
+                        null
+                    }
                 }
             }
+
+            if (grouped.isEmpty()) {
+                throw Exception(
+                    if (childPageLoaded.get()) {
+                        "Only Zip Pack Available"
+                    } else {
+                        "Failed to load episode pages. Site may have changed or is behind Cloudflare."
+                    },
+                )
+            }
+            grouped.reversed()
+        } else {
+            null
         }
 
-        if (grouped.isEmpty()) {
-            throw Exception(
-                if (childPageLoaded.get()) {
-                    "Only Zip Pack Available"
-                } else {
-                    "Failed to load episode pages. Site may have changed or is behind Cloudflare."
-                },
-            )
-        }
-        grouped.reversed()
+        SAnimeUpdate(updatedAnime ?: anime, updatedEpisodes ?: episodes)
     }
 
     private fun extractChildUrl(mainUrl: String): String {
@@ -216,7 +237,7 @@ abstract class MoviesMod : Source() {
     }
 
     // =========================== Hosters & Videos ==========================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val links = runCatching { json.decodeFromString<EpLinks>(episode.url) }.getOrNull()?.urls
             ?: return emptyList()
 

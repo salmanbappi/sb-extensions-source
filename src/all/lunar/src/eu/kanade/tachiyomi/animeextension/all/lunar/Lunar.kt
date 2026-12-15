@@ -1,20 +1,18 @@
 package eu.kanade.tachiyomi.animeextension.all.lunar
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
-import eu.kanade.tachiyomi.animesource.model.ThumbnailInfo
-import eu.kanade.tachiyomi.animesource.model.TileInfo
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.lib.cloudflareinterceptor.CloudflareInterceptor
 import eu.kanade.tachiyomi.lib.doodextractor.DoodExtractor
 import eu.kanade.tachiyomi.lib.episodemetadatafetcher.EpisodeMetadataFetcher
 import eu.kanade.tachiyomi.lib.filemoonextractor.FilemoonExtractor
@@ -28,16 +26,23 @@ import eu.kanade.tachiyomi.lib.vidmolyextractor.VidMolyExtractor
 import eu.kanade.tachiyomi.lib.voeextractor.VoeExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
-import extensions.utils.Source
-import keiyoushi.annotation.AnimiruOnly
+import keiyoushi.annotation.Source
 import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.source.model.VideoThumbnails
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonString
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -52,17 +57,21 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONObject
+import uy.kohesive.injekt.injectLazy
 import java.net.URLEncoder
 import java.security.MessageDigest
 
-class Lunar : Source() {
+@Source
+abstract class Lunar :
+    AniSource(),
+    ConfigurableAnimeSource {
 
-    override val name = "Lunar"
-    override val baseUrl = "https://lunarx.cz"
-    override val lang = "all"
     override val supportsLatest = true
 
-    override val client: OkHttpClient = network.cloudflareClient
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor(CloudflareInterceptor(network.client))
 
     private val metadataFetcher by lazy { EpisodeMetadataFetcher(client, json) }
 
@@ -83,12 +92,13 @@ class Lunar : Source() {
 
     // ============================== POPULAR ANIME ==============================
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$API_BASE/api/animes/vermillion/catalog?sort=POPULARITY_DESC&page=$page&perPage=25", headers)
-
-    override fun popularAnimeParse(response: Response): AnimesPage {
-        val catalog = response.parseAs<VermillionCatalogResponse>(json).data
-        val animes = catalog?.items.orEmpty().map { it.toSAnime() }
-        return AnimesPage(animes, catalog?.hasNextPage == true)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        val req = GET("$API_BASE/api/animes/vermillion/catalog?sort=POPULARITY_DESC&page=$page&perPage=25", headers)
+        client.newCall(req).execute().use { response ->
+            val catalog = response.parseAs<VermillionCatalogResponse>(json).data
+            val animes = catalog?.items.orEmpty().map { it.toSAnime() }
+            AnimesPage(animes, catalog?.hasNextPage == true)
+        }
     }
 
     // ============================== LATEST UPDATES ==============================
@@ -96,7 +106,7 @@ class Lunar : Source() {
     @Volatile
     private var latestNextCursor: String? = null
 
-    override fun latestUpdatesRequest(page: Int): Request {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         if (page == 1) latestNextCursor = null
         val cursor = latestNextCursor
         val url = if (page > 1 && !cursor.isNullOrBlank()) {
@@ -104,30 +114,28 @@ class Lunar : Source() {
         } else {
             "$baseUrl/api/anime/latest-aired?limit=25"
         }
-        return GET(url, headers)
-    }
-
-    override fun latestUpdatesParse(response: Response): AnimesPage {
-        val latestData = response.parseAs<LatestResponse>(json)
-        latestNextCursor = latestData.next_cursor
-        val animeList = latestData.data.map { item ->
-            SAnime.create().apply {
-                url = if (item.anilist_id != null && item.anilist_id > 0) {
-                    val slugPart = item.anime_id?.let { "?slug=${URLEncoder.encode(it, "UTF-8")}" }.orEmpty()
-                    "/anime/anilist/${item.anilist_id}$slugPart"
-                } else {
-                    "/anime/${item.anime_id}"
+        client.newCall(GET(url, headers)).execute().use { response ->
+            val latestData = response.parseAs<LatestResponse>(json)
+            latestNextCursor = latestData.next_cursor
+            val animeList = latestData.data.map { item ->
+                SAnime.create().apply {
+                    this.url = if (item.anilist_id != null && item.anilist_id > 0) {
+                        val slugPart = item.anime_id?.let { "?slug=${URLEncoder.encode(it, "UTF-8")}" }.orEmpty()
+                        "/anime/anilist/${item.anilist_id}$slugPart"
+                    } else {
+                        "/anime/${item.anime_id}"
+                    }
+                    title = item.title.orEmpty()
+                    thumbnail_url = item.cover
                 }
-                title = item.title.orEmpty()
-                thumbnail_url = item.cover
             }
+            AnimesPage(animeList, latestData.has_more && !latestData.next_cursor.isNullOrBlank())
         }
-        return AnimesPage(animeList, latestData.has_more && !latestData.next_cursor.isNullOrBlank())
     }
 
     // ============================== SEARCH ANIME ==============================
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
         val params = mutableListOf(
             "page=$page",
             "perPage=25",
@@ -152,20 +160,38 @@ class Lunar : Source() {
             params.add("genres=${URLEncoder.encode(genres.joinToString(","), "UTF-8")}")
         }
 
-        return GET("$API_BASE/api/animes/vermillion/catalog?${params.joinToString("&")}", headers)
-    }
-
-    override fun searchAnimeParse(response: Response): AnimesPage {
-        val catalog = response.parseAs<VermillionCatalogResponse>(json).data
-        val animes = catalog?.items.orEmpty().map { it.toSAnime() }
-        return AnimesPage(animes, catalog?.hasNextPage == true)
+        val req = GET("$API_BASE/api/animes/vermillion/catalog?${params.joinToString("&")}", headers)
+        client.newCall(req).execute().use { response ->
+            val catalog = response.parseAs<VermillionCatalogResponse>(json).data
+            val animes = catalog?.items.orEmpty().map { it.toSAnime() }
+            AnimesPage(animes, catalog?.hasNextPage == true)
+        }
     }
 
     override fun getFilterList(): AnimeFilterList = Filters.getFilterList()
 
-    // ============================== ANIME DETAILS ==============================
+    // ============================== ANIME DETAILS & EPISODES ==============================
 
-    override fun animeDetailsRequest(anime: SAnime): Request {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = withContext(Dispatchers.IO) {
+        if (!fetchDetails && !fetchEpisodes) {
+            return@withContext SAnimeUpdate(anime, episodes)
+        }
+
+        val detailsDeferred = if (fetchDetails) async { fetchAnimeDetailsInternal(anime) } else null
+        val episodesDeferred = if (fetchEpisodes) async { fetchEpisodeListInternal(anime) } else null
+
+        SAnimeUpdate(
+            anime = detailsDeferred?.await() ?: anime,
+            episodes = episodesDeferred?.await() ?: episodes,
+        )
+    }
+
+    private fun buildDetailsRequest(anime: SAnime): Request {
         val anilistId = extractAnilistId(anime.url)
         if (anilistId != null) {
             return buildAniListRequest(anilistId = anilistId, queryTitle = null)
@@ -174,7 +200,7 @@ class Lunar : Source() {
         return GET("$API_BASE/api/anime/$slug", headers)
     }
 
-    override fun animeDetailsParse(response: Response): SAnime {
+    private fun parseAnimeDetailsResponse(response: Response): SAnime {
         val anime = SAnime.create()
 
         if (response.request.url.host.contains("anilist.co")) {
@@ -235,8 +261,8 @@ class Lunar : Source() {
         return anime
     }
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val details = super.getAnimeDetails(anime)
+    private fun fetchAnimeDetailsInternal(anime: SAnime): SAnime {
+        val details = client.newCall(buildDetailsRequest(anime)).execute().use(::parseAnimeDetailsResponse)
 
         if (details.description.isNullOrBlank() || details.genre.isNullOrBlank() || details.status == SAnime.UNKNOWN) {
             val anilistId = extractAnilistId(anime.url)
@@ -371,7 +397,10 @@ class Lunar : Source() {
 
     // ============================ RECOMMENDATIONS ============================
 
-    override fun relatedAnimeListRequest(anime: SAnime): Request {
+    override val hasRelatedAnime = true
+    override val relatedAnimeBySearch = false
+
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = withContext(Dispatchers.IO) {
         val anilistId = extractAnilistId(anime.url)
         val query = if (anilistId != null) {
             """
@@ -420,17 +449,15 @@ class Lunar : Source() {
         }
 
         val mediaType = "application/json; charset=utf-8".toMediaTypeOrNull()
-        val body = jsonBody.toString().toRequestBody(mediaType)
-        return POST("https://graphql.anilist.co", headers, body)
-    }
-
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
-        val body = response.body.string()
-        val jsonObj = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
+        val requestBody = jsonBody.toString().toRequestBody(mediaType)
+        val body = client.newCall(POST("https://graphql.anilist.co", headers, requestBody)).execute().use {
+            it.body.string()
+        }
+        val jsonObj = runCatching { JSONObject(body) }.getOrNull() ?: return@withContext emptyList()
         val edges = jsonObj.optJSONObject("data")
             ?.optJSONObject("Media")
             ?.optJSONObject("recommendations")
-            ?.optJSONArray("edges") ?: return emptyList()
+            ?.optJSONArray("edges") ?: return@withContext emptyList()
 
         val results = mutableListOf<SAnime>()
         for (i in 0 until edges.length()) {
@@ -458,12 +485,12 @@ class Lunar : Source() {
                 },
             )
         }
-        return results
+        listOfNotNull(results.takeIf { it.isNotEmpty() }?.let { Related("Recommendations", it) })
     }
 
     // ============================== EPISODE LIST ==============================
 
-    override fun episodeListRequest(anime: SAnime): Request {
+    private fun buildEpisodeListRequest(anime: SAnime): Request {
         val anilistId = extractAnilistId(anime.url)
         val slug = extractSlugParam(anime.url) ?: extractSlug(anime.url).takeIf { anilistId == null }
         val encodedTitle = URLEncoder.encode(anime.title, "UTF-8")
@@ -474,8 +501,8 @@ class Lunar : Source() {
         return GET("$API_BASE/api/animes/seasons?slug=$slug&title=$encodedTitle", headers)
     }
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val episodes = super.getEpisodeList(anime)
+    private suspend fun fetchEpisodeListInternal(anime: SAnime): List<SEpisode> {
+        val episodes = client.newCall(buildEpisodeListRequest(anime)).execute().use(::parseEpisodeListResponse)
         val loadThumbnails = preferences.getBoolean(PREF_SHOW_THUMBNAILS_KEY, true)
         val loadTitles = preferences.getBoolean(PREF_LOAD_TITLES_KEY, true)
         val loadDescriptions = preferences.getBoolean(PREF_LOAD_DESCRIPTIONS_KEY, true)
@@ -517,7 +544,7 @@ class Lunar : Source() {
         }.getOrDefault(episodes)
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun parseEpisodeListResponse(response: Response): List<SEpisode> {
         val url = response.request.url
         val loadThumbnails = preferences.getBoolean(PREF_SHOW_THUMBNAILS_KEY, true)
         val loadTitles = preferences.getBoolean(PREF_LOAD_TITLES_KEY, true)
@@ -665,7 +692,7 @@ class Lunar : Source() {
 
     // ============================== HOSTER LIST (ONE SERVER PER HOST) ==============================
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = withContext(Dispatchers.IO) {
         val data = runCatching {
             episode.url.parseAs<EpisodeData>(json)
         }.getOrDefault(EpisodeData(slug = extractSlug(episode.url), season = 1, episode = 1))
@@ -725,17 +752,17 @@ class Lunar : Source() {
         }
 
         val preferredHoster = preferences.getString(PREF_HOSTER_KEY, PREF_HOSTER_DEFAULT) ?: PREF_HOSTER_DEFAULT
-        return hosterList.sortedByDescending { it.hosterName.equals(preferredHoster, ignoreCase = true) }
+        hosterList.sortedByDescending { it.hosterName.equals(preferredHoster, ignoreCase = true) }
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
         val rawUrl = hoster.hosterUrl
         val prefixPart = rawUrl.substringBefore("|")
         val encodedData = rawUrl.substringAfter("|", "")
         val dataJson = runCatching { java.net.URLDecoder.decode(encodedData, "UTF-8") }.getOrDefault(encodedData)
-        val data = runCatching { dataJson.parseAs<EpisodeData>(json) }.getOrNull() ?: return emptyList()
+        val data = runCatching { dataJson.parseAs<EpisodeData>(json) }.getOrNull() ?: return@withContext emptyList()
 
-        return when {
+        when {
             prefixPart == "lunar" -> {
                 val epNum = data.globalEpisode ?: data.episode ?: 1
                 fetch3rdProviderVideos(
@@ -748,7 +775,7 @@ class Lunar : Source() {
 
             prefixPart.startsWith("vermillion:") -> {
                 val provider = prefixPart.removePrefix("vermillion:")
-                val anilistId = data.anilistId ?: return emptyList()
+                val anilistId = data.anilistId ?: return@withContext emptyList()
                 val epNum = data.globalEpisode ?: data.episode ?: 1
                 fetchVermillionVideos(
                     anilistId = anilistId,
@@ -761,7 +788,7 @@ class Lunar : Source() {
 
             prefixPart.startsWith("stream:") -> {
                 val target = prefixPart.removePrefix("stream:")
-                val slug = data.slug ?: return emptyList()
+                val slug = data.slug ?: return@withContext emptyList()
                 val season = data.season ?: 1
                 val epNum = data.episode ?: 1
                 val cleanSlug = extractCleanSlug(slug)
@@ -1444,11 +1471,7 @@ class Lunar : Source() {
         }.getOrDefault(emptyList())
     }
 
-    @Volatile
-    private var imageTileHeaders = emptyMap<String, Headers>()
-
-    @AnimiruOnly
-    override suspend fun getVideoThumbnails(video: Video): ThumbnailInfo? {
+    override suspend fun fetchVideoThumbnails(video: Video): VideoThumbnails? {
         val vttUrl = video.internalData
             .takeIf { it.startsWith(THUMBNAILS_PREFIX) }
             ?.removePrefix(THUMBNAILS_PREFIX)
@@ -1460,18 +1483,7 @@ class Lunar : Source() {
             .build()
         val vttBody = client.get(vttUrl, flixHeaders).use { it.body.string() }
         val imageBase = vttUrl.newBuilder().addPathSegment("").build()
-        val thumbnails = VideoThumbnails.fromVtt(vttBody, imageBase, flixHeaders) ?: return null
-        imageTileHeaders = thumbnails.headers?.let { tileHeaders -> thumbnails.imageUrls.associateWith { tileHeaders } }.orEmpty()
-        return ThumbnailInfo(
-            tileInfo = thumbnails.tiles.map { TileInfo(it.imageIndex, it.timeMs, it.x, it.y, it.width, it.height) },
-            imageTileUrls = thumbnails.imageUrls,
-        )
-    }
-
-    @AnimiruOnly
-    override suspend fun getImageTile(url: String): Bitmap? {
-        val tileHeaders = imageTileHeaders[url] ?: headers
-        return client.get(url, tileHeaders).use { BitmapFactory.decodeStream(it.body.byteStream()) }
+        return VideoThumbnails.fromVtt(vttBody, imageBase, flixHeaders)
     }
 
     private fun json5ToJson(input: String): String {
@@ -1575,44 +1587,6 @@ class Lunar : Source() {
             }
         }
         return out.toString().replace(JSON5_TRAILING_COMMA_REGEX, "$1")
-    }
-
-    // ============================== VIDEO LIST (FALLBACK) ==============================
-
-    override fun videoListRequest(episode: SEpisode): Request {
-        val data = runCatching {
-            episode.url.parseAs<EpisodeData>(json)
-        }.getOrDefault(EpisodeData(slug = extractSlug(episode.url), season = 1, episode = 1))
-
-        return GET("$API_BASE/api/stream?slug=${data.slug}&season=${data.season}&episode=${data.episode}", headers)
-    }
-
-    override fun videoListParse(response: Response): List<Video> {
-        val slug = response.request.url.queryParameter("slug") ?: extractSlug(response.request.url.encodedPath)
-        val season = response.request.url.queryParameter("season")?.toIntOrNull() ?: 1
-        val episode = response.request.url.queryParameter("episode")?.toIntOrNull() ?: 1
-        val cleanSlug = extractCleanSlug(slug)
-
-        var streamData = runCatching {
-            response.parseAs<StreamResponse>(json)
-        }.getOrNull()
-
-        if ((streamData == null || streamData.episodes.isEmpty()) && cleanSlug != slug) {
-            val fallbackReq = GET("$API_BASE/api/stream?slug=$cleanSlug&season=$season&episode=$episode", headers)
-            streamData = runCatching {
-                client.newCall(fallbackReq).execute().use { it.parseAs<StreamResponse>(json) }
-            }.getOrNull()
-        }
-
-        val hosters = streamData?.episodes?.flatMap { it.hosters }.orEmpty()
-
-        val videos = hosters.parallelCatchingFlatMapBlocking { hosterItem ->
-            extractVideoFromHoster(hosterItem, showProvider = true)
-        }.toMutableList()
-
-        videos.addAll(fetch3rdProviderVideos(slug = slug, episode = episode, showProvider = true))
-
-        return videos.sortVideos()
     }
 
     private suspend fun extractVideoFromHoster(hosterItem: HosterItem, showProvider: Boolean = true): List<Video> {

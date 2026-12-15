@@ -6,8 +6,7 @@ plugins {
 
 yuzono {
     name = "Lunar"
-    className = "Lunar"
-    versionCode = 29
+    versionCode = 31
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -18,6 +17,7 @@ yuzono {
 }
 
 dependencies {
+    implementation(project(":lib:cloudflareinterceptor"))
     implementation(project(":lib:episodemetadatafetcher"))
     implementation(project(":lib:m3u8server"))
     implementation(project(":lib:doodextractor"))

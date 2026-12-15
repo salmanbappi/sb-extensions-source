@@ -2,7 +2,7 @@ package eu.kanade.tachiyomi.lib.mixdropextractor
 
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.lib.unpacker.Unpacker
+import eu.kanade.tachiyomi.lib.unpacker.autoUnpacker
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
 import okhttp3.Headers
@@ -26,11 +26,16 @@ class MixDropExtractor(private val client: OkHttpClient) {
         val doc = client.newCall(GET(url, headers)).execute().asJsoup()
         val unpacked = doc.selectFirst("script:containsData(eval):containsData(MDCore)")
             ?.data()
-            ?.let(Unpacker::unpack)
+            ?.let(::autoUnpacker)
+            // Values may be single-quoted, which stay escaped after unpacking
+            ?.replace("\\'", "\"")
             ?: return emptyList()
 
-        val videoUrl = "https:" + unpacked.substringAfter("Core.wurl=\"")
+        val videoUrl = unpacked.substringAfter("Core.wurl=\"", "")
             .substringBefore("\"")
+            .takeIf(String::isNotBlank)
+            ?.let { if (it.startsWith("//")) "https:$it" else it }
+            ?: return emptyList()
 
         val subs = unpacked.substringAfter("Core.remotesub=\"").substringBefore('"')
             .takeIf(String::isNotBlank)
