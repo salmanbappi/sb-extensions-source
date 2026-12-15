@@ -348,14 +348,12 @@ private object VidcloudNativeResolver {
 
     private fun randomBytes16(): ByteArray = ByteArray(16).also { random.nextBytes(it) }
 
-    private fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray =
-        Mac.getInstance("HmacSHA256").run {
-            init(SecretKeySpec(key, "HmacSHA256"))
-            doFinal(data)
-        }
+    private fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray = Mac.getInstance("HmacSHA256").run {
+        init(SecretKeySpec(key, "HmacSHA256"))
+        doFinal(data)
+    }
 
-    private fun base64UrlDecode(s: String): ByteArray =
-        Base64.decode(s, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    private fun base64UrlDecode(s: String): ByteArray = Base64.decode(s, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
 
     private fun encodeUncompressedPoint(pub: ECPublicKey): ByteArray {
         val x = bigIntTo32Bytes(pub.w.affineX)
