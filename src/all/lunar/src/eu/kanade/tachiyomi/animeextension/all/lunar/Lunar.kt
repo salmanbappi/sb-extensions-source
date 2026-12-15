@@ -821,31 +821,42 @@ class Lunar : Source() {
                 ).execute().use { it.parseAs<VermillionSourcesResponse>(json) }
 
                 val sourceData = resp.data ?: continue
-                val streamHeaders = headers.newBuilder().apply {
-                    sourceData.headers.forEach { (k, v) ->
-                        if (v.isNotBlank()) set(k, v)
-                    }
-                }.build()
+                val streamHeaders = headers.newBuilder()
+                    .removeAll("Origin")
+                    .removeAll("Referer")
+                    .apply {
+                        sourceData.headers.forEach { (k, v) ->
+                            if (v.isNotBlank()) set(k, v)
+                        }
+                    }.build()
 
                 val subtitles = sourceData.subtitles.mapNotNull { sub ->
-                    val subUrl = sub.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val rawSubUrl = sub.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                     val label = sub.label?.takeIf { it.isNotBlank() } ?: sub.lang ?: "English"
-                    Track(subUrl, label)
+                    val (finalSubUrl, _) = if (rawSubUrl.contains("lunarx.")) {
+                        rawSubUrl to false
+                    } else {
+                        wrapInUwuProxy(host, rawSubUrl, sourceData.headers["Referer"] ?: sourceData.headers["referer"] ?: "")
+                    }
+                    Track(finalSubUrl, label)
                 }
 
                 val referer = sourceData.headers["Referer"] ?: sourceData.headers["referer"] ?: ""
 
                 for (src in sourceData.sources) {
                     val rawUrl = src.url?.takeIf { it.isNotBlank() } ?: continue
-                    val decodedUrl = decodeVermillionUrl(rawUrl) ?: continue
+                    val decodedUrl = decodeVermillionUrl(rawUrl, anilistId, episode) ?: continue
+                    val (finalUrl, isProxied) = wrapInUwuProxy(host, decodedUrl, referer)
+                    val effectiveHeaders = if (isProxied) headers else streamHeaders
+                    val effectiveReferer = if (isProxied) baseUrl else referer
 
                     if (src.isM3U8 || decodedUrl.contains(".m3u8")) {
                         videos.addAll(
                             playlistUtils.extractFromHls(
-                                playlistUrl = decodedUrl,
-                                referer = referer,
-                                masterHeaders = streamHeaders,
-                                videoHeaders = streamHeaders,
+                                playlistUrl = finalUrl,
+                                referer = effectiveReferer,
+                                masterHeaders = effectiveHeaders,
+                                videoHeaders = effectiveHeaders,
                                 videoNameGen = { q -> "$labelPrefix$q" },
                                 subtitleList = subtitles,
                             ),
@@ -854,9 +865,9 @@ class Lunar : Source() {
                         val quality = src.quality?.takeIf { it.isNotBlank() } ?: "Auto"
                         videos.add(
                             Video(
-                                videoUrl = decodedUrl,
+                                videoUrl = finalUrl,
                                 videoTitle = "$labelPrefix$quality",
-                                headers = streamHeaders,
+                                headers = effectiveHeaders,
                                 subtitleTracks = subtitles,
                             ),
                         )
@@ -868,25 +879,79 @@ class Lunar : Source() {
         return videos.sortVideos()
     }
 
+    private fun wrapInUwuProxy(host: String, url: String, referer: String): Pair<String, Boolean> {
+        if (url.contains("/uwu/")) return url to true
+        val rewritten = url.replace(LOSTPROJECT_REGEX, "://mjmff.mysubsplay.com/")
+        val forcedRef = UWU_FORCE_DOMAINS.firstOrNull { (domain, _) -> rewritten.contains(domain) }?.second
+        val shouldProxy = forcedRef != null || host in UWU_PROXY_HOSTS
+        if (!shouldProxy) return rewritten to false
+
+        val effectiveRef = forcedRef ?: referer.ifBlank { HOST_DEFAULT_REFERERS[host].orEmpty() }
+        val payload = (rewritten + "\u0000" + effectiveRef).toByteArray(Charsets.UTF_8)
+        val key = UWU_KEY.toByteArray(Charsets.UTF_8)
+        val enc = ByteArray(payload.size) { i ->
+            (payload[i].toInt() xor key[i % key.size].toInt()).toByte()
+        }
+        val token = Base64.encodeToString(enc, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+        return "$CLUSTER_BASE/uwu/$token" to true
+    }
+
     @Volatile
     private var cachedRctxKeys: Pair<String, String>? = null
 
-    private fun getVermillionKeys(forceRefresh: Boolean = false): Pair<String, String>? {
-        if (!forceRefresh) {
-            cachedRctxKeys?.let { return it }
-        }
+    private fun extractRctxKeysFromPage(pageUrl: String): Pair<String, String>? {
         val html = runCatching {
-            client.newCall(GET(baseUrl, headers)).execute().use { it.body.string() }
+            client.newCall(GET(pageUrl, headers)).execute().use { it.body.string() }
         }.getOrNull() ?: return null
 
-        val fullPayload = NEXT_F_REGEX.findAll(html)
-            .joinToString("") { unescapeJsonString(it.groupValues[1]) }
-
+        val fullPayload = extractNextFPayloads(html)
         for (match in RCTX_CANDIDATE_REGEX.findAll(fullPayload)) {
             val candidate = match.groupValues[0]
             if (!HEX_VALUE_REGEX.containsMatchIn(candidate)) continue
             val obj = runCatching { JSONObject(candidate) }.getOrNull() ?: continue
             val decoded = decodeRctxKeys(obj)
+            if (decoded != null) return decoded
+        }
+        return null
+    }
+
+    private fun extractNextFPayloads(html: String): String {
+        val marker = """self.__next_f.push([1,""""
+        val sb = StringBuilder()
+        var idx = 0
+        while (true) {
+            val pos = html.indexOf(marker, idx)
+            if (pos == -1) break
+            val start = pos + marker.length
+            var i = start
+            while (i < html.length) {
+                val c = html[i]
+                if (c == '\\') {
+                    i = minOf(i + 2, html.length)
+                    continue
+                }
+                if (c == '"') break
+                i++
+            }
+            if (i > start) {
+                sb.append(unescapeJsonString(html.substring(start, i)))
+            }
+            idx = i + 1
+        }
+        return sb.toString()
+    }
+
+    private fun getVermillionKeys(anilistId: Int = 97938, episode: Int = 1, forceRefresh: Boolean = false): Pair<String, String>? {
+        if (!forceRefresh) {
+            cachedRctxKeys?.let { return it }
+        }
+        val candidates = listOf(
+            "$baseUrl/anime/$anilistId/1/$episode",
+            "$baseUrl/anime/97938/1/1",
+        ).distinct()
+
+        for (pageUrl in candidates) {
+            val decoded = extractRctxKeysFromPage(pageUrl)
             if (decoded != null) {
                 cachedRctxKeys = decoded
                 return decoded
@@ -895,11 +960,11 @@ class Lunar : Source() {
         return null
     }
 
-    private fun decodeVermillionUrl(encoded: String): String? {
+    private fun decodeVermillionUrl(encoded: String, anilistId: Int = 97938, episode: Int = 1): String? {
         if (encoded.startsWith("http://") || encoded.startsWith("https://")) return encoded
 
         for (forceRefresh in listOf(false, true)) {
-            val (axis, pitch) = getVermillionKeys(forceRefresh) ?: continue
+            val (axis, pitch) = getVermillionKeys(anilistId, episode, forceRefresh) ?: continue
             val key = blendKeys(axis, pitch)
             if (key.isEmpty()) continue
 
@@ -1759,10 +1824,30 @@ class Lunar : Source() {
 
     companion object {
         private const val API_BASE = "https://api.lunarx.cz"
+        private const val CLUSTER_BASE = "https://cluster.lunarx.cz"
+        private const val UWU_KEY = "10b06cdc1ca48c9fb0b94af97cc040cf"
 
         private val VERMILLION_SERVER_ORDER = listOf(
             "yuki", "sora", "nero", "zuna", "beep", "kami", "mizu", "zone", "doki", "nuri", "neko", "ozzy", "vanity", "miku", "kiwi",
         )
+
+        private val UWU_PROXY_HOSTS = setOf("yuki", "vanity", "kami", "zone", "ozzy", "zuna")
+        private val UWU_FORCE_DOMAINS = listOf(
+            ".mysubsplay.com/" to "https://megaplay.buzz/",
+            ".krussdomi.com/" to "https://krussdomi.com/",
+        )
+        private val HOST_DEFAULT_REFERERS = mapOf(
+            "yuki" to "https://megaplay.buzz/",
+            "beep" to "https://kwik.cx/",
+            "uwu" to "https://kwik.cx/",
+            "akane" to "https://dotstream.buzz/",
+            "vanity" to "https://vidwish.live/",
+            "miku" to "https://megacloud.bloggy.click",
+            "ozzy" to "https://animekai.to",
+            "sora" to "https://krussdomi.com",
+            "kiwi" to "https://krussdomi.com",
+        )
+        private val LOSTPROJECT_REGEX = Regex(""":[/]{2}[a-z0-9]+\.lostproject\.club/""", RegexOption.IGNORE_CASE)
 
         private const val PREF_TYPE_KEY = "preferred_type"
         private const val PREF_TYPE_DEFAULT = "sub"
@@ -1782,8 +1867,7 @@ class Lunar : Source() {
         private val JSON5_TRAILING_COMMA_REGEX = Regex(""",\s*([}\]])""")
         private val HLS_SCRIPT_REGEX = Regex("""href="([^"]*hls\.js[^"]*)"""")
         private val XOR_MASK_REGEX = Regex("""for\(var f=\[(\d{1,3}(?:,\d{1,3}){15})]""")
-        private val NEXT_F_REGEX = Regex("""self\.__next_f\.push\(\[1,"(.*?)"\]\)""", RegexOption.DOT_MATCHES_ALL)
-        private val RCTX_CANDIDATE_REGEX = Regex("""\{[^{}]{100,4000}\}""")
+        private val RCTX_CANDIDATE_REGEX = Regex("""\{[^{}]{50,16000}\}""")
         private val HEX_VALUE_REGEX = Regex(""""[0-9a-f]{32,}"""")
     }
 
