@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "4KHDHub"
     className = "FourKHDHub"
-    versionCode = 15
+    versionCode = 16
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

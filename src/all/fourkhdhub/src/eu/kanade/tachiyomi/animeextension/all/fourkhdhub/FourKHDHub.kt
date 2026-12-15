@@ -405,30 +405,12 @@ class FourKHDHub : Source() {
 
                     val suffix = parseLabelSuffix(filename, sizeText)
 
-                    val links = mutableListOf<String>()
-                    element.select("a").forEach {
-                        val href = it.attr("href")
-                        if (href.isNotEmpty() && !href.startsWith("javascript") && !href.startsWith("#")) {
-                            links.add(href)
-                        }
-                    }
+                    val links = extractLinks(element, doc)
 
-                    if (links.isEmpty()) {
-                        val fileId = element.selectFirst(".download-header")?.attr("data-file-id")
-                        if (fileId != null) {
-                            doc.select("#content-$fileId a").forEach {
-                                val href = it.attr("href")
-                                if (href.isNotEmpty() && !href.startsWith("javascript") && !href.startsWith("#")) {
-                                    links.add(href)
-                                }
-                            }
-                        }
-                    }
-
-                    links.distinct().forEach { link ->
+                    links.forEach { (link, buttonText) ->
                         hosters.add(
                             Hoster(
-                                hosterName = "${serverDisplayName(link)}$suffix",
+                                hosterName = "${serverDisplayName(link, buttonText)}$suffix",
                                 hosterUrl = link,
                                 internalData = suffix,
                             ),
@@ -475,18 +457,12 @@ class FourKHDHub : Source() {
 
                                 val suffix = parseLabelSuffix(filename, sizeText)
 
-                                val links = mutableListOf<String>()
-                                element.select("a").forEach {
-                                    val href = it.attr("href")
-                                    if (href.isNotEmpty() && !href.startsWith("javascript") && !href.startsWith("#")) {
-                                        links.add(href)
-                                    }
-                                }
+                                val links = extractLinks(element, doc)
 
-                                links.distinct().forEach { link ->
+                                links.forEach { (link, buttonText) ->
                                     hosters.add(
                                         Hoster(
-                                            hosterName = "${serverDisplayName(link)}$suffix",
+                                            hosterName = "${serverDisplayName(link, buttonText)}$suffix",
                                             hosterUrl = link,
                                             internalData = suffix,
                                         ),
@@ -510,8 +486,30 @@ class FourKHDHub : Source() {
         emptyList()
     }
 
-    private fun serverDisplayName(url: String): String {
+    private fun extractLinks(element: Element, doc: Document): List<Pair<String, String>> {
+        val links = mutableListOf<Pair<String, String>>()
+        fun collect(anchors: Iterable<Element>) {
+            anchors.forEach {
+                val href = it.attr("href")
+                if (href.isNotEmpty() && !href.startsWith("javascript") && !href.startsWith("#")) {
+                    links.add(href to it.text().trim())
+                }
+            }
+        }
+
+        collect(element.select("a"))
+        if (links.isEmpty()) {
+            val fileId = element.selectFirst(".download-header")?.attr("data-file-id")
+            if (fileId != null) {
+                collect(doc.select("#content-$fileId a"))
+            }
+        }
+        return links.distinctBy { it.first }
+    }
+
+    private fun serverDisplayName(url: String, buttonText: String = ""): String {
         val lower = url.lowercase()
+        val label = buttonText.lowercase()
         return when {
             lower.contains("hubcloud") -> "HubCloud"
             lower.contains("hubdrive") -> "HubDrive"
@@ -519,6 +517,12 @@ class FourKHDHub : Source() {
             lower.contains("hblinks") -> "HBLinks"
             lower.contains("pixeldrain") || lower.contains("pixelserver") -> "PixelDrain"
             lower.contains("hdstream4u") || lower.contains("hubstream") -> "VidHide"
+            label.contains("hubcloud") -> "HubCloud"
+            label.contains("hubdrive") -> "HubDrive"
+            label.contains("hubcdn") -> "HubCDN"
+            label.contains("hblinks") -> "HBLinks"
+            label.contains("pixeldrain") || label.contains("pixelserver") -> "PixelDrain"
+            label.contains("hdstream4u") || label.contains("hubstream") || label.contains("vidhide") -> "VidHide"
             else -> url.toHttpUrlOrNull()?.host?.removePrefix("www.") ?: "Server"
         }
     }
