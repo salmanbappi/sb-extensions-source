@@ -8,6 +8,7 @@ import android.net.Uri
 import androidx.preference.ListPreference
 import androidx.preference.MultiSelectListPreference
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animeextension.all.animex.hosts.BaseAnmxResolver
 import eu.kanade.tachiyomi.animeextension.all.animex.hosts.HostResolver
 import eu.kanade.tachiyomi.animeextension.all.animex.hosts.KotoHostResolver
 import eu.kanade.tachiyomi.animeextension.all.animex.hosts.LoliResolver
@@ -651,7 +652,10 @@ class Animex : Source() {
                 else -> ""
             }
 
-        val resolver = resolvers[providerId] ?: NeroResolver
+        val resolver = resolvers[providerId] ?: object : BaseAnmxResolver() {
+            override val id = providerId
+            override val displayName = providerId.uppercase()
+        }
         val watchPath = uri.encodedPath ?: ""
 
         // Concurrently fetch Sub and Dub streams together

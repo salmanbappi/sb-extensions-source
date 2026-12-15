@@ -192,6 +192,7 @@ abstract class BaseAnmxResolver : HostResolver {
                     subtitleTracks = proxiedSubtitles,
                     audioTracks = video.audioTracks,
                     headers = video.headers,
+                    internalData = video.internalData,
                 )
             }
         }

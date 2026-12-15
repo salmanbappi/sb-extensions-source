@@ -158,7 +158,8 @@ object ZenResolver : HostResolver {
                 }
             }
 
-            val rawJson = EMBED_DATA_REGEX.find(html)?.groupValues?.get(1) ?: return emptyList()
+            val rawJs = EMBED_DATA_REGEX.find(html)?.groupValues?.get(1) ?: return emptyList()
+            val rawJson = jsObjectToJson(rawJs)
             val embedDataDto = runCatching {
                 json.decodeFromString<FlixcloudEmbedDataDto>(rawJson)
             }.getOrDefault(FlixcloudEmbedDataDto())
@@ -235,5 +236,117 @@ object ZenResolver : HostResolver {
         } catch (_: Exception) {
             emptyList()
         }
+    }
+
+    /**
+     * Converts a SvelteKit JavaScript object literal (unquoted keys, single-quoted strings,
+     * `void 0` / `undefined` values) into valid JSON while leaving double-quoted strings intact.
+     */
+    private fun jsObjectToJson(input: String): String {
+        val out = StringBuilder(input.length + 64)
+        var i = 0
+        val n = input.length
+        var expectKeyOrClose = false
+
+        while (i < n) {
+            val c = input[i]
+            when {
+                c == '"' -> {
+                    out.append(c)
+                    i++
+                    while (i < n) {
+                        val sc = input[i]
+                        out.append(sc)
+                        i++
+                        if (sc == '\\' && i < n) {
+                            out.append(input[i])
+                            i++
+                        } else if (sc == '"') {
+                            break
+                        }
+                    }
+                    expectKeyOrClose = false
+                }
+
+                c == '\'' -> {
+                    out.append('"')
+                    i++
+                    while (i < n) {
+                        val sc = input[i]
+                        if (sc == '\\' && i + 1 < n) {
+                            val next = input[i + 1]
+                            if (next == '\'') {
+                                out.append('\'')
+                            } else {
+                                out.append(sc).append(next)
+                            }
+                            i += 2
+                        } else if (sc == '\'') {
+                            i++
+                            break
+                        } else if (sc == '"') {
+                            out.append("\\\"")
+                            i++
+                        } else {
+                            out.append(sc)
+                            i++
+                        }
+                    }
+                    out.append('"')
+                    expectKeyOrClose = false
+                }
+
+                c == '{' || c == ',' -> {
+                    out.append(c)
+                    i++
+                    expectKeyOrClose = true
+                }
+
+                c.isWhitespace() -> {
+                    out.append(c)
+                    i++
+                }
+
+                input.startsWith("void 0", i) &&
+                    (i == 0 || !input[i - 1].isLetterOrDigit()) &&
+                    (i + 6 >= n || !input[i + 6].isLetterOrDigit()) -> {
+                    out.append("null")
+                    i += 6
+                    expectKeyOrClose = false
+                }
+
+                expectKeyOrClose && (c.isLetter() || c == '_' || c == '$') -> {
+                    val start = i
+                    while (i < n && (input[i].isLetterOrDigit() || input[i] == '_' || input[i] == '$')) {
+                        i++
+                    }
+                    val ident = input.substring(start, i)
+                    var j = i
+                    while (j < n && input[j].isWhitespace()) j++
+                    if (j < n && input[j] == ':') {
+                        out.append('"').append(ident).append('"')
+                    } else if (ident == "undefined") {
+                        out.append("null")
+                    } else {
+                        out.append(ident)
+                    }
+                    expectKeyOrClose = false
+                }
+
+                !expectKeyOrClose && input.startsWith("undefined", i) &&
+                    (i == 0 || !input[i - 1].isLetterOrDigit()) &&
+                    (i + 9 >= n || !input[i + 9].isLetterOrDigit()) -> {
+                    out.append("null")
+                    i += 9
+                }
+
+                else -> {
+                    out.append(c)
+                    i++
+                    expectKeyOrClose = false
+                }
+            }
+        }
+        return out.toString()
     }
 }
