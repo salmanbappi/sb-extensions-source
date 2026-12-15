@@ -490,11 +490,9 @@ class Lunar : Source() {
         if (!needsEnrichment) return episodes
 
         return runCatching {
-            val anilistId = extractAnilistId(anime.url)
             val metadataMap = metadataFetcher.fetch(
                 malId = "",
                 animeTitle = anime.title,
-                anilistId = anilistId?.toString().orEmpty(),
                 fallbackThumbnailUrl = anime.thumbnail_url,
             )
             if (metadataMap.isEmpty()) return episodes
@@ -835,7 +833,7 @@ class Lunar : Source() {
                     Track(subUrl, label)
                 }
 
-                val referer = sourceData.headers["Referer"] ?: sourceData.headers["referer"]
+                val referer = sourceData.headers["Referer"] ?: sourceData.headers["referer"] ?: ""
 
                 for (src in sourceData.sources) {
                     val rawUrl = src.url?.takeIf { it.isNotBlank() } ?: continue
