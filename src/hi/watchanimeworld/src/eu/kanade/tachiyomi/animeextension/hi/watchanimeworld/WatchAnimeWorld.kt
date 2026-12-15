@@ -78,9 +78,11 @@ abstract class WatchAnimeWorld :
 
     // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/?post_type=anime&order=popular&page=$page", headers)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(GET("$baseUrl/?post_type=anime&order=popular&page=$page", headers)).execute().use(::parseAnimeListing)
+    }
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun parseAnimeListing(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animeList = document.select("div.listupd article, div.bsx, .listupd .bsx, div.items article, article.post").map { element ->
             parseAnimeFromElement(element)
@@ -100,9 +102,9 @@ abstract class WatchAnimeWorld :
 
     // ============================== Latest ================================
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/?post_type=anime&order=update&page=$page", headers)
-
-    override fun latestUpdatesParse(response: Response): AnimesPage = popularAnimeParse(response)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(GET("$baseUrl/?post_type=anime&order=update&page=$page", headers)).execute().use(::parseAnimeListing)
+    }
 
     // =========================== Anime Details & Episodes ============================
 
@@ -188,7 +190,11 @@ abstract class WatchAnimeWorld :
 
     // =============================== Search ===============================
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = if (query.isNotBlank()) {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(buildSearchAnimeRequest(page, query, filters)).execute().use(::parseAnimeListing)
+    }
+
+    private fun buildSearchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = if (query.isNotBlank()) {
         GET("$baseUrl/page/$page/?s=$query", headers)
     } else {
         val language = filters.filterIsInstance<LanguageFilter>().firstOrNull()?.getSelectedValue() ?: ""
@@ -222,8 +228,6 @@ abstract class WatchAnimeWorld :
             GET(urlBuilder.build().toString(), headers)
         }
     }
-
-    override fun searchAnimeParse(response: Response): AnimesPage = popularAnimeParse(response)
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
         AnimeFilter.Header("Filters are ignored on text search"),

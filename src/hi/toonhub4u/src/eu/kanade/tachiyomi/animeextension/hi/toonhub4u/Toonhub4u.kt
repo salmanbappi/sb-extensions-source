@@ -61,9 +61,13 @@ abstract class Toonhub4u :
 
     private val m3u8Integration by lazy { M3u8Integration(client) }
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/home/page/$page/", headers)
+    private fun buildPopularAnimeRequest(page: Int): Request = GET("$baseUrl/home/page/$page/", headers)
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(buildPopularAnimeRequest(page)).execute().use(::parsePopularAnime)
+    }
+
+    private fun parsePopularAnime(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animeList = document.select("li.post-item").mapNotNull { element ->
             try {
@@ -91,10 +95,13 @@ abstract class Toonhub4u :
         return AnimesPage(animeList, hasNextPage)
     }
 
-    override fun latestUpdatesRequest(page: Int): Request = popularAnimeRequest(page)
-    override fun latestUpdatesParse(response: Response): AnimesPage = popularAnimeParse(response)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = getPopularAnime(page)
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = if (query.isNotBlank()) {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(buildSearchAnimeRequest(page, query, filters)).execute().use(::parsePopularAnime)
+    }
+
+    private fun buildSearchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = if (query.isNotBlank()) {
         GET("$baseUrl/page/$page/?s=$query", headers)
     } else {
         var path = ""
@@ -144,8 +151,6 @@ abstract class Toonhub4u :
             GET("$baseUrl/page/$page/", headers)
         }
     }
-
-    override fun searchAnimeParse(response: Response): AnimesPage = popularAnimeParse(response)
 
     override suspend fun fetchAnimeUpdate(
         anime: SAnime,

@@ -55,17 +55,25 @@ abstract class AniNeko :
 
     // ============================== Popular / Latest ==============================
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/browser?page=$page", headers)
+    private fun buildPopularAnimeRequest(page: Int): Request = GET("$baseUrl/browser?page=$page", headers)
 
-    override fun popularAnimeParse(response: Response): AnimesPage = searchAnimeParse(response)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(buildPopularAnimeRequest(page)).execute().use(::parseSearchAnime)
+    }
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/browser?sort=recently_updated&page=$page", headers)
+    private fun buildLatestUpdatesRequest(page: Int): Request = GET("$baseUrl/browser?sort=recently_updated&page=$page", headers)
 
-    override fun latestUpdatesParse(response: Response): AnimesPage = searchAnimeParse(response)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(buildLatestUpdatesRequest(page)).execute().use(::parseSearchAnime)
+    }
 
     // ============================== Search ==============================
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(buildSearchAnimeRequest(page, query, filters)).execute().use(::parseSearchAnime)
+    }
+
+    private fun buildSearchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val urlBuilder = "$baseUrl/browser".toHttpUrl().newBuilder()
         urlBuilder.addQueryParameter("page", page.toString())
 
@@ -118,7 +126,7 @@ abstract class AniNeko :
         return GET(urlBuilder.build(), headers)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private fun parseSearchAnime(response: Response): AnimesPage {
         val document = response.useAsJsoup()
         val cards = document.select("article.nv-anime-card.nv-browse-card")
 

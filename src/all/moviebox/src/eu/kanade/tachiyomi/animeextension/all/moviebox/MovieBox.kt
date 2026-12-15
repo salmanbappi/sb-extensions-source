@@ -13,6 +13,7 @@ import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
@@ -21,7 +22,12 @@ import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.lib.episodemetadatafetcher.EpisodeMetadataFetcher
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
-import extensions.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.injectLazy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,22 +53,21 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okio.Buffer
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
-class MovieBox : Source() {
+@Source
+abstract class MovieBox :
+    AniSource(),
+    ConfigurableAnimeSource {
 
-    override val name = "MovieBox"
-    override val baseUrl = "https://moviebox.ph"
-    override val lang = "all"
     override val supportsLatest = false
-    override val id: Long = 3508466391484419848L
+
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
 
     private val m3u8Integration by lazy { M3u8Integration(client) }
 
@@ -93,23 +98,15 @@ class MovieBox : Source() {
     private val videoListCache = ConcurrentHashMap<String, Pair<Long, List<Video>>>()
     private val detailPathCache = ConcurrentHashMap<String, String>()
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> = withContext(Dispatchers.IO) {
-        val episodeUrl = episode.url
-        val parts = episodeUrl.split("|")
-        if (parts.size < 4) return@withContext emptyList()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val parts = episode.url.split("|")
+        if (parts.size < 4) return emptyList()
 
         val se = parts[0]
         val ep = parts[1]
         val idsString = parts[2]
         val mainDetailPath = parts[3]
-
-        val enableDash = preferences.getBoolean(PREF_ENABLE_DASH_KEY, PREF_ENABLE_DASH_DEFAULT)
         val excluded = preferences.getStringSet(PREF_AUDIO_EXCLUDE_KEY, emptySet()) ?: emptySet()
-        val cacheKey = "$se|$ep|$mainDetailPath|$enableDash|${excluded.sorted().joinToString(",")}"
-        val cached = videoListCache[cacheKey]
-        if (cached != null && System.currentTimeMillis() - cached.first < 15 * 60 * 1000L && cached.second.isNotEmpty()) {
-            return@withContext cached.second.sortVideos()
-        }
 
         val subjectIds = idsString.split("~~").mapIndexedNotNull { index, item ->
             val p = item.split(":", limit = 2)
@@ -134,12 +131,34 @@ class MovieBox : Source() {
             excluded.any { pref -> matchesLanguage(sub.second, pref) }
         }.ifEmpty { subjectIds }
 
-        val videos = activeSubjects.map { (sid, lang, dp) ->
-            async {
-                fetchVideosForSubject(sid, lang, se, ep, dp)
-            }
-        }.awaitAll().flatten()
+        val preferredAudio = preferences.getString(PREF_AUDIO_KEY, PREF_AUDIO_DEFAULT) ?: PREF_AUDIO_DEFAULT
+        return activeSubjects.sortedByDescending { matchesLanguage(it.second, preferredAudio) }.map { (sid, lang, dp) ->
+            Hoster(
+                hosterName = lang.ifBlank { "MovieBox" },
+                hosterUrl = "$se|$ep|$sid|$lang|$dp|$mainDetailPath",
+            )
+        }
+    }
 
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
+        val parts = hoster.hosterUrl.split("|", limit = 6)
+        if (parts.size < 6) return@withContext emptyList()
+
+        val se = parts[0]
+        val ep = parts[1]
+        val sid = parts[2]
+        val lang = parts[3]
+        val dp = parts[4]
+        val mainDetailPath = parts[5]
+
+        val enableDash = preferences.getBoolean(PREF_ENABLE_DASH_KEY, PREF_ENABLE_DASH_DEFAULT)
+        val cacheKey = "$se|$ep|$sid|$lang|$mainDetailPath|$enableDash"
+        val cached = videoListCache[cacheKey]
+        if (cached != null && System.currentTimeMillis() - cached.first < 15 * 60 * 1000L && cached.second.isNotEmpty()) {
+            return@withContext cached.second.sortVideos()
+        }
+
+        val videos = fetchVideosForSubject(sid, lang, se, ep, dp)
         val sorted = videos.sortVideos()
         val processed = m3u8Integration.processVideoList(sorted)
         if (processed.isNotEmpty()) {
@@ -147,7 +166,7 @@ class MovieBox : Source() {
             val nextEpNum = ep.toIntOrNull()?.plus(1)
             if (nextEpNum != null && se.toIntOrNull() != null) {
                 CoroutineScope(Dispatchers.IO).launch {
-                    prefetchEpisodeVideos(activeSubjects, se, nextEpNum.toString(), mainDetailPath)
+                    prefetchEpisodeVideos(listOf(Triple(sid, lang, dp)), se, nextEpNum.toString(), mainDetailPath)
                 }
             }
         }
@@ -520,7 +539,16 @@ class MovieBox : Source() {
     // Uses the discovery/filter endpoint (paged, ~1M catalog) instead of the
     // ranking list, whose fixed ~52 entries made the catalogue stop scrolling
     // after three pages. Same request shape as the default browse filters.
-    override fun popularAnimeRequest(page: Int): Request {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(buildPopularAnimeRequest(page)).execute().use(::parseListingResponse)
+    }
+
+    private fun parseListingResponse(response: Response): AnimesPage {
+        val data = parseDataObject(response) ?: return AnimesPage(emptyList(), false)
+        return parseSubjectListPage(data)
+    }
+
+    private fun buildPopularAnimeRequest(page: Int): Request {
         val host = getPreferredHost()
         val path = if (isMobileApi(host)) "/wefeed-mobile-bff/subject-api/list" else "/wefeed-h5api-bff/subject/filter"
         val url = "$host$path"
@@ -541,13 +569,12 @@ class MovieBox : Source() {
         return POST(url, getApiHeaders(url, "POST", bodyData), body)
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
-        val data = parseDataObject(response) ?: return AnimesPage(emptyList(), false)
-        return parseSubjectListPage(data)
+    // Search & Filters
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(buildSearchAnimeRequest(page, query, filters)).execute().use(::parseListingResponse)
     }
 
-    // Search & Filters
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun buildSearchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val host = getPreferredHost()
         val isMobile = isMobileApi(host)
 
@@ -597,11 +624,6 @@ class MovieBox : Source() {
         return POST(url, getApiHeaders(url, "POST", bodyData), body)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
-        val data = parseDataObject(response) ?: return AnimesPage(emptyList(), false)
-        return parseSubjectListPage(data)
-    }
-
     /**
      * Extracts the response's "data" object, transparently retrying through the
      * other API hosts when the preferred one answered with something that is
@@ -630,58 +652,82 @@ class MovieBox : Source() {
         }
     }
 
-    // Details
-    override fun animeDetailsRequest(anime: SAnime): Request {
-        val id = anime.url.substringAfterLast("/").substringBefore("|")
+    // Details & Episodes
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = withContext(Dispatchers.IO) {
+        if (!fetchDetails && !fetchEpisodes) {
+            return@withContext SAnimeUpdate(anime, episodes)
+        }
+
+        val rawSegment = anime.url.substringAfterLast("/")
+        val id = rawSegment.substringBefore("|")
+        val detailFallback = rawSegment.substringAfter("|", "")
         val host = getPreferredHost()
         val path = if (isMobileApi(host)) "/wefeed-mobile-bff/subject-api/get" else "/wefeed-h5api-bff/detail"
         val param = if (id.all { it.isDigit() }) "subjectId" else "detailPath"
         val url = "$host$path?$param=$id"
-        return GET(url, getApiHeaders(url, isDetails = true))
-    }
 
-    override fun animeDetailsParse(response: Response): SAnime {
-        val xUser = response.header("x-user")
-        var token = xUser?.let { runCatching { json.parseToJsonElement(it).obj?.get("token")?.str }.getOrNull() }
-        saveToken(token)
+        val response = client.newCall(GET(url, getApiHeaders(url, isDetails = true))).execute()
+        val (xUser, respUrl, body) = response.use { resp ->
+            Triple(resp.header("x-user"), resp.request.url.toString(), resp.body.string())
+        }
 
-        val id = response.request.url.queryParameter("subjectId") ?: response.request.url.toString().substringAfterLast("/")
+        val headerToken = xUser?.let { runCatching { json.parseToJsonElement(it).obj?.get("token")?.str }.getOrNull() }
+        saveToken(headerToken)
+
         val cached = getCachedDetails(id)
-        val body = if (cached == null) response.body.string() else ""
+        var fetchedToken = headerToken
         val jsonRes = cached ?: if (!body.trim().startsWith("{")) {
-            val result = safeGetJsonWithHeaders("/wefeed-mobile-bff/subject-api/get?subjectId=$id", isDetails = true)
-            token = result?.second?.get("x-user")?.let { runCatching { json.parseToJsonElement(it).obj?.get("token")?.str }.getOrNull() }
-            saveToken(token)
+            val result = safeGetJsonWithHeaders("/wefeed-mobile-bff/subject-api/get?subjectId=$id", token = headerToken, isDetails = true)
+            result?.second?.get("x-user")
+                ?.let { runCatching { json.parseToJsonElement(it).obj?.get("token")?.str }.getOrNull() }
+                ?.also { fetchedToken = it; saveToken(it) }
             result?.first
         } else {
-            json.parseToJsonElement(body)
+            json.parseToJsonElement(body).also { putCachedDetails(id, it) }
         }
 
-        if (jsonRes != null) {
-            putCachedDetails(id, jsonRes)
+        val updatedAnime = if (fetchDetails) {
+            val data = jsonRes?.obj?.get("data")?.obj ?: throw Exception("Details not found")
+            val subject = data["subject"]?.obj ?: data
+            val sid = subject["subjectId"]?.str ?: data["subjectId"]?.str ?: id
+            val dp = subject["detailPath"]?.str
+                ?: subject["detailUrl"]?.str?.substringAfterLast("/")?.substringBefore("?")
+                ?: data["detailPath"]?.str
+                ?: data["detailUrl"]?.str?.substringAfterLast("/")?.substringBefore("?")
+                ?: ""
+
+            SAnime.create().apply {
+                title = subject["title"]?.str ?: anime.title
+                description = subject["description"]?.str
+                genre = subject["genre"]?.str
+                author = subject["countryName"]?.str
+                this.url = if (dp.isNotBlank()) "/movies/$sid|$dp" else "/movies/$sid"
+                status = SAnime.UNKNOWN
+                initialized = true
+            }
+        } else {
+            anime
         }
 
-        val data = jsonRes?.obj?.get("data")?.obj ?: throw Exception("Details not found")
-        val subject = data["subject"]?.obj ?: data
-        val sid = subject["subjectId"]?.str ?: data["subjectId"]?.str ?: id
-        val dp = subject["detailPath"]?.str
-            ?: subject["detailUrl"]?.str?.substringAfterLast("/")?.substringBefore("?")
-            ?: data["detailPath"]?.str
-            ?: data["detailUrl"]?.str?.substringAfterLast("/")?.substringBefore("?")
-            ?: ""
-
-        return SAnime.create().apply {
-            title = subject["title"]?.str ?: ""
-            description = subject["description"]?.str
-            genre = subject["genre"]?.str
-            author = subject["countryName"]?.str
-            url = if (dp.isNotBlank()) "/movies/$sid|$dp" else "/movies/$sid"
-            status = SAnime.UNKNOWN
-            initialized = true
+        val updatedEpisodes = if (fetchEpisodes) {
+            val parsed = parseEpisodeListFromJson(jsonRes, id, detailFallback, fetchedToken)
+            enrichEpisodes(parsed, updatedAnime.title.ifBlank { anime.title })
+        } else {
+            episodes
         }
+
+        SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
-    override fun relatedAnimeListRequest(anime: SAnime): Request {
+    override val hasRelatedAnime = true
+    override val relatedAnimeBySearch = false
+
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = withContext(Dispatchers.IO) {
         val id = anime.url.substringAfterLast("/").substringBefore("|")
         val subDomain = "https://movie-box.co"
         val url = "$subDomain/wefeed-h5api-bff/subject/detail-rec?subjectId=$id&page=1&perPage=12"
@@ -692,24 +738,18 @@ class MovieBox : Source() {
             .add("x-client-info", """{"timezone":"Asia/Calcutta"}""")
             .add("x-request-lang", "en")
             .build()
-        return GET(url, h5Headers)
-    }
-
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
-        val currentId = response.request.url.queryParameter("subjectId")
-        val data = parseDataObject(response) ?: return emptyList()
-        return parseSubjectListPage(data).animes.filterNot {
-            currentId != null && it.url.substringAfterLast("/").substringBefore("|") == currentId
+        val related = client.newCall(GET(url, h5Headers)).execute().use { response ->
+            val currentId = response.request.url.queryParameter("subjectId")
+            val data = parseDataObject(response) ?: return@use emptyList()
+            parseSubjectListPage(data).animes.filterNot {
+                currentId != null && it.url.substringAfterLast("/").substringBefore("|") == currentId
+            }
         }
+        listOfNotNull(related.takeIf { it.isNotEmpty() }?.let { Related("Recommended", it) })
     }
 
-    override fun episodeListRequest(anime: SAnime): Request = animeDetailsRequest(anime)
-
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val episodes = super.getEpisodeList(anime)
+    private suspend fun enrichEpisodes(episodes: List<SEpisode>, showTitle: String): List<SEpisode> {
         val showThumbnails = preferences.getBoolean(PREF_THUMBNAILS_KEY, PREF_THUMBNAILS_DEFAULT)
-        val showTitle = anime.title
-
         if (showTitle.isBlank() || episodes.isEmpty()) return episodes
 
         // 1. Single movie enrichment
@@ -771,32 +811,22 @@ class MovieBox : Source() {
         return episodes
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val xUser = response.header("x-user")
-        val headerToken = xUser?.let { runCatching { json.parseToJsonElement(it).obj?.get("token")?.str }.getOrNull() }
-        saveToken(headerToken)
-        val urlParts = response.request.url.toString().split("|")
-        val token = headerToken ?: (if (urlParts.size > 1) urlParts[1] else null)
-
-        val id = response.request.url.queryParameter("subjectId") ?: response.request.url.toString().substringAfterLast("/")
-        val cached = getCachedDetails(id)
-        val body = if (cached == null) response.body.string() else ""
-        val jsonRes = cached ?: if (!body.trim().startsWith("{")) {
-            safeGetJsonWithHeaders("/wefeed-mobile-bff/subject-api/get?subjectId=$id", token = token, isDetails = true)?.first
-        } else {
-            json.parseToJsonElement(body).also { putCachedDetails(id, it) }
-        }
-
+    private fun parseEpisodeListFromJson(
+        jsonRes: JsonElement?,
+        mainSubjectIdFallback: String,
+        fallbackDp: String,
+        token: String?,
+    ): List<SEpisode> {
         val data = jsonRes?.obj?.get("data")?.obj ?: return emptyList()
         val subjectObj = data["subject"]?.obj ?: data
         val mainSubjectId = subjectObj["subjectId"]?.str
-            ?: data["subjectId"]?.str ?: return emptyList()
-        val fallbackDp = if (urlParts.size > 1 && urlParts[1].isNotBlank() && !urlParts[1].all { it.isDigit() }) urlParts[1] else ""
+            ?: data["subjectId"]?.str ?: mainSubjectIdFallback
+        val dp = fallbackDp.takeIf { it.isNotBlank() && !it.all { c -> c.isDigit() } } ?: ""
         val detailPath = subjectObj["detailPath"]?.str
             ?: subjectObj["detailUrl"]?.str?.substringAfterLast("/")?.substringBefore("?")
             ?: data["detailPath"]?.str
             ?: data["detailUrl"]?.str?.substringAfterLast("/")?.substringBefore("?")
-            ?: fallbackDp
+            ?: dp
 
         if (detailPath.isNotBlank()) {
             detailPathCache[mainSubjectId] = detailPath
@@ -929,10 +959,6 @@ class MovieBox : Source() {
             }
         }
     }
-
-    override fun videoListRequest(episode: SEpisode): Request = throw UnsupportedOperationException("Not used")
-
-    override fun videoListParse(response: Response): List<Video> = throw UnsupportedOperationException("Not used")
 
     private fun getLangSuffix(lang: String): String {
         val cleanLang = when {
@@ -1455,8 +1481,6 @@ class MovieBox : Source() {
             setDefaultValue(PREF_THUMBNAILS_DEFAULT)
         }.also { screen.addPreference(it) }
     }
-    override fun latestUpdatesRequest(page: Int): Request = throw Exception("Not used")
-    override fun latestUpdatesParse(response: Response): AnimesPage = throw Exception("Not used")
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
         SortFilter(),
         TypeFilter(),

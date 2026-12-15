@@ -93,7 +93,11 @@ abstract class Animex :
 
     // ============================== POPULAR / LATEST ==============================
 
-    override fun popularAnimeRequest(page: Int): Request {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(buildPopularAnimeRequest(page)).execute().use(::parseCatalogResponse)
+    }
+
+    private fun buildPopularAnimeRequest(page: Int): Request {
         val queryBody = GraphQLRequest(
             query = """
                 query CatalogAnime(${'$'}filter: AnimeCatalogFilterInput, ${'$'}sort: [AnimeSortInput!], ${'$'}limit: Int, ${'$'}offset: Int) {
@@ -130,9 +134,11 @@ abstract class Animex :
         return POST("https://graphql.animex.one/graphql", headers, body)
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage = searchAnimeParse(response)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(buildLatestUpdatesRequest(page)).execute().use(::parseCatalogResponse)
+    }
 
-    override fun latestUpdatesRequest(page: Int): Request {
+    private fun buildLatestUpdatesRequest(page: Int): Request {
         val queryBody = GraphQLRequest(
             query = """
                 query CatalogAnime(${'$'}filter: AnimeCatalogFilterInput, ${'$'}sort: [AnimeSortInput!], ${'$'}limit: Int, ${'$'}offset: Int) {
@@ -169,11 +175,13 @@ abstract class Animex :
         return POST("https://graphql.animex.one/graphql", headers, body)
     }
 
-    override fun latestUpdatesParse(response: Response): AnimesPage = searchAnimeParse(response)
-
     // ============================== SEARCH / DISCOVERY ==============================
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(buildSearchAnimeRequest(page, query, filters)).execute().use(::parseCatalogResponse)
+    }
+
+    private fun buildSearchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         var selectedSort = listOf(AnimeSortInput("POPULARITY", "DESC"))
         var selectedGenres: List<String>? = null
         var selectedFormats: List<String>? = null
@@ -275,7 +283,7 @@ abstract class Animex :
         return POST("https://graphql.animex.one/graphql", headers, body)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private fun parseCatalogResponse(response: Response): AnimesPage {
         val responseBody = response.body.string()
         val result = json.decodeFromString<CatalogAnimeResponse>(responseBody)
         val animeList = result.data?.catalogAnime?.items?.map { item ->

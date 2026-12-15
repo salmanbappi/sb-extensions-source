@@ -69,7 +69,7 @@ abstract class AllAnime :
 
     // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int): Request {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         val data = buildJsonObject {
             putJsonObject("variables") {
                 put("type", "anime")
@@ -79,10 +79,10 @@ abstract class AllAnime :
             }
             put("query", POPULAR_QUERY)
         }
-        return buildPost(data)
+        client.newCall(buildPost(data)).execute().use { parsePopularAnime(it) }
     }
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun parsePopularAnime(response: Response): AnimesPage {
         val parsed = response.parseAs<PopularResult>()
 
         val animeList = (parsed.data?.queryPopular?.recommendations ?: emptyList()).mapNotNull {
@@ -103,7 +103,7 @@ abstract class AllAnime :
 
     // =============================== Latest ===============================
 
-    override fun latestUpdatesRequest(page: Int): Request {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         val data = buildJsonObject {
             putJsonObject("variables") {
                 putJsonObject("search") {
@@ -117,14 +117,12 @@ abstract class AllAnime :
             }
             put("query", SEARCH_QUERY)
         }
-        return buildPost(data)
+        client.newCall(buildPost(data)).execute().use { parseAnime(it) }
     }
-
-    override fun latestUpdatesParse(response: Response): AnimesPage = parseAnime(response)
 
     // =============================== Search ===============================
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
         val filters = AllAnimeFilters.getSearchParameters(filters)
 
         val data = buildJsonObject {
@@ -149,10 +147,8 @@ abstract class AllAnime :
             }
             put("query", SEARCH_QUERY)
         }
-        return buildPost(data)
+        client.newCall(buildPost(data)).execute().use { parseAnime(it) }
     }
-
-    override fun searchAnimeParse(response: Response): AnimesPage = parseAnime(response)
 
     override val hasRelatedAnime = true
     override val relatedAnimeBySearch = false

@@ -108,9 +108,11 @@ abstract class AV1Encodes :
     // POPULAR
     // ══════════════════════════════════════════════════════════════════════════
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/anime?page=$page", headers)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(GET("$baseUrl/anime?page=$page", headers)).execute().use(::parsePopularAnime)
+    }
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun parsePopularAnime(response: Response): AnimesPage {
         val doc = response.useAsJsoup()
         val path = response.request.url.encodedPath
         return if (path == "/" || path.isBlank()) {
@@ -254,15 +256,19 @@ abstract class AV1Encodes :
     // LATEST
     // ══════════════════════════════════════════════════════════════════════════
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/airing/sub", headers)
-
-    override fun latestUpdatesParse(response: Response): AnimesPage = parseCardList(response.useAsJsoup())
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(GET("$baseUrl/airing/sub", headers)).execute().use { parseCardList(it.useAsJsoup()) }
+    }
 
     // ══════════════════════════════════════════════════════════════════════════
     // SEARCH
     // ══════════════════════════════════════════════════════════════════════════
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(buildSearchAnimeRequest(page, query, filters)).execute().use(::parseSearchAnime)
+    }
+
+    private fun buildSearchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         if (query.isNotBlank()) {
             val url = "$baseUrl/search".toHttpUrl().newBuilder()
                 .addQueryParameter("q", query)
@@ -302,7 +308,7 @@ abstract class AV1Encodes :
         return GET(url.build().toString(), headers)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private fun parseSearchAnime(response: Response): AnimesPage {
         val doc = response.useAsJsoup()
         val url = response.request.url
         val path = url.encodedPath

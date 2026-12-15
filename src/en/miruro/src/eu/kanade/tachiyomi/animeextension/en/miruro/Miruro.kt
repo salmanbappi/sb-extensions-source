@@ -13,8 +13,10 @@ import aniyomi.lib.anilib.MediaTitle
 import aniyomi.lib.anilib.StudioEdge
 import aniyomi.lib.anilib.StudioNode
 import aniyomi.lib.anilib.buildDescription
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -23,13 +25,18 @@ import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import extensions.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.LazyMutable
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSwitchPreference
 import keiyoushi.utils.decodeHex
 import keiyoushi.utils.delegate
 import keiyoushi.utils.getListPreference
+import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +48,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
@@ -55,13 +63,14 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.seconds
 
-class Miruro : Source() {
-
-    override val name = "Miruro.tv"
-
-    override val lang = "en"
+@Source
+abstract class Miruro :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
+
+    private val preferences by getPreferencesLazy()
 
     // [preferences] and [handler] are supplied by `keiyoushi.utils.Source`.
 
@@ -103,10 +112,7 @@ class Miruro : Source() {
     private val SharedPreferences.fillerMarkMixed by preferences.delegate(PREF_FILLER_MARK_MIXED_KEY, PREF_FILLER_MARK_MIXED_DEFAULT)
     private val SharedPreferences.includeNSFW by preferences.delegate(PREF_INCLUDE_NSFW_KEY, PREF_INCLUDE_NSFW_DEFAULT)
 
-    override val client: OkHttpClient =
-        super.client.newBuilder()
-            .addNetworkInterceptor(MiruroBrowserFingerprintInterceptor())
-            .build()
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addNetworkInterceptor(MiruroBrowserFingerprintInterceptor())
 
     private val extractor by lazy {
         MiruroExtractor(
@@ -970,10 +976,6 @@ class Miruro : Source() {
         return AnimesPage(mediaList.map { animeFromMediaSnapshot(it) }, hasNextPage)
     }
 
-    override fun popularAnimeRequest(page: Int): Request = throw UnsupportedOperationException("Use getPopularAnime")
-
-    override fun popularAnimeParse(response: Response): AnimesPage = throw UnsupportedOperationException("Use getPopularAnime")
-
     // ============================== Latest ===============================
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
@@ -987,10 +989,6 @@ class Miruro : Source() {
         val hasNextPage = pageInfo?.hasNextPage ?: (mediaList.size >= perPage)
         return AnimesPage(mediaList.map { animeFromMediaSnapshot(it) }, hasNextPage)
     }
-
-    override fun latestUpdatesRequest(page: Int): Request = throw UnsupportedOperationException("Use getLatestUpdates")
-
-    override fun latestUpdatesParse(response: Response): AnimesPage = throw UnsupportedOperationException("Use getLatestUpdates")
 
     // ============================== Search ===============================
 
@@ -1056,15 +1054,49 @@ class Miruro : Source() {
         return AnimesPage(results.map { animeFromMediaSnapshot(it) }, hasNextPage)
     }
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = throw UnsupportedOperationException("Use getSearchAnime")
+    // ============================== Details & Episodes ===============================
 
-    override fun searchAnimeParse(response: Response): AnimesPage = throw UnsupportedOperationException("Use getSearchAnime")
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = withContext(Dispatchers.IO) {
+        if (isTrialExpired) {
+            return@withContext SAnimeUpdate(
+                anime = if (fetchDetails) trialExpiredAnime() else anime,
+                episodes = if (fetchEpisodes) emptyList() else episodes,
+            )
+        }
+        if (!fetchDetails && !fetchEpisodes) {
+            return@withContext SAnimeUpdate(anime, episodes)
+        }
 
-    // ============================== Details ===============================
+        val detailsDeferred = if (fetchDetails) {
+            async {
+                client.newCall(buildPipeRequest("info/${anime.url}", "GET")).execute().use(::parseAnimeDetailsResponse)
+            }
+        } else {
+            null
+        }
+        val episodesDeferred = if (fetchEpisodes) {
+            async {
+                val anilistId = anime.url.toIntOrNull()
+                    ?: throw IOException("Invalid anime URL: ${anime.url}")
+                val query = buildPipeQuery("anilistId" to anilistId)
+                client.newCall(buildPipeRequest("episodes", "GET", query = query)).execute().use(::parseEpisodeListResponse)
+            }
+        } else {
+            null
+        }
 
-    override fun animeDetailsRequest(anime: SAnime): Request = if (isTrialExpired) GET(EXPIRED_BASE_URL) else buildPipeRequest("info/${anime.url}", "GET")
+        SAnimeUpdate(
+            anime = detailsDeferred?.await() ?: anime,
+            episodes = episodesDeferred?.await() ?: episodes,
+        )
+    }
 
-    override fun animeDetailsParse(response: Response): SAnime {
+    private fun parseAnimeDetailsResponse(response: Response): SAnime {
         if (isTrialExpired) return trialExpiredAnime()
         ensureBaseVisit()
         val json = validateResponse(response).use { extractor.decryptResponse(it) }
@@ -1152,8 +1184,11 @@ class Miruro : Source() {
 
     // ============================== Related Anime ==============================
 
-    override fun relatedAnimeListRequest(anime: SAnime): Request {
-        if (isTrialExpired) return GET(EXPIRED_BASE_URL)
+    override val hasRelatedAnime = true
+    override val relatedAnimeBySearch = false
+
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = withContext(Dispatchers.IO) {
+        if (isTrialExpired) return@withContext emptyList()
         val anilistId = anime.url.toIntOrNull()
             ?: throw IOException("Invalid anime URL: ${anime.url}")
         val payload = JSONObject().apply {
@@ -1186,27 +1221,23 @@ class Miruro : Source() {
                 },
             )
         }.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
-        return POST("https://graphql.anilist.co", headers, payload)
-    }
-
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
-        if (isTrialExpired) return emptyList()
         val edges = runCatching {
-            val root = JSONObject(response.use { it.body.string() })
+            val root = JSONObject(client.newCall(POST("https://graphql.anilist.co", headers, payload)).execute().use { it.body.string() })
             root.optJSONObject("data")
                 ?.optJSONObject("Media")
                 ?.optJSONObject("relations")
                 ?.optJSONArray("edges")
-        }.getOrNull() ?: return emptyList()
+        }.getOrNull() ?: return@withContext emptyList()
 
         val seen = mutableSetOf<Int>()
-        return (0 until edges.length()).mapNotNull { idx ->
+        val related = (0 until edges.length()).mapNotNull { idx ->
             val node = edges.optJSONObject(idx)?.optJSONObject("node") ?: return@mapNotNull null
             if (node.optString("type", "") != "ANIME") return@mapNotNull null
             val id = node.optInt("id", 0)
             if (id <= 0 || !seen.add(id)) return@mapNotNull null
             parseAnimeFromMediaObj(node)
         }
+        listOfNotNull(related.takeIf { it.isNotEmpty() }?.let { Related("Related", it) })
     }
 
     private fun buildFromDto(dto: AnimeMediaDto): SAnime {
@@ -1305,19 +1336,9 @@ class Miruro : Source() {
         }
     }
 
-    // ============================== Episodes ==============================
+    // ============================== Episodes Helper ==============================
 
-    override fun episodeListRequest(anime: SAnime): Request {
-        if (isTrialExpired) return GET(EXPIRED_BASE_URL)
-        val anilistId = anime.url.toIntOrNull()
-            ?: throw IOException("Invalid anime URL: ${anime.url}")
-        val query = buildPipeQuery(
-            "anilistId" to anilistId,
-        )
-        return buildPipeRequest("episodes", "GET", query = query)
-    }
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun parseEpisodeListResponse(response: Response): List<SEpisode> {
         if (isTrialExpired) return emptyList()
         val jsonObj = JSONObject(validateResponse(response).use { extractor.decryptResponse(it) })
 
@@ -1740,96 +1761,91 @@ class Miruro : Source() {
         }
     }
 
-    override fun videoListRequest(episode: SEpisode): Request {
-        if (isTrialExpired) return GET(EXPIRED_BASE_URL)
-        val episodeData = JSONObject(episode.url)
-        val query = buildPipeQuery(
-            "episodeId" to episodeData.getString("episodeId"),
-            "provider" to episodeData.getString("provider"),
-            "category" to episodeData.getString("defaultSubType"),
-            "_ep" to episode.url,
-        )
-        return buildPipeRequest("sources", "GET", query = query)
-    }
-
-    override fun videoListParse(response: Response): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         if (isTrialExpired) return emptyList()
-        val episodeData = extractEpisodeDataFromPipeRequest(response.request.url.toString())
-        val provider = episodeData?.optString("provider", "") ?: ""
-        val subTypesObj = episodeData?.optJSONObject("subTypes")
-        val defaultSubType = episodeData?.optString("defaultSubType", "sub") ?: "sub"
-        val fallbackProvidersObj = episodeData?.optJSONObject("fallbackProviders")
-        val anilistId = episodeData?.optString("anilistId", "") ?: ""
+        val episodeData = JSONObject(episode.url)
+        val primaryProvider = episodeData.optString("provider", "")
+        val primaryEpId = episodeData.optString("episodeId", "")
+        val defaultSubType = episodeData.optString("defaultSubType", "sub")
+        val subTypesObj = episodeData.optJSONObject("subTypes")
+        val fallbackProvidersObj = episodeData.optJSONObject("fallbackProviders")
+        val anilistId = episodeData.optString("anilistId", "")
 
-        val videos = mutableListOf<Video>()
-
-        val primaryEpisodeId = episodeData?.optString("episodeId", "") ?: ""
-        val primaryVideos = extractor.parseStreamsFromResponse(
-            response,
-            defaultSubType,
-            provider,
-            primaryEpisodeId,
-            anilistId,
-        )
-        videos.addAll(primaryVideos)
-
-        if (preferences.includeAllSubTypes && subTypesObj != null && subTypesObj.length() > 1) {
-            val requests = mutableListOf<Pair<String, String>>()
-            for (subTypeKey in subTypesObj.keys()) {
-                if (subTypeKey == defaultSubType) continue
-                val subEpId = subTypesObj.optString(subTypeKey, "")
-                if (subEpId.isEmpty()) continue
-                requests.add(subTypeKey to subEpId)
-            }
-
-            videos.addAll(
-                requests.parallelCatchingFlatMapBlocking { (subTypeKey, subEpId) ->
-                    val query = buildPipeQuery(
-                        "episodeId" to subEpId,
-                        "provider" to provider,
-                        "category" to subTypeKey,
-                    )
-                    client.newCall(buildPipeRequest("sources", "GET", query = query)).execute().use { resp ->
-                        extractor.parseStreamsFromResponse(resp, subTypeKey, provider, subEpId, anilistId)
+        val hosters = mutableListOf<Hoster>()
+        if (primaryProvider.isNotBlank() && primaryEpId.isNotBlank()) {
+            val primarySubTypes = JSONObject().apply {
+                put(defaultSubType, primaryEpId)
+                if (preferences.includeAllSubTypes && subTypesObj != null) {
+                    for (subTypeKey in subTypesObj.keys()) {
+                        val subEpId = subTypesObj.optString(subTypeKey, "")
+                        if (subEpId.isNotEmpty()) put(subTypeKey, subEpId)
                     }
-                },
+                }
+            }
+            hosters.add(
+                Hoster(
+                    hosterName = providerDisplayName(primaryProvider),
+                    hosterUrl = "$primaryProvider|$anilistId|${primarySubTypes}",
+                ),
             )
         }
 
-        if (fallbackProvidersObj != null && fallbackProvidersObj.length() > 0) {
-            val shouldFetchFallbacks = preferences.includeAllProviders || videos.isEmpty()
-            if (shouldFetchFallbacks) {
-                val reason = if (videos.isEmpty()) "primary returned no videos" else "include all providers is enabled"
-                val fallbackResults = fallbackProvidersObj.keys().asSequence().toList().parallelCatchingFlatMapBlocking { fbProvider ->
-                    val fbSubTypes = fallbackProvidersObj.optJSONObject(fbProvider) ?: return@parallelCatchingFlatMapBlocking emptyList()
-                    val fbRequests = mutableListOf<Pair<String, String>>()
-                    for (subTypeKey in fbSubTypes.keys()) {
-                        val fbEpId = fbSubTypes.optString(subTypeKey, "")
-                        if (fbEpId.isEmpty()) continue
-                        fbRequests.add(subTypeKey to fbEpId)
-                    }
-                    fbRequests.parallelCatchingFlatMapBlocking { (subTypeKey, fbEpId) ->
-                        val query = buildPipeQuery(
-                            "episodeId" to fbEpId,
-                            "provider" to fbProvider,
-                            "category" to subTypeKey,
-                        )
-                        try {
-                            client.newCall(buildPipeRequest("sources", "GET", query = query)).execute().use { resp ->
-                                extractor.parseStreamsFromResponse(resp, subTypeKey, fbProvider, fbEpId, anilistId)
-                            }
-                        } catch (e: Exception) {
-                            emptyList()
+        if (fallbackProvidersObj != null) {
+            for (fbProvider in fallbackProvidersObj.keys()) {
+                val fbSubTypes = fallbackProvidersObj.optJSONObject(fbProvider) ?: continue
+                if (fbSubTypes.length() == 0) continue
+                val filteredSubTypes = JSONObject().apply {
+                    if (preferences.includeAllSubTypes) {
+                        for (k in fbSubTypes.keys()) {
+                            val epId = fbSubTypes.optString(k, "")
+                            if (epId.isNotEmpty()) put(k, epId)
                         }
+                    } else {
+                        val preferredEpId = fbSubTypes.optString(defaultSubType, "")
+                            .ifEmpty { fbSubTypes.keys().asSequence().firstOrNull()?.let { fbSubTypes.optString(it, "") } ?: "" }
+                        val key = if (fbSubTypes.has(defaultSubType)) defaultSubType else fbSubTypes.keys().asSequence().firstOrNull()
+                        if (key != null && preferredEpId.isNotEmpty()) put(key, preferredEpId)
                     }
                 }
-                if (fallbackResults.isNotEmpty()) {
-                    videos.addAll(fallbackResults)
+                if (filteredSubTypes.length() > 0) {
+                    hosters.add(
+                        Hoster(
+                            hosterName = providerDisplayName(fbProvider),
+                            hosterUrl = "$fbProvider|$anilistId|$filteredSubTypes",
+                        ),
+                    )
                 }
             }
         }
 
-        return videos
+        val prefProvider = providerDisplayName(preferences.preferredProvider)
+        return hosters.distinctBy { it.hosterName }
+            .sortedByDescending { it.hosterName.equals(prefProvider, ignoreCase = true) }
+    }
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
+        if (isTrialExpired) return@withContext emptyList()
+        val parts = hoster.hosterUrl.split("|", limit = 3)
+        val provider = parts.getOrNull(0) ?: return@withContext emptyList()
+        val anilistId = parts.getOrNull(1) ?: ""
+        val subTypesObj = runCatching { JSONObject(parts.getOrNull(2) ?: "{}") }.getOrNull() ?: return@withContext emptyList()
+
+        val requests = subTypesObj.keys().asSequence().mapNotNull { subTypeKey ->
+            val epId = subTypesObj.optString(subTypeKey, "")
+            if (epId.isEmpty()) null else subTypeKey to epId
+        }.toList()
+
+        val videos = requests.parallelCatchingFlatMap { (subTypeKey, epId) ->
+            val query = buildPipeQuery(
+                "episodeId" to epId,
+                "provider" to provider,
+                "category" to subTypeKey,
+            )
+            client.newCall(buildPipeRequest("sources", "GET", query = query)).execute().use { resp ->
+                extractor.parseStreamsFromResponse(resp, subTypeKey, provider, epId, anilistId)
+            }
+        }
+        videos.sortVideos()
     }
 
     override fun List<Video>.sortVideos(): List<Video> {
