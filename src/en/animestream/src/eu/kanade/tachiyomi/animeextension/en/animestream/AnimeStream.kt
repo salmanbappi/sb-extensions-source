@@ -781,13 +781,15 @@ private class LocalProxyServer(
             .set("Referer", refererUrl)
             .build()
 
-        client.newCall(GET(targetUrl, reqHeaders)).execute().use { response ->
-            if (!response.isSuccessful) {
-                output.write("HTTP/1.1 ${response.code} Error\r\nConnection: close\r\n\r\n".toByteArray())
-                return
-            }
+        val response = client.newCall(GET(targetUrl, reqHeaders)).execute()
+        if (!response.isSuccessful) {
+            output.write("HTTP/1.1 ${response.code} Error\r\nConnection: close\r\n\r\n".toByteArray())
+            response.close()
+            return
+        }
 
-            val content = response.body.string()
+        val content = response.body.string()
+        response.close()
         val lines = content.split(Regex("""\r?\n"""))
         val builder = StringBuilder(content.length * 2)
 
