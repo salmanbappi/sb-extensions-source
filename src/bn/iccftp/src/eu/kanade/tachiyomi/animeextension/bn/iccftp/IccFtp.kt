@@ -14,6 +14,7 @@ import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.source.AniSource
+import keiyoushi.source.CustomUrlPreferences
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.delegate
 import keiyoushi.utils.get
@@ -54,6 +55,12 @@ abstract class IccFtp :
     private val preferences by getPreferencesLazy()
     private val json: Json by injectLazy()
     private var sessionId: String by preferences.delegate("session_id", "")
+
+    init {
+        // The old settings screen saved the mirror under pref_domain. Carry it over before the generated
+        // preference is created, because that resets overrideBaseUrl when no default is stored yet.
+        CustomUrlPreferences.migrate(preferences, LEGACY_DOMAIN_KEY, DEFAULT_BASE_URL)
+    }
 
     private val unsafeTrustManager = object : X509TrustManager {
         override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
@@ -431,4 +438,12 @@ abstract class IccFtp :
     @Serializable data class SearchJsonItem(val id: String? = null, val image: String? = null, val name: String? = null)
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {}
+
+    private companion object {
+        /** Same default as `custom(...)` in build.gradle.kts. */
+        const val DEFAULT_BASE_URL = "http://10.16.100.244"
+
+        /** Key the extension saved the mirror under before it declared a custom base URL. */
+        const val LEGACY_DOMAIN_KEY = "pref_domain"
+    }
 }
