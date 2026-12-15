@@ -6,17 +6,15 @@ plugins {
 
 yuzono {
     name = "AniWave (Unoriginal)"
-    className = "AniWave"
-    versionCode = 26
-    contentWarning = ContentWarning.SAFE
+    versionCode = 27
+    contentWarning = ContentWarning.MIXED
     libVersion = "16"
+    theme = "anikototheme"
 
     source {
         lang = "en"
-        baseUrl = "https://mewcdn.online"
+        baseUrl {
+            mirrors("https://animewave.to")
+        }
     }
-}
-
-dependencies {
-    implementation(project(":lib:playlistutils"))
 }

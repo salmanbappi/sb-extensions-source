@@ -5,15 +5,19 @@ plugins {
 }
 
 yuzono {
-    name = "Oneshows"
-    className = "Oneshows"
-    versionCode = 19
+    name = "1Shows"
+    versionCode = 20
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "en"
-        baseUrl = "https://www.1shows.bz"
+        baseUrl {
+            mirrors(
+                "https://www.1waves.gd",
+                "https://www.1shows.bz",
+            )
+        }
     }
 }
 

@@ -9,6 +9,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -27,11 +28,14 @@ import eu.kanade.tachiyomi.lib.vidmolyextractor.VidMolyExtractor
 import eu.kanade.tachiyomi.lib.voeextractor.VoeExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
-import extensions.utils.Source
-import extensions.utils.UrlUtils
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.UrlUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -40,19 +44,17 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
-class Nepu : Source() {
-
-    override val name = "Nepu"
-
-    override val baseUrl = "https://nepu.io"
-
-    override val lang = "all"
+@Source
+abstract class Nepu :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
@@ -106,36 +108,34 @@ class Nepu : Source() {
         }
     }
 
-    override val id: Long = 5181466391484419855L
-
-    override val client: OkHttpClient by lazy {
-        network.client.newBuilder()
-            .addInterceptor { chain ->
-                val request = chain.request()
-                val builder = request.newBuilder()
-                if (request.url.host.contains("tmdb.org")) {
-                    return@addInterceptor chain.proceed(builder.removeHeader("Referer").build())
-                }
-                if (request.url.host.endsWith("nepu.io")) {
-                    val cookie = getBestCookie()
-                    if (cookie.isNotBlank()) {
-                        builder.header("Cookie", cookie)
-                    }
-                }
-                chain.proceed(builder.build())
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor { chain ->
+        val request = chain.request()
+        val builder = request.newBuilder()
+        if (request.url.host.contains("tmdb.org")) {
+            return@addInterceptor chain.proceed(builder.removeHeader("Referer").build())
+        }
+        val baseHost = baseUrl.toHttpUrlOrNull()?.host ?: "nepu.io"
+        if (request.url.host.endsWith(baseHost)) {
+            val cookie = getBestCookie()
+            if (cookie.isNotBlank()) {
+                builder.header("Cookie", cookie)
             }
-            .addInterceptor(CloudflareInterceptor(network.client, userAgent))
-            .build()
-    }
+        }
+        chain.proceed(builder.build())
+    }.addInterceptor(CloudflareInterceptor(network.client, userAgent))
 
     // ============================== Popular ===============================
 
-    override fun popularAnimeRequest(page: Int): Request {
+    private fun popularAnimeRequest(page: Int): Request {
         val url = "$baseUrl/discovery".toHttpUrl().newBuilder().apply {
             addQueryParameter("filter", "null")
             addQueryParameter("page", page.toString())
         }.build()
         return GET(url, headers)
+    }
+
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(popularAnimeRequest(page)).execute().use { popularAnimeParse(it) }
     }
 
     private fun popularAnimeSelector(): String = ".list-movie, .list-episode"
@@ -155,7 +155,7 @@ class Nepu : Source() {
 
     private fun popularAnimeNextPageSelector(): String? = "ul.pagination a.page-link:contains(Next)"
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularAnimeParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animes = document.select(popularAnimeSelector()).map { popularAnimeFromElement(it) }
         val hasNextPage = document.selectFirst("ul.pagination a.page-link:contains(Next)") != null
@@ -164,7 +164,7 @@ class Nepu : Source() {
 
     // =============================== Latest ===============================
 
-    override fun latestUpdatesRequest(page: Int): Request {
+    private fun latestUpdatesRequest(page: Int): Request {
         val filterJson = JSONObject().apply {
             put("sorting", "newest")
         }
@@ -175,30 +175,17 @@ class Nepu : Source() {
         return GET(url, headers)
     }
 
-    private fun latestUpdatesSelector(): String = popularAnimeSelector()
-
-    private fun latestUpdatesFromElement(element: Element): SAnime = popularAnimeFromElement(element)
-
-    private fun latestUpdatesNextPageSelector(): String? = popularAnimeNextPageSelector()
-
-    override fun latestUpdatesParse(response: Response): AnimesPage = popularAnimeParse(response)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(latestUpdatesRequest(page)).execute().use { popularAnimeParse(it) }
+    }
 
     // =============================== Search ===============================
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request = throw UnsupportedOperationException()
-
-    private fun searchAnimeSelector(): String = popularAnimeSelector()
-
-    private fun searchAnimeFromElement(element: Element): SAnime = popularAnimeFromElement(element)
-
-    private fun searchAnimeNextPageSelector(): String? = popularAnimeNextPageSelector()
-
-    override fun searchAnimeParse(response: Response): AnimesPage = popularAnimeParse(response)
-
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         if (query.isNotEmpty()) {
-            val homeResponse = client.newCall(GET(baseUrl, headers)).execute()
-            val homeDoc = homeResponse.asJsoup()
+            val homeDoc = withContext(Dispatchers.IO) {
+                client.newCall(GET(baseUrl, headers)).execute().use { it.asJsoup() }
+            }
             val token = homeDoc.selectFirst("input[name=_TOKEN]")?.attr("value")
                 ?: throw Exception("Failed to find search token")
 
@@ -216,8 +203,9 @@ class Nepu : Source() {
                 .addHeader("Referer", "$baseUrl/")
                 .build()
 
-            val response = client.newCall(searchRequest).execute()
-            val pageResults = searchAnimeParse(response)
+            val pageResults = withContext(Dispatchers.IO) {
+                client.newCall(searchRequest).execute().use { popularAnimeParse(it) }
+            }
 
             val filteredList = pageResults.animes.sortedByDescending {
                 diceCoefficient(it.title.lowercase(), query.lowercase())
@@ -288,17 +276,37 @@ class Nepu : Source() {
             addQueryParameter("page", page.toString())
         }.build()
 
-        val response = client.newCall(GET(url, headers)).execute()
-        return popularAnimeParse(response)
+        return withContext(Dispatchers.IO) {
+            client.newCall(GET(url, headers)).execute().use { popularAnimeParse(it) }
+        }
     }
 
-    // =========================== Anime Details ============================
+    // =========================== Anime Details & Episodes ============================
 
-    override fun animeDetailsRequest(anime: SAnime): Request = GET(UrlUtils.fixUrl(anime.url, baseUrl), headers)
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) {
+            return SAnimeUpdate(anime, episodes)
+        }
 
-    override fun animeDetailsParse(response: Response): SAnime = animeDetailsParse(response.asJsoup())
+        val pageUrl = UrlUtils.fixUrl(anime.url, baseUrl)
+        val (doc, finalUrl) = withContext(Dispatchers.IO) {
+            client.newCall(GET(pageUrl, headers)).execute().use { response ->
+                val resolvedUrl = response.request.url.toString()
+                response.asJsoup() to resolvedUrl
+            }
+        }
 
-    fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
+        val updatedAnime = if (fetchDetails) animeDetailsParse(doc) else anime
+        val updatedEpisodes = if (fetchEpisodes) episodeListParse(doc, finalUrl) else episodes
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private fun animeDetailsParse(document: Document): SAnime = SAnime.create().apply {
         val sheader = document.selectFirst("div.sheader, div.detail-content, .detail-header, .app-section")
         title = sheader?.selectFirst("div.data > h1, div.caption h1, h1")?.text()
             ?: document.selectFirst("h1.title, .entry-title, .m-title, .jws-post-title, h1")?.text() ?: ""
@@ -311,12 +319,9 @@ class Nepu : Source() {
         thumbnail_url = sheader?.extractImageUrl() ?: document.selectFirst("meta[property='og:image']")?.attr("content") ?: ""
 
         fetch_type = FetchType.Episodes
-        initialized = true
     }
 
     // ============================== Episodes ==============================
-
-    override fun episodeListRequest(anime: SAnime): Request = GET(UrlUtils.fixUrl(anime.url, baseUrl), headers)
 
     private fun episodeListSelector(): String = ".episodes.tab-content a, .tab-pane a, ul.episodios li, .list-episodes a, .ep-item, .episode-item, a[href*='/episode/'], a[href*='/movie/'], a[href*='/show/'], a[href*='/serie/']"
 
@@ -337,9 +342,7 @@ class Nepu : Source() {
         }
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val doc = response.asJsoup()
-        val url = response.request.url.toString()
+    private fun episodeListParse(doc: Document, url: String): List<SEpisode> {
 
         if (url.contains("/movie/")) {
             return listOf(
@@ -463,89 +466,98 @@ class Nepu : Source() {
 
     // ============================ Video Links =============================
 
-    override fun videoListRequest(episode: SEpisode): Request = GET(UrlUtils.fixUrl(episode.url, baseUrl), headers)
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
+        val pageUrl = UrlUtils.fixUrl(episode.url, baseUrl)
+        val document = runCatching {
+            withContext(Dispatchers.IO) {
+                client.newCall(GET(pageUrl, headers)).execute().use { it.asJsoup() }
+            }
+        }.getOrNull() ?: return listOf(
+            Hoster(
+                hosterName = "Nepu",
+                hosterUrl = pageUrl,
+                internalData = "webview|$pageUrl",
+            ),
+        )
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> = listOf(
-        Hoster(
-            hosterName = "Default",
-            hosterUrl = UrlUtils.fixUrl(episode.url, baseUrl),
-        ),
-    )
-
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
-        val episode = SEpisode.create().apply {
-            url = hoster.hosterUrl
+        val hosters = mutableListOf<Hoster>()
+        val seenEmbedIds = HashSet<String>()
+        val embedElements = document.select("a#videoSource, .btn-service, [data-embed], .server, .servers li, .play-server, [data-id]")
+        embedElements.forEach { el ->
+            val embedId = el.attr("data-embed").ifEmpty { el.attr("data-id") }.trim()
+            if (embedId.isNotEmpty() && seenEmbedIds.add(embedId)) {
+                val label = el.text().trim()
+                    .ifEmpty { el.attr("title").trim() }
+                    .ifEmpty { el.attr("data-name").trim() }
+                    .ifEmpty { "Nepu Server ${hosters.size + 1}" }
+                hosters.add(
+                    Hoster(
+                        hosterName = label,
+                        hosterUrl = "$pageUrl#embed=$embedId",
+                        internalData = "embed|$embedId|$pageUrl",
+                    ),
+                )
+            }
         }
-        return getVideoList(episode)
+
+        val seenIframes = HashSet<String>()
+        document.select("div#player iframe, .embed-code iframe, div.source-box iframe, .player-iframe, iframe[src*='embed'], iframe").forEach { iframe ->
+            val rawSrc = iframe.attr("abs:src")
+                .ifEmpty { iframe.attr("src") }
+                .ifEmpty { iframe.attr("abs:data-src") }
+                .ifEmpty { iframe.attr("data-src") }
+            if (rawSrc.isNotBlank() && !rawSrc.contains("index.html") && !rawSrc.startsWith("about:") && !rawSrc.startsWith("javascript:")) {
+                val src = UrlUtils.fixUrl(rawSrc, baseUrl)
+                if (seenIframes.add(src)) {
+                    val hostLabel = src.toHttpUrlOrNull()?.host
+                        ?.removePrefix("www.")
+                        ?.substringBefore(".")
+                        ?.replaceFirstChar { it.uppercase() }
+                        ?.takeIf { it.isNotBlank() }
+                        ?: "Embed ${hosters.size + 1}"
+                    hosters.add(
+                        Hoster(
+                            hosterName = hostLabel,
+                            hosterUrl = src,
+                            internalData = "iframe|$src|$pageUrl",
+                        ),
+                    )
+                }
+            }
+        }
+
+        if (hosters.isEmpty()) {
+            hosters.add(
+                Hoster(
+                    hosterName = "Nepu",
+                    hosterUrl = pageUrl,
+                    internalData = "webview|$pageUrl",
+                ),
+            )
+        }
+
+        return hosters
     }
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
-        val pageUrl = UrlUtils.fixUrl(episode.url, baseUrl)
+    private suspend fun extractFromHostUrl(
+        rawUrl: String,
+        videoHeaders: okhttp3.Headers,
+        fallbackPrefix: String,
+    ): List<Video> = when {
+        rawUrl.contains("dood") -> DoodExtractor(client).videosFromUrl(rawUrl, "DoodStream")
+        rawUrl.contains("filemoon") || rawUrl.contains("fmoon") -> FilemoonExtractor(client).videosFromUrl(rawUrl, "Filemoon", videoHeaders)
+        rawUrl.contains("vidmoly") -> VidMolyExtractor(client, videoHeaders).videosFromUrl(rawUrl, "VidMoly")
+        rawUrl.contains("vidhide") || rawUrl.contains("guccihide") || rawUrl.contains("streamhide") -> VidHideExtractor(client, videoHeaders).videosFromUrl(rawUrl) { "VidHide - $it" }
+        rawUrl.contains("voe") -> VoeExtractor(client, videoHeaders).videosFromUrl(rawUrl, "Voe")
+        rawUrl.contains("streamtape") -> StreamTapeExtractor(client).videosFromUrl(rawUrl, "StreamTape")
+        else -> UniversalExtractor(client).videosFromUrl(rawUrl, videoHeaders, prefix = fallbackPrefix)
+    }
 
-        // 1. Try fast HTTP extraction
-        val directVideos = try {
-            val response = withContext(Dispatchers.IO) {
-                client.newCall(GET(pageUrl, headers)).execute()
-            }
-            extractVideosFromResponse(response)
-        } catch (_: Exception) {
-            emptyList()
-        }
-
-        if (directVideos.isNotEmpty()) {
-            return directVideos
-        }
-
-        // 2. Fallback to WebView interception to solve Cloudflare on /ajax/embed and capture live streams
-        val capturedUrls = withContext(Dispatchers.IO) {
-            extractVideoUrlsViaWebView(pageUrl)
-        }
-
-        val fallbackList = java.util.Collections.synchronizedList(mutableListOf<Video>())
-        for (rawUrl in capturedUrls) {
-            val videoHeaders = buildVideoHeaders(rawUrl, pageUrl)
-            try {
-                when {
-                    rawUrl.contains(".m3u8") || rawUrl.contains(".mp4") || rawUrl.contains("/ajax/hls") || rawUrl.contains("/hls") -> {
-                        val queryT = try {
-                            rawUrl.toHttpUrl().queryParameter("t")
-                        } catch (_: Exception) {
-                            null
-                        }
-                        if (!queryT.isNullOrEmpty()) tToken = queryT
-                        fallbackList.add(Video(videoUrl = rawUrl, videoTitle = "Nepu", headers = videoHeaders))
-                    }
-
-                    rawUrl.contains("dood") -> fallbackList.addAll(DoodExtractor(client).videosFromUrl(rawUrl, "DoodStream"))
-
-                    rawUrl.contains("filemoon") || rawUrl.contains("fmoon") -> fallbackList.addAll(FilemoonExtractor(client).videosFromUrl(rawUrl, "Filemoon", videoHeaders))
-
-                    rawUrl.contains("vidmoly") -> fallbackList.addAll(VidMolyExtractor(client, videoHeaders).videosFromUrl(rawUrl, "VidMoly"))
-
-                    rawUrl.contains("vidhide") || rawUrl.contains("guccihide") || rawUrl.contains("streamhide") -> fallbackList.addAll(VidHideExtractor(client, videoHeaders).videosFromUrl(rawUrl) { "VidHide - $it" })
-
-                    rawUrl.contains("voe") -> fallbackList.addAll(VoeExtractor(client, videoHeaders).videosFromUrl(rawUrl, "Voe"))
-
-                    rawUrl.contains("streamtape") -> fallbackList.addAll(StreamTapeExtractor(client).videosFromUrl(rawUrl, "StreamTape"))
-
-                    else -> {
-                        val extracted = UniversalExtractor(client).videosFromUrl(rawUrl, videoHeaders, prefix = "Nepu")
-                        if (extracted.isNotEmpty()) fallbackList.addAll(extracted)
-                    }
-                }
-            } catch (_: Exception) {}
-        }
-
-        // 3. Fallback to UniversalExtractor on pageUrl if still empty
-        if (fallbackList.isEmpty()) {
-            try {
-                val extracted = UniversalExtractor(client).videosFromUrl(pageUrl, buildVideoHeaders(pageUrl, pageUrl), prefix = "Nepu")
-                if (extracted.isNotEmpty()) fallbackList.addAll(extracted)
-            } catch (_: Exception) {}
-        }
-
-        return fallbackList.filter { !it.videoUrl.isNullOrBlank() }.distinctBy { it.videoUrl }.map { video ->
-            val videoUrl = video.videoUrl!!
+    private fun proxyNepuVideos(videos: List<Video>): List<Video> = videos
+        .filter { it.videoUrl.isNotBlank() }
+        .distinctBy { it.videoUrl }
+        .map { video ->
+            val videoUrl = video.videoUrl
             val needsProxy = videoUrl.contains("nepu.io") || videoUrl.contains("vr-cdn.com") || videoUrl.contains("/_nepu_hls/") || videoUrl.contains("/ajax/hls")
             if (needsProxy) {
                 val proxiedUrl = getProxyUrl(videoUrl, video.headers)
@@ -559,6 +571,157 @@ class Nepu : Source() {
                 video
             }
         }
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        val parts = hoster.internalData.split("|")
+        val mode = parts.getOrNull(0).orEmpty()
+        val target = parts.getOrNull(1).orEmpty()
+        val pageUrl = parts.getOrNull(2).orEmpty().ifEmpty {
+            UrlUtils.fixUrl(hoster.hosterUrl.substringBefore("#"), baseUrl)
+        }
+
+        val directVideos = when (mode) {
+            "embed" -> extractVideosForEmbed(target, pageUrl)
+            "iframe" -> extractVideosForIframe(target)
+            "webview" -> emptyList()
+            else -> runCatching {
+                withContext(Dispatchers.IO) {
+                    client.newCall(GET(pageUrl, headers)).execute().use { extractVideosFromResponse(it) }
+                }
+            }.getOrDefault(emptyList())
+        }
+
+        if (directVideos.isNotEmpty()) {
+            return directVideos
+        }
+
+        // Fallback to WebView interception to solve Cloudflare on /ajax/embed and capture live streams
+        val capturedUrls = withContext(Dispatchers.IO) {
+            extractVideoUrlsViaWebView(pageUrl)
+        }
+
+        val fallbackList = java.util.Collections.synchronizedList(mutableListOf<Video>())
+        for (rawUrl in capturedUrls) {
+            val videoHeaders = buildVideoHeaders(rawUrl, pageUrl)
+            try {
+                if (rawUrl.contains(".m3u8") || rawUrl.contains(".mp4") || rawUrl.contains("/ajax/hls") || rawUrl.contains("/hls")) {
+                    val queryT = try {
+                        rawUrl.toHttpUrl().queryParameter("t")
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (!queryT.isNullOrEmpty()) tToken = queryT
+                    fallbackList.add(Video(videoUrl = rawUrl, videoTitle = "Nepu", headers = videoHeaders))
+                } else {
+                    val extracted = extractFromHostUrl(rawUrl, videoHeaders, "Nepu")
+                    if (extracted.isNotEmpty()) fallbackList.addAll(extracted)
+                }
+            } catch (_: Exception) {}
+        }
+
+        // Fallback to UniversalExtractor on pageUrl if still empty
+        if (fallbackList.isEmpty()) {
+            try {
+                val extracted = UniversalExtractor(client).videosFromUrl(pageUrl, buildVideoHeaders(pageUrl, pageUrl), prefix = "Nepu")
+                if (extracted.isNotEmpty()) fallbackList.addAll(extracted)
+            } catch (_: Exception) {}
+        }
+
+        return proxyNepuVideos(fallbackList)
+    }
+
+    private suspend fun extractVideosForEmbed(embedId: String, pageUrl: String): List<Video> {
+        val videoList = mutableListOf<Video>()
+        try {
+            val postBody = okhttp3.FormBody.Builder()
+                .add("id", embedId)
+                .build()
+
+            val postHeaders = headers.newBuilder()
+                .set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+                .set("X-Requested-With", "XMLHttpRequest")
+                .set("Referer", pageUrl)
+                .set("Origin", baseUrl)
+                .build()
+
+            val postRequest = Request.Builder()
+                .url("$baseUrl/ajax/embed")
+                .post(postBody)
+                .headers(postHeaders)
+                .build()
+
+            val responseBody = withContext(Dispatchers.IO) {
+                var embedResponse = client.newCall(postRequest).execute()
+                if (embedResponse.code == 403) {
+                    embedResponse.close()
+                    solveCloudflare(pageUrl)
+                    embedResponse = client.newCall(postRequest).execute()
+                }
+                embedResponse.use { it.body.string() }
+            }
+
+            val servedUrlRegex = Regex("""(?:var|let|const)\s+(?:relayManifestUrl|servedUrl|plainManifestUrl|opaqueManifestUrl|manifestUrl)\s*=\s*["']([^"']+)["']""")
+            var rawServedUrl = servedUrlRegex.find(responseBody)?.groupValues?.get(1)
+
+            if (rawServedUrl.isNullOrEmpty()) {
+                rawServedUrl = Regex("""["']?(?:file|embed_url|link|url)["']?\s*:\s*["']([^"']+)["']""").find(responseBody)?.groupValues?.get(1)
+            }
+
+            if (rawServedUrl.isNullOrEmpty()) {
+                val fileVarMatch = Regex("""file\s*:\s*\[\s*\{\s*["']?file["']?\s*:\s*([a-zA-Z0-9_$]+)""").find(responseBody)
+                if (fileVarMatch != null) {
+                    val varName = fileVarMatch.groupValues[1]
+                    val varValMatch = Regex("""(?:var|let|const)\s+$varName\s*=\s*["']([^"']+)["']""").find(responseBody)
+                    rawServedUrl = varValMatch?.groupValues?.get(1)
+                }
+            }
+
+            if (rawServedUrl.isNullOrEmpty()) {
+                val embedDoc = org.jsoup.Jsoup.parse(responseBody, pageUrl)
+                rawServedUrl = embedDoc.selectFirst("iframe")?.attr("abs:src")
+                    ?.ifEmpty { embedDoc.selectFirst("iframe")?.attr("src") }
+                    ?: embedDoc.selectFirst("video source")?.attr("abs:src")
+                    ?: embedDoc.selectFirst("video source")?.attr("src")
+            }
+
+            if (!rawServedUrl.isNullOrEmpty()) {
+                val cleanUrl = rawServedUrl.replace("\\u0026", "&").replace("\\/", "/").trim()
+                val servedUrl = UrlUtils.fixUrl(cleanUrl, baseUrl)
+
+                val matchFilename = Regex("""var hlsFileName\s*=\s*"([^"]+)"""").find(responseBody)
+                val matchNonce = Regex("""var playerNonce\s*=\s*"([^"]+)"""").find(responseBody)
+
+                if (matchFilename != null) hlsFile = matchFilename.groupValues[1]
+                if (matchNonce != null) playerNonce = matchNonce.groupValues[1]
+                val queryT = try {
+                    servedUrl.toHttpUrl().queryParameter("t")
+                } catch (_: Exception) {
+                    null
+                }
+                if (!queryT.isNullOrEmpty()) tToken = queryT
+
+                val videoHeaders = buildVideoHeaders(servedUrl, pageUrl)
+                if (servedUrl.contains(".m3u8") || servedUrl.contains(".mp4") || servedUrl.contains("/ajax/hls") || servedUrl.contains("/hls")) {
+                    videoList.add(Video(videoUrl = servedUrl, videoTitle = "Nepu", headers = videoHeaders))
+                } else {
+                    videoList.addAll(extractFromHostUrl(servedUrl, videoHeaders, "Nepu"))
+                }
+            }
+        } catch (_: Exception) {}
+        return proxyNepuVideos(videoList)
+    }
+
+    private suspend fun extractVideosForIframe(src: String): List<Video> {
+        val videoList = mutableListOf<Video>()
+        val videoHeaders = buildVideoHeaders(src, src)
+        if (src.contains(".mp4") || src.contains(".m3u8")) {
+            videoList.add(Video(videoUrl = src, videoTitle = "Video", headers = videoHeaders))
+        } else {
+            try {
+                videoList.addAll(extractFromHostUrl(src, videoHeaders, "Video"))
+            } catch (_: Exception) {}
+        }
+        return proxyNepuVideos(videoList)
     }
 
     private val videoUrlPatterns = listOf(
@@ -743,8 +906,6 @@ class Nepu : Source() {
         return capturedUrls.distinct()
     }
 
-    override fun videoListParse(response: Response): List<Video> = throw UnsupportedOperationException()
-
     private suspend fun extractVideosFromResponse(response: Response): List<Video> {
         val videoList = java.util.Collections.synchronizedList(mutableListOf<Video>())
         val pageUrl = response.request.url.toString()
@@ -757,97 +918,7 @@ class Nepu : Source() {
         }.distinct()
 
         for (embedId in embedIds) {
-            try {
-                val postBody = okhttp3.FormBody.Builder()
-                    .add("id", embedId)
-                    .build()
-
-                val postHeaders = headers.newBuilder()
-                    .set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-                    .set("X-Requested-With", "XMLHttpRequest")
-                    .set("Referer", pageUrl)
-                    .set("Origin", baseUrl)
-                    .build()
-
-                val postRequest = Request.Builder()
-                    .url("$baseUrl/ajax/embed")
-                    .post(postBody)
-                    .headers(postHeaders)
-                    .build()
-
-                var embedResponse = withContext(Dispatchers.IO) { client.newCall(postRequest).execute() }
-                if (embedResponse.code == 403) {
-                    embedResponse.close()
-                    solveCloudflare(pageUrl)
-                    embedResponse = withContext(Dispatchers.IO) { client.newCall(postRequest).execute() }
-                }
-                val responseBody = embedResponse.body.string()
-
-                val servedUrlRegex = Regex("""(?:var|let|const)\s+(?:relayManifestUrl|servedUrl|plainManifestUrl|opaqueManifestUrl|manifestUrl)\s*=\s*["']([^"']+)["']""")
-                var rawServedUrl = servedUrlRegex.find(responseBody)?.groupValues?.get(1)
-
-                if (rawServedUrl.isNullOrEmpty()) {
-                    rawServedUrl = Regex("""["']?(?:file|embed_url|link|url)["']?\s*:\s*["']([^"']+)["']""").find(responseBody)?.groupValues?.get(1)
-                }
-
-                if (rawServedUrl.isNullOrEmpty()) {
-                    val fileVarMatch = Regex("""file\s*:\s*\[\s*\{\s*["']?file["']?\s*:\s*([a-zA-Z0-9_$]+)""").find(responseBody)
-                    if (fileVarMatch != null) {
-                        val varName = fileVarMatch.groupValues[1]
-                        val varValMatch = Regex("""(?:var|let|const)\s+$varName\s*=\s*["']([^"']+)["']""").find(responseBody)
-                        rawServedUrl = varValMatch?.groupValues?.get(1)
-                    }
-                }
-
-                if (rawServedUrl.isNullOrEmpty()) {
-                    val embedDoc = org.jsoup.Jsoup.parse(responseBody, pageUrl)
-                    rawServedUrl = embedDoc.selectFirst("iframe")?.attr("abs:src")
-                        ?.ifEmpty { embedDoc.selectFirst("iframe")?.attr("src") }
-                        ?: embedDoc.selectFirst("video source")?.attr("abs:src")
-                        ?: embedDoc.selectFirst("video source")?.attr("src")
-                }
-
-                if (!rawServedUrl.isNullOrEmpty()) {
-                    val cleanUrl = rawServedUrl.replace("\\u0026", "&").replace("\\/", "/").trim()
-                    val servedUrl = UrlUtils.fixUrl(cleanUrl, baseUrl)
-
-                    val matchFilename = Regex("""var hlsFileName\s*=\s*"([^"]+)"""").find(responseBody)
-                    val matchNonce = Regex("""var playerNonce\s*=\s*"([^"]+)"""").find(responseBody)
-
-                    if (matchFilename != null) hlsFile = matchFilename.groupValues[1]
-                    if (matchNonce != null) playerNonce = matchNonce.groupValues[1]
-                    val queryT = try {
-                        servedUrl.toHttpUrl().queryParameter("t")
-                    } catch (_: Exception) {
-                        null
-                    }
-                    if (!queryT.isNullOrEmpty()) tToken = queryT
-
-                    val videoHeaders = buildVideoHeaders(servedUrl, pageUrl)
-                    if (servedUrl.contains(".m3u8") || servedUrl.contains(".mp4") || servedUrl.contains("/ajax/hls") || servedUrl.contains("/hls")) {
-                        videoList.add(Video(videoUrl = servedUrl, videoTitle = "Nepu", headers = videoHeaders))
-                    } else {
-                        when {
-                            servedUrl.contains("dood") -> videoList.addAll(DoodExtractor(client).videosFromUrl(servedUrl, "DoodStream"))
-
-                            servedUrl.contains("filemoon") || servedUrl.contains("fmoon") -> videoList.addAll(FilemoonExtractor(client).videosFromUrl(servedUrl, "Filemoon", videoHeaders))
-
-                            servedUrl.contains("vidmoly") -> videoList.addAll(VidMolyExtractor(client, videoHeaders).videosFromUrl(servedUrl, "VidMoly"))
-
-                            servedUrl.contains("vidhide") || servedUrl.contains("guccihide") || servedUrl.contains("streamhide") -> videoList.addAll(VidHideExtractor(client, videoHeaders).videosFromUrl(servedUrl) { "VidHide - $it" })
-
-                            servedUrl.contains("voe") -> videoList.addAll(VoeExtractor(client, videoHeaders).videosFromUrl(servedUrl, "Voe"))
-
-                            servedUrl.contains("streamtape") -> videoList.addAll(StreamTapeExtractor(client).videosFromUrl(servedUrl, "StreamTape"))
-
-                            else -> {
-                                val extracted = UniversalExtractor(client).videosFromUrl(servedUrl, videoHeaders, prefix = "Nepu")
-                                if (extracted.isNotEmpty()) videoList.addAll(extracted)
-                            }
-                        }
-                    }
-                }
-            } catch (_: Exception) {}
+            videoList.addAll(extractVideosForEmbed(embedId, pageUrl))
         }
 
         document.select("div#player iframe, .embed-code iframe, div.source-box iframe, .player-iframe, iframe[src*='embed'], iframe").forEach { iframe ->
@@ -857,49 +928,11 @@ class Nepu : Source() {
                 .ifEmpty { iframe.attr("data-src") }
             if (rawSrc.isNotBlank() && !rawSrc.contains("index.html") && !rawSrc.startsWith("about:") && !rawSrc.startsWith("javascript:")) {
                 val src = UrlUtils.fixUrl(rawSrc, baseUrl)
-                val videoHeaders = buildVideoHeaders(src, src)
-                if (src.contains(".mp4") || src.contains(".m3u8")) {
-                    videoList.add(Video(videoUrl = src, videoTitle = "Video", headers = videoHeaders))
-                } else {
-                    try {
-                        when {
-                            src.contains("dood") -> videoList.addAll(DoodExtractor(client).videosFromUrl(src, "DoodStream"))
-
-                            src.contains("filemoon") || src.contains("fmoon") -> videoList.addAll(FilemoonExtractor(client).videosFromUrl(src, "Filemoon", videoHeaders))
-
-                            src.contains("vidmoly") -> videoList.addAll(VidMolyExtractor(client, videoHeaders).videosFromUrl(src, "VidMoly"))
-
-                            src.contains("vidhide") || src.contains("guccihide") || src.contains("streamhide") -> videoList.addAll(VidHideExtractor(client, videoHeaders).videosFromUrl(src) { "VidHide - $it" })
-
-                            src.contains("voe") -> videoList.addAll(VoeExtractor(client, videoHeaders).videosFromUrl(src, "Voe"))
-
-                            src.contains("streamtape") -> videoList.addAll(StreamTapeExtractor(client).videosFromUrl(src, "StreamTape"))
-
-                            else -> {
-                                val extracted = UniversalExtractor(client).videosFromUrl(src, videoHeaders, prefix = "Video")
-                                if (extracted.isNotEmpty()) videoList.addAll(extracted)
-                            }
-                        }
-                    } catch (_: Exception) {}
-                }
+                videoList.addAll(extractVideosForIframe(src))
             }
         }
 
-        return videoList.filter { !it.videoUrl.isNullOrBlank() }.distinctBy { it.videoUrl }.map { video ->
-            val videoUrl = video.videoUrl!!
-            val needsProxy = videoUrl.contains("nepu.io") || videoUrl.contains("vr-cdn.com") || videoUrl.contains("/_nepu_hls/") || videoUrl.contains("/ajax/hls")
-            if (needsProxy) {
-                val proxiedUrl = getProxyUrl(videoUrl, video.headers)
-                Video(
-                    videoUrl = proxiedUrl,
-                    videoTitle = video.videoTitle,
-                    subtitleTracks = video.subtitleTracks,
-                    audioTracks = video.audioTracks,
-                )
-            } else {
-                video
-            }
-        }
+        return proxyNepuVideos(videoList)
     }
 
     // ============================== Filters ==============================
@@ -1145,7 +1178,7 @@ class LocalProxy(
 
     init {
         try {
-            serverSocket = ServerSocket(0)
+            serverSocket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
             port = serverSocket!!.localPort
             executor.execute {
                 while (serverSocket?.isClosed == false) {

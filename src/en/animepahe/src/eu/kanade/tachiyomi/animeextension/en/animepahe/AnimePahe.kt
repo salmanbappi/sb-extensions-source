@@ -15,10 +15,11 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.network.awaitSuccess
-import keiyoushi.utils.AnimeHttpHosterSource
+import keiyoushi.annotation.Source
 import keiyoushi.utils.addEditTextPreference
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSwitchPreference
@@ -42,8 +43,9 @@ import kotlin.math.floor
 import kotlin.time.Duration.Companion.milliseconds
 
 /* API: https://gist.github.com/Ellivers/f7716b6b6895802058c367963f3a2c51 */
-class AnimePahe :
-    AnimeHttpHosterSource(),
+@Source
+abstract class AnimePahe :
+    AnimeHttpSource(),
     ConfigurableAnimeSource {
 
     private val preferences by getPreferencesLazy()
@@ -63,23 +65,6 @@ class AnimePahe :
             interceptors().removeAll { it is CloudflareInterceptor }
         }.build()
     }
-
-    override val name = "AnimePahe"
-
-    override val baseUrl by lazy {
-        val stored = preferences.getString(PREF_DOMAIN_KEY, PREF_DOMAIN_DEFAULT)
-        if (stored != null && stored in PREF_DOMAIN_VALUES) {
-            stored
-        } else {
-            // Normalize invalid or null value back to the default to keep preferences consistent
-            preferences.edit()
-                .putString(PREF_DOMAIN_KEY, PREF_DOMAIN_DEFAULT)
-                .apply()
-            PREF_DOMAIN_DEFAULT
-        }
-    }
-
-    override val lang = "en"
 
     override val supportsLatest = false
 
@@ -154,7 +139,6 @@ class AnimePahe :
         val animeId = document.selectFirst("meta[name=id]")?.attr("content")
 
         return SAnime.create().apply {
-            initialized = true
             if (animeId != null) {
                 url = "/a/$animeId"
             }
@@ -385,6 +369,9 @@ class AnimePahe :
     }
 
     // ============================== Episodes ==============================
+
+    override fun seasonListParse(response: Response) = throw UnsupportedOperationException()
+
     private val sessionIdRegex by lazy { Regex("""/anime/([\w-]+)""") }
     private val newAnimeIdRegex by lazy { Regex("""/a/(\d+)""") }
     private val oldQueryIdRegex by lazy { Regex("""\?anime_id=(\d+)""") }
@@ -591,10 +578,8 @@ class AnimePahe :
             }
 
             Hoster(
-                hosterUrl = combinedData,
                 hosterName = hosterName,
-                videoList = null,
-                lazy = false,
+                internalData = combinedData,
             )
         }
     }
@@ -621,13 +606,13 @@ class AnimePahe :
 
     // ==================== Video Extraction & Sorting ======================
     override suspend fun getVideoList(hoster: Hoster): List<Video> {
-        if (hoster.hosterUrl.isBlank()) return emptyList()
+        if (hoster.internalData.isBlank()) return emptyList()
 
         val useHLS = preferences.getBoolean(PREF_LINK_TYPE_KEY, PREF_LINK_TYPE_DEFAULT)
         val cfUA = cfBypassUserAgent
         val videoList = mutableListOf<Video>()
 
-        hoster.hosterUrl.split("|||").forEach { dataStr ->
+        hoster.internalData.split("|||").forEach { dataStr ->
             val parts = dataStr.split("###")
             if (parts.size != 3) return@forEach
 
@@ -638,8 +623,9 @@ class AnimePahe :
             if (!useHLS && paheWinLink.isNotBlank()) {
                 videoList.add(
                     Video(
-                        videoUrl = "mp4_pahe::$paheWinLink",
+                        videoUrl = "",
                         videoTitle = quality,
+                        internalData = "mp4_pahe::$paheWinLink",
                         initialized = false,
                     ),
                 )
@@ -654,12 +640,11 @@ class AnimePahe :
                     emptyList()
                 }
 
-                val proxiedHlsVideos = AnimePaheHlsServer.processVideoList(extractorClient, hlsVideos)
-                videoList.addAll(proxiedHlsVideos)
+                videoList.addAll(hlsVideos)
             }
         }
 
-        val preferredQuality = (preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT) ?: PREF_QUALITY_DEFAULT).lowercase()
+        val preferredQuality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!.lowercase()
         val shouldBeAv1 = preferences.getBoolean(PREF_AV1_KEY, PREF_AV1_DEFAULT)
 
         val sortedVideos = videoList.sortedWith(
@@ -697,16 +682,14 @@ class AnimePahe :
 
     // ======================== Video Resolution ============================
     override suspend fun resolveVideo(video: Video): Video? {
-        if (video.videoUrl.startsWith("mp4_pahe::")) {
-            val paheWinLink = video.videoUrl.removePrefix("mp4_pahe::")
+        if (video.internalData.startsWith("mp4_pahe::")) {
+            val paheWinLink = video.internalData.removePrefix("mp4_pahe::")
             val cfUA = cfBypassUserAgent
 
             return try {
                 val resolvedVideo = KwikExtractor(client, headers, cfUA).getStreamVideo(paheWinLink, video.videoTitle)
 
-                val proxiedVideo = AnimePaheHlsServer.processMp4VideoList(client, listOf(resolvedVideo)).firstOrNull()
-
-                proxiedVideo?.copy(preferred = video.preferred)
+                resolvedVideo.copy(preferred = video.preferred)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -730,15 +713,6 @@ class AnimePahe :
 
     // ============================== Settings ==============================
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
-        screen.addListPreference(
-            key = PREF_DOMAIN_KEY,
-            title = PREF_DOMAIN_TITLE,
-            entries = PREF_DOMAIN_ENTRIES,
-            entryValues = PREF_DOMAIN_VALUES,
-            default = PREF_DOMAIN_DEFAULT,
-            summary = "%s",
-            restartRequired = true,
-        )
         screen.addListPreference(
             key = PREF_QUALITY_KEY,
             title = PREF_QUALITY_TITLE,
@@ -954,16 +928,6 @@ class AnimePahe :
         private const val PREF_QUALITY_TITLE = "Preferred Quality"
         private const val PREF_QUALITY_DEFAULT = "1080p"
         private val PREF_QUALITY_ENTRIES = listOf("1080p", "720p", "360p")
-
-        private const val PREF_DOMAIN_KEY = "preferred_domain"
-        private const val PREF_DOMAIN_TITLE = "Preferred Domain (Requires App Restart)"
-        private val PREF_DOMAIN_ENTRIES = listOf(
-            "animepahe.pw",
-            "animepahe.com",
-            "animepahe.org",
-        )
-        private val PREF_DOMAIN_VALUES = PREF_DOMAIN_ENTRIES.map { "https://$it" }
-        private val PREF_DOMAIN_DEFAULT = PREF_DOMAIN_VALUES.first()
 
         private const val PREF_LANG_KEY = "preferred_lang"
         private const val PREF_LANG_TITLE = "Preferred Language"

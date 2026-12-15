@@ -6,14 +6,18 @@ plugins {
 
 yuzono {
     name = "Movies2Watch"
-    className = "Movies2watch"
-    versionCode = 16
+    versionCode = 17
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "en"
-        baseUrl = "https://movies2watch.vc"
+        baseUrl {
+            mirrors(
+                "https://movies2watchz.net",
+                "https://movies2watch.vc",
+            )
+        }
     }
 }
 

@@ -6,14 +6,23 @@ plugins {
 
 yuzono {
     name = "Anikoto"
-    className = "Anikoto"
-    versionCode = 66
+    versionCode = 67
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
     theme = "anikototheme"
 
     source {
         lang = "all"
-        baseUrl = "https://anikototv.bz"
+        baseUrl {
+            mirrors(
+                "https://anikototv.bz",
+                "https://anikototv.to",
+                "https://anikoto.cz",
+                "https://anikoto.me",
+                "https://anikoto.net",
+                "https://anikototv.se",
+                "https://anikototv.com",
+            )
+        }
     }
 }

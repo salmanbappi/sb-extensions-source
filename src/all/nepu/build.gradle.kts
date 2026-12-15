@@ -7,13 +7,14 @@ plugins {
 yuzono {
     name = "Nepu"
     className = "Nepu"
-    versionCode = 1176
+    versionCode = 1177
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "all"
         baseUrl = "https://nepu.io"
+        id = 5181466391484419855L
     }
 }
 

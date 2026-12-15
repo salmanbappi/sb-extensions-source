@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.en.movies2watch
 
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.FetchType
@@ -16,12 +17,17 @@ import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.lib.streamtapeextractor.StreamTapeExtractor
 import eu.kanade.tachiyomi.lib.vidmolyextractor.VidMolyExtractor
 import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import extensions.utils.addBaseUrlPreference
 import extensions.utils.asJsoup
-import keiyoushi.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.network.rateLimit
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
+import keiyoushi.utils.getPreferencesLazy
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -30,24 +36,17 @@ import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Response
-import kotlin.time.Duration.Companion.seconds
 
-class Movies2watch : Source() {
-
-    override val name = "Movies2Watch"
-
-    override val baseUrl: String
-        get() = preferences.getString(PREF_BASE_URL_KEY, PREF_BASE_URL_DEFAULT) ?: PREF_BASE_URL_DEFAULT
-
-    override val lang = "en"
+@Source
+abstract class Movies2watch :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
-    override val client: OkHttpClient by lazy {
-        network.client.newBuilder()
-            .rateLimit(permits = 4, period = 1.seconds)
-            .build()
-    }
+    private val preferences by getPreferencesLazy()
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(4)
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .set("Referer", "$baseUrl/")
@@ -172,9 +171,35 @@ class Movies2watch : Source() {
         return AnimesPage(animes, hasNext)
     }
 
-    // =========================== Anime Details ============================
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val doc = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().asJsoup()
+    // ===================== Anime Details & Episodes =======================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        val animeUrl = anime.url
+        if (!fetchDetails && animeUrl.contains("/movie/")) {
+            return SAnimeUpdate(
+                anime = anime,
+                episodes = listOf(
+                    SEpisode.create().apply {
+                        url = animeUrl
+                        name = "Full Movie"
+                        episode_number = 1.0f
+                    },
+                ),
+            )
+        }
+
+        val doc = client.newCall(GET("$baseUrl$animeUrl", headers)).execute().asJsoup()
+        val updatedAnime = if (fetchDetails) parseAnimeDetails(doc, anime) else anime
+        val updatedEpisodes = if (fetchEpisodes) parseEpisodeList(doc, animeUrl) else episodes
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private fun parseAnimeDetails(doc: org.jsoup.nodes.Document, anime: SAnime): SAnime {
         val synopsis = doc.selectFirst(".film-description, .f-desc, .description, .detail_page-infor .text")?.text()
             ?: doc.selectFirst("meta[property=og:description]")?.attr("content")
             ?: ""
@@ -194,13 +219,10 @@ class Movies2watch : Source() {
             genre = genres
             status = SAnime.COMPLETED
             description = synopsis.trim()
-            initialized = true
         }
     }
 
-    // ============================== Episodes ==============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val animeUrl = anime.url
+    private suspend fun parseEpisodeList(doc: org.jsoup.nodes.Document, animeUrl: String): List<SEpisode> {
         if (animeUrl.contains("/movie/")) {
             return listOf(
                 SEpisode.create().apply {
@@ -211,29 +233,26 @@ class Movies2watch : Source() {
             )
         }
 
-        val response = client.newCall(GET("$baseUrl$animeUrl", headers)).execute()
-        val doc = response.asJsoup()
         val html = doc.html()
-
         val seasonItems = doc.select(".slt-seasons-dropdown .ss-item, .dropdown-menu .ss-item")
-        val episodes = mutableListOf<SEpisode>()
+        val episodes = if (seasonItems.isNotEmpty()) {
+            coroutineScope {
+                seasonItems.mapIndexed { seasonIdx, seasonEl ->
+                    async {
+                        val seasonId = seasonEl.attr("data-id")
+                        val seasonNumStr = seasonEl.attr("data-ss").ifBlank { (seasonIdx + 1).toString() }
+                        val seasonNum = seasonNumStr.toIntOrNull() ?: (seasonIdx + 1)
+                        val seasonName = seasonEl.text().trim().ifBlank { "Season $seasonNum" }
+                        if (seasonId.isBlank()) return@async emptyList()
 
-        if (seasonItems.isNotEmpty()) {
-            seasonItems.forEachIndexed { seasonIdx, seasonEl ->
-                val seasonId = seasonEl.attr("data-id")
-                val seasonNumStr = seasonEl.attr("data-ss").ifBlank { (seasonIdx + 1).toString() }
-                val seasonNum = seasonNumStr.toIntOrNull() ?: (seasonIdx + 1)
-                val seasonName = seasonEl.text().trim().ifBlank { "Season $seasonNum" }
-
-                if (seasonId.isNotBlank()) {
-                    runCatching {
-                        val epResp = client.newCall(
-                            GET("$baseUrl/ajax/ajax.php?episode=$seasonId", ajaxHeaders),
-                        ).execute()
-                        val epDoc = epResp.asJsoup()
-                        epDoc.select("li a.eps-item, a.eps-item").forEachIndexed { epIdx, epEl ->
-                            val epHref = epEl.attr("href").trim()
-                            if (epHref.isNotBlank()) {
+                        runCatching {
+                            val epResp = client.newCall(
+                                GET("$baseUrl/ajax/ajax.php?episode=$seasonId", ajaxHeaders),
+                            ).execute()
+                            val epDoc = epResp.asJsoup()
+                            epDoc.select("li a.eps-item, a.eps-item").mapIndexedNotNull { epIdx, epEl ->
+                                val epHref = epEl.attr("href").trim()
+                                if (epHref.isBlank()) return@mapIndexedNotNull null
                                 val epTitle = epEl.attr("title").ifBlank { epEl.text().trim() }
                                 val epNum = Regex("""(?:Eps|Episode)\s*(\d+)""", RegexOption.IGNORE_CASE)
                                     .find(epTitle)?.groupValues?.get(1)?.toFloatOrNull()
@@ -245,19 +264,19 @@ class Movies2watch : Source() {
                                     epNum
                                 }
 
-                                episodes.add(
-                                    SEpisode.create().apply {
-                                        setUrlWithoutDomain(epHref)
-                                        name = "$seasonName - $epTitle"
-                                        episode_number = epNumber
-                                    },
-                                )
+                                SEpisode.create().apply {
+                                    setUrlWithoutDomain(epHref)
+                                    name = "$seasonName - $epTitle"
+                                    episode_number = epNumber
+                                }
                             }
-                        }
+                        }.getOrDefault(emptyList())
                     }
-                }
+                }.awaitAll().flatten()
             }
-        }
+        } else {
+            emptyList()
+        }.toMutableList()
 
         if (episodes.isEmpty()) {
             val currentUrlMatch = Regex("""const\s+current_url\s*=\s*['"]([^'"]+)['"]""").find(html)
@@ -301,7 +320,7 @@ class Movies2watch : Source() {
     }
 
     // ============================ Video Links =============================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val epDoc = client.newCall(GET("$baseUrl${episode.url}", headers)).execute().asJsoup()
         val html = epDoc.html()
 
@@ -362,7 +381,7 @@ class Movies2watch : Source() {
         }
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val rawUrl = hoster.hosterUrl
         val prefix = "${hoster.hosterName} - "
 
@@ -661,12 +680,6 @@ class Movies2watch : Source() {
     }
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
-        screen.addBaseUrlPreference(
-            preferences = preferences,
-            defaultUrl = PREF_BASE_URL_DEFAULT,
-            title = "Base URL",
-            key = PREF_BASE_URL_KEY,
-        )
         screen.addListPreference(
             key = PREF_SERVER_KEY,
             title = "Preferred Server",
@@ -694,8 +707,6 @@ class Movies2watch : Source() {
     }
 
     companion object {
-        private const val PREF_BASE_URL_KEY = "pref_base_url"
-        private const val PREF_BASE_URL_DEFAULT = "https://movies2watch.vc"
         private const val PREF_SERVER_KEY = "pref_server"
         private const val PREF_SERVER_DEFAULT = "auto"
         private const val PREF_QUALITY_KEY = "pref_quality"

@@ -6,14 +6,18 @@ plugins {
 
 yuzono {
     name = "AniSnatch"
-    className = "AniSnatch"
-    versionCode = 32
+    versionCode = 33
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "en"
-        baseUrl = "https://anisnatch.top"
+        baseUrl {
+            mirrors(
+                "https://anisnatch.cz",
+                "https://anisnatch.top",
+            )
+        }
     }
 }
 

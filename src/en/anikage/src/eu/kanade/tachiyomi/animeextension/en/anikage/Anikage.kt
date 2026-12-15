@@ -1,58 +1,58 @@
 package eu.kanade.tachiyomi.animeextension.en.anikage
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.m3u8server.M3u8ServerManager
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.FetchType
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
-import eu.kanade.tachiyomi.animesource.model.ThumbnailInfo
-import eu.kanade.tachiyomi.animesource.model.TileInfo
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import keiyoushi.annotation.AnimiruOnly
+import keiyoushi.annotation.Source
 import keiyoushi.network.get
+import keiyoushi.network.rateLimit
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.source.model.VideoThumbnails
-import keiyoushi.utils.Source
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.addSwitchPreference
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
-import kotlin.time.Duration.Companion.seconds
+import uy.kohesive.injekt.injectLazy
 
-class Anikage : Source() {
+@Source
+abstract class Anikage :
+    AniSource(),
+    ConfigurableAnimeSource {
 
-    override val name = "Anikage"
-
-    override val baseUrl = "https://anikage.cc"
-
-    private val apiUrl = "$baseUrl/api/media"
-
-    override val lang = "en"
+    private val apiUrl get() = "$baseUrl/api/media"
 
     override val supportsLatest = true
 
-    override val client: OkHttpClient by lazy {
-        network.client.newBuilder()
-            .rateLimit(permits = 4, period = 1.seconds)
-            .build()
-    }
+    override val hasRelatedAnime = true
+    override val relatedAnimeBySearch = true
+
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(4)
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .set("Referer", "$baseUrl/")
@@ -142,31 +142,50 @@ class Anikage : Source() {
         return AnimesPage(animes, dto.hasNext)
     }
 
-    // =========================== Anime Details ============================
+    // ===================== Anime Details & Episodes =======================
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = coroutineScope {
         val slug = extractSlug(anime.url)
-        val response = client.newCall(GET("$apiUrl/anime/$slug", headers)).execute()
-        val dto = response.parseAs<DetailsResponseDto>()
-        return (dto.anime ?: AnimeItemDto(slug = slug)).toSAnime().apply {
-            initialized = true
+        val detailsDeferred = if (fetchDetails) {
+            async {
+                val dto = client.get("$apiUrl/anime/$slug", headers).parseAs<DetailsResponseDto>()
+                (dto.anime ?: AnimeItemDto(slug = slug)).toSAnime()
+            }
+        } else {
+            null
         }
+        val episodesDeferred = if (fetchEpisodes) {
+            async {
+                client.get("$apiUrl/anime/$slug/episodes", headers)
+                    .parseAs<List<EpisodeDto>>()
+                    .map { it.toSEpisode(slug) }
+                    .sortedByDescending { it.episode_number }
+            }
+        } else {
+            null
+        }
+
+        SAnimeUpdate(
+            anime = detailsDeferred?.await() ?: anime,
+            episodes = episodesDeferred?.await() ?: episodes,
+        )
     }
 
     // =========================== Related Anime ============================
 
-    override fun relatedAnimeListRequest(anime: SAnime): Request {
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
         val slug = extractSlug(anime.url)
-        return GET("$apiUrl/anime/$slug", headers)
-    }
-
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
-        val dto = response.parseAs<DetailsResponseDto>()
+        val dto = client.get("$apiUrl/anime/$slug", headers).parseAs<DetailsResponseDto>()
         val currentSlug = dto.anime?.slug
         val seen = mutableSetOf<String>()
         if (!currentSlug.isNullOrBlank()) seen.add(currentSlug)
 
-        return dto.anime?.relations.orEmpty().mapNotNull { rel ->
+        val items = dto.anime?.relations.orEmpty().mapNotNull { rel ->
             val relSlug = rel.slug?.takeIf { it.isNotBlank() && seen.add(it) } ?: return@mapNotNull null
             val relTitle = rel.title?.best()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             SAnime.create().apply {
@@ -176,22 +195,12 @@ class Anikage : Source() {
                 fetch_type = FetchType.Episodes
             }
         }
-    }
-
-    // ============================== Episodes ==============================
-
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val slug = extractSlug(anime.url)
-        val response = client.newCall(GET("$apiUrl/anime/$slug/episodes", headers)).execute()
-        val episodes = response.parseAs<List<EpisodeDto>>()
-        return episodes
-            .map { it.toSEpisode(slug) }
-            .sortedByDescending { it.episode_number }
+        return if (items.isNotEmpty()) listOf(Related("Related", items)) else emptyList()
     }
 
     // ============================ Video Links =============================
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val (slug, epNum) = parseEpisodeUrl(episode.url)
 
         val serverData = client.newCall(
@@ -226,7 +235,7 @@ class Anikage : Source() {
         )
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val excludedServers = preferences.getStringSet(PREF_EXCLUDE_SERVERS_KEY, emptySet()) ?: emptySet()
         if (hoster.hosterName.lowercase() in excludedServers.map { it.lowercase() }) {
             return emptyList()
@@ -441,11 +450,7 @@ class Anikage : Source() {
 
     // ============================ Seek Previews ===========================
 
-    @Volatile
-    private var imageTileHeaders = emptyMap<String, Headers>()
-
-    @OptIn(AnimiruOnly::class)
-    override suspend fun getVideoThumbnails(video: Video): ThumbnailInfo? {
+    override suspend fun fetchVideoThumbnails(video: Video): VideoThumbnails? {
         val internal = video.internalData
         if (!internal.startsWith(THUMBNAILS_PREFIX)) return null
         val payload = internal.removePrefix(THUMBNAILS_PREFIX)
@@ -453,20 +458,7 @@ class Anikage : Source() {
         val referer = payload.substringAfter('\n', "$baseUrl/")
         val vttUrl = vttUrlStr.toHttpUrlOrNull() ?: return null
         val vttHeaders = refererHeaders(referer)
-        val thumbnails = VideoThumbnails.fromVtt(network.client.get(vttUrl, vttHeaders)) ?: return null
-        imageTileHeaders = thumbnails.headers?.let { tileHeaders ->
-            thumbnails.imageUrls.associateWith { tileHeaders }
-        }.orEmpty()
-        return ThumbnailInfo(
-            tileInfo = thumbnails.tiles.map { TileInfo(it.imageIndex, it.timeMs, it.x, it.y, it.width, it.height) },
-            imageTileUrls = thumbnails.imageUrls,
-        )
-    }
-
-    @OptIn(AnimiruOnly::class)
-    override suspend fun getImageTile(url: String): Bitmap? {
-        val tileHeaders = imageTileHeaders[url] ?: headers
-        return network.client.get(url, tileHeaders).use { BitmapFactory.decodeStream(it.body.byteStream()) }
+        return VideoThumbnails.fromVtt(network.client.get(vttUrl, vttHeaders))
     }
 
     private fun Video.withThumbnails(vttUrl: String, referer: String): Video {

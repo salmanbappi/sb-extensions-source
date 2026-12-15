@@ -14,11 +14,15 @@ import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.POST
-import keiyoushi.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.addSwitchPreference
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMap
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -32,19 +36,21 @@ import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
+import uy.kohesive.injekt.injectLazy
 import java.io.ByteArrayInputStream
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.zip.GZIPInputStream
 
-class AniSnatch :
-    Source(),
+@Source
+abstract class AniSnatch :
+    AniSource(),
     ConfigurableAnimeSource {
 
-    override val name = "AniSnatch"
-    override val baseUrl = "https://anisnatch.top"
-    override val lang = "en"
     override val supportsLatest = true
+
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
 
     // ─── Dynamic Crypto Config ───────────────────────────────────────────────
 
@@ -631,12 +637,27 @@ class AniSnatch :
         fun getSelectedValue() = LANGUAGE[state].second
     }
 
-    // ─── Details ──────────────────────────────────────────────────────────────
+    // ─── Details & Episodes ───────────────────────────────────────────────────
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val animeId = anime.url.toIntOrNull() ?: return anime
-        val data = apiPost("api/anime", mapOf("id" to animeId)) ?: return anime
-        val info = (data["data"] as? JsonObject)?.get("anime") as? JsonObject ?: return anime
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
+        val animeId = anime.url.toIntOrNull() ?: return SAnimeUpdate(anime, episodes)
+        val data = apiPost("api/anime", mapOf("id" to animeId))
+        val dataObj = data?.get("data") as? JsonObject
+        val info = dataObj?.get("anime") as? JsonObject
+
+        val updatedAnime = if (fetchDetails) parseAnimeDetails(anime, info) else anime
+        val updatedEpisodes = if (fetchEpisodes) parseEpisodeList(animeId, dataObj, info) else episodes
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private fun parseAnimeDetails(anime: SAnime, info: JsonObject?): SAnime {
+        if (info == null) return anime
 
         val title = info["title_en"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
             ?: info["title"]?.jsonPrimitive?.content ?: anime.title
@@ -676,7 +697,6 @@ class AniSnatch :
             genre = genresRaw
             status = animeStatus
             author = studio.ifBlank { null }
-            initialized = true
         }
     }
 
@@ -698,11 +718,7 @@ class AniSnatch :
         return 0L
     }
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val animeId = anime.url.toIntOrNull() ?: return emptyList()
-        val data = apiPost("api/anime", mapOf("id" to animeId))
-        val dataObj = data?.get("data") as? JsonObject
-        val info = dataObj?.get("anime") as? JsonObject
+    private fun parseEpisodeList(animeId: Int, dataObj: JsonObject?, info: JsonObject?): List<SEpisode> {
 
         val lastEp = info?.get("lastep")?.jsonPrimitive?.content?.toIntOrNull() ?: 0
 
@@ -784,7 +800,7 @@ class AniSnatch :
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
     private val m3u8Integration by lazy { M3u8Integration(client) }
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val parts = episode.url.split("|")
         val animeId = parts.getOrNull(0)?.toIntOrNull() ?: return emptyList()
         val epNum = parts.getOrNull(1)?.toIntOrNull() ?: return emptyList()
@@ -832,7 +848,7 @@ class AniSnatch :
         )
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val serverName = hoster.hosterName
         val sourcesEncoded = hoster.hosterUrl.split(",")
 
