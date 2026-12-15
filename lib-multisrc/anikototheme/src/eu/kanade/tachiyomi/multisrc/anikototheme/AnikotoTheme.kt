@@ -73,7 +73,12 @@ abstract class AnikotoTheme(
 
     protected val preferences by getPreferencesLazy { clearOldPrefs() }
 
-    private val json by lazy { Json { ignoreUnknownKeys = true; isLenient = true } }
+    private val json by lazy {
+        Json {
+            ignoreUnknownKeys = true
+            isLenient = true
+        }
+    }
     private val webViewFetcher by lazy { WebViewFetcher(Injekt.get<Application>()) }
     private val smartSearch by lazy { SmartSearch(webViewFetcher) }
     private val metadataFetcher by lazy { EpisodeMetadataFetcher(client, json, tmdbApiKey()) }

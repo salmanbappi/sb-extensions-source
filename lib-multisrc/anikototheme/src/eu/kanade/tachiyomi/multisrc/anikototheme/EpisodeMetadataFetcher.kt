@@ -1,8 +1,8 @@
 package eu.kanade.tachiyomi.multisrc.anikototheme
 
-import eu.kanade.tachiyomi.lib.episodemetadatafetcher.EpisodeMetadataFetcher as CommonFetcher
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
+import eu.kanade.tachiyomi.lib.episodemetadatafetcher.EpisodeMetadataFetcher as CommonFetcher
 
 /**
  * Thinnest possible wrapper around the shared episode-metadata fetcher, so the theme keeps one
