@@ -53,10 +53,11 @@ internal class CineplexStream(
     override fun intercept(chain: Interceptor.Chain): Response {
         // The playlist and its segments need the cookies the page set, and the player drops them on
         // the sub-requests it makes itself
-        val request = chain.request().newBuilder().apply {
+        val original = chain.request()
+        val request = original.newBuilder().apply {
             val cookies = cookie()
             if (cookies.isNotEmpty()) header("Cookie", cookies)
-            if (header("Referer") == null) header("Referer", referer())
+            if (original.header("Referer") == null) header("Referer", referer())
         }.build()
 
         val path = request.url.encodedPath
