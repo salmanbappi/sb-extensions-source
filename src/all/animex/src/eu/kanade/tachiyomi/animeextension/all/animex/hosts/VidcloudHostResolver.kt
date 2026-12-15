@@ -1,18 +1,6 @@
 package eu.kanade.tachiyomi.animeextension.all.animex.hosts
 
-import android.annotation.SuppressLint
-import android.app.Application
-import android.content.Context
-import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.util.Base64
-import android.webkit.CookieManager
-import android.webkit.JavascriptInterface
-import android.webkit.RenderProcessGoneDetail
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import eu.kanade.tachiyomi.animeextension.all.animex.ANIMEX_API_UA
 import eu.kanade.tachiyomi.animeextension.all.animex.AnimexProxy
 import eu.kanade.tachiyomi.animesource.model.Track
@@ -22,25 +10,36 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import okhttp3.Headers
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.ByteArrayOutputStream
+import java.math.BigInteger
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.nio.ByteBuffer
+import java.security.KeyFactory
+import java.security.KeyPairGenerator
+import java.security.SecureRandom
+import java.security.interfaces.ECPublicKey
+import java.security.spec.ECGenParameterSpec
+import java.security.spec.ECPoint
+import java.security.spec.ECPublicKeySpec
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
+import javax.crypto.KeyAgreement
+import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
@@ -50,26 +49,12 @@ object VidcloudHostResolver : HostResolver {
 
     private const val VIDCLOUD_ORIGIN = "https://vidcloud.se"
     private val EPISODE_ID_REGEX = Regex(""""episodeId"\s*:\s*(\d+)""")
-    private val STREAM_INF_REGEX = Regex("""#EXT-X-STREAM-INF:([^\n]+)\n([^\n]+)""")
+    private val STREAM_INF_REGEX = Regex("""#EXT-X-STREAM-INF:([^\r\n]+)\r?\n([^\r\n]+)""")
     private val RESOLUTION_REGEX = Regex("""RESOLUTION=\d+x(\d+)""")
     private val URI_ATTR_REGEX = Regex("""URI="([^"]+)"""")
 
     @Volatile
-    private var webResolver: VidcloudWebResolver? = null
-
-    @Volatile
     private var streamProxy: VidcloudStreamProxy? = null
-
-    private fun getWebResolver(): VidcloudWebResolver {
-        webResolver?.let { return it }
-        return synchronized(this) {
-            webResolver ?: VidcloudWebResolver(
-                context = Injekt.get<Application>(),
-                baseUrl = VIDCLOUD_ORIGIN,
-                userAgent = ANIMEX_API_UA,
-            ).also { webResolver = it }
-        }
-    }
 
     private fun getStreamProxy(client: OkHttpClient): VidcloudStreamProxy {
         streamProxy?.let { return it }
@@ -107,12 +92,7 @@ object VidcloudHostResolver : HostResolver {
             null
         } ?: return emptyList()
 
-        val sourcesJson = getWebResolver().resolve(episodeId) ?: return emptyList()
-        val entries = runCatching {
-            val el = json.parseToJsonElement(sourcesJson)
-            if (el is JsonArray) el.mapNotNull { it as? JsonObject } else emptyList()
-        }.getOrDefault(emptyList())
-
+        val entries = VidcloudNativeResolver.resolve(episodeId, client, json)
         if (entries.isEmpty()) return emptyList()
 
         val streamHeaders = baseHeaders.newBuilder()
@@ -236,158 +216,178 @@ object VidcloudHostResolver : HostResolver {
     }
 }
 
-private class VidcloudWebResolver(
-    private val context: Context,
-    private val baseUrl: String,
-    private val userAgent: String,
-) {
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val lock = Any()
+private object VidcloudNativeResolver {
+    private const val GATEWAY_URL = "https://s.vidcloud.se"
+    private const val KDF_INFO = "vhost/runtime/v2:POST:/i/1448x"
+    private const val ORIGIN = "https://vidcloud.se"
 
-    @Volatile
-    private var webView: WebView? = null
+    private val random = SecureRandom()
 
-    private val pendingRequests = ConcurrentHashMap<String, RequestState>()
+    fun resolve(episodeId: Int, client: OkHttpClient, json: Json): List<JsonObject> = try {
+        val bootHeaders = Headers.Builder()
+            .set("User-Agent", ANIMEX_API_UA)
+            .set("Origin", ORIGIN)
+            .set("Referer", "$ORIGIN/")
+            .build()
 
-    private class RequestState {
-        val latch = CountDownLatch(1)
-        var result: String? = null
-        var error: String? = null
+        val bootPng = client.newCall(GET("$GATEWAY_URL/i/1448b", bootHeaders)).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            resp.body.bytes()
+        }
+
+        val bootJson = String(extractPngChunk(bootPng, "pbCf") ?: return emptyList(), Charsets.UTF_8)
+        val boot = json.parseToJsonElement(bootJson).jsonObject
+        if (boot["v"]?.jsonPrimitive?.intOrNull != 2) return emptyList()
+
+        val epoch = boot["epoch"]?.jsonPrimitive?.longOrNull ?: return emptyList()
+        val serverTime = boot["time"]?.jsonPrimitive?.longOrNull ?: return emptyList()
+        val srvPubBytes = base64UrlDecode(boot["publicKey"]?.jsonPrimitive?.contentOrNull ?: return emptyList())
+        val challenge = base64UrlDecode(boot["challenge"]?.jsonPrimitive?.contentOrNull ?: return emptyList())
+        if (srvPubBytes.size != 65 || srvPubBytes[0] != 0x04.toByte() || challenge.size != 16) return emptyList()
+
+        val kpg = KeyPairGenerator.getInstance("EC").apply {
+            initialize(ECGenParameterSpec("secp256r1"))
+        }
+        val keyPair = kpg.generateKeyPair()
+        val myPub = keyPair.public as ECPublicKey
+        val pubBytes = encodeUncompressedPoint(myPub)
+
+        val peerPoint = ECPoint(
+            BigInteger(1, srvPubBytes.copyOfRange(1, 33)),
+            BigInteger(1, srvPubBytes.copyOfRange(33, 65)),
+        )
+        val peerPub = KeyFactory.getInstance("EC").generatePublic(ECPublicKeySpec(peerPoint, myPub.params))
+        val shared = KeyAgreement.getInstance("ECDH").run {
+            init(keyPair.private)
+            doPhase(peerPub, true)
+            generateSecret()
+        }
+
+        val prk = hmacSha256(challenge, shared)
+        val aesKey = hmacSha256(prk, KDF_INFO.toByteArray(Charsets.UTF_8) + byteArrayOf(1))
+
+        val originBytes = ORIGIN.toByteArray(Charsets.UTF_8)
+        val aad = ByteBuffer.allocate(4 + 4 + 8 + 2 + pubBytes.size + 2).apply {
+            put("VHR2".toByteArray(Charsets.US_ASCII))
+            put(2.toByte())
+            put(0.toByte())
+            put(0.toByte())
+            put(0.toByte())
+            putLong(epoch)
+            putShort(pubBytes.size.toShort())
+            put(pubBytes)
+            putShort(0.toShort())
+        }.array()
+
+        val iv = ByteArray(12).also { random.nextBytes(it) }
+        val nonce = ByteByte16()
+        val nowWithOffset = System.currentTimeMillis() / 1000L + (serverTime - System.currentTimeMillis() / 1000L)
+        val plaintext = ByteBuffer.allocate(1 + 8 + 8 + 16 + 2 + originBytes.size + challenge.size).apply {
+            put(1.toByte())
+            putLong(episodeId.toLong())
+            putLong(nowWithOffset)
+            put(nonce)
+            putShort(originBytes.size.toShort())
+            put(originBytes)
+            put(challenge)
+        }.array()
+
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(Cipher.ENCRYPT_MODE, SecretKeySpec(aesKey, "AES"), GCMParameterSpec(128, iv))
+            updateAAD(aad)
+        }
+        val ciphertext = cipher.doFinal(plaintext)
+
+        val requestBody = ByteArray(aad.size + iv.size + ciphertext.size).apply {
+            System.arraycopy(aad, 0, this, 0, aad.size)
+            System.arraycopy(iv, 0, this, aad.size, iv.size)
+            System.arraycopy(ciphertext, 0, this, aad.size + iv.size, ciphertext.size)
+        }.toRequestBody("application/octet-stream".toMediaType())
+
+        val postReq = Request.Builder()
+            .url("$GATEWAY_URL/i/1448x")
+            .post(requestBody)
+            .headers(bootHeaders)
+            .build()
+
+        val respPng = client.newCall(postReq).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            resp.body.bytes()
+        }
+
+        val vpag = extractPngChunk(respPng, "vpAg") ?: return emptyList()
+        if (vpag.size < 33 || String(vpag, 0, 4, Charsets.US_ASCII) != "VHS2" || vpag[4] != 2.toByte()) {
+            return emptyList()
+        }
+
+        val respAad = vpag.copyOfRange(0, 5)
+        val respIv = vpag.copyOfRange(5, 17)
+        val respCt = vpag.copyOfRange(17, vpag.size)
+
+        val decCipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(Cipher.DECRYPT_MODE, SecretKeySpec(aesKey, "AES"), GCMParameterSpec(128, respIv))
+            updateAAD(respAad)
+        }
+        val dec = decCipher.doFinal(respCt)
+        if (dec.size < 5) return emptyList()
+
+        var seed = ByteBuffer.wrap(dec, 0, 4).int.let { if (it == 0) 0x9e3779b9.toInt() else it }
+        for (i in 4 until dec.size) {
+            seed = seed xor (seed shl 13)
+            seed = seed xor (seed ushr 17)
+            seed = seed xor (seed shl 5)
+            dec[i] = (dec[i].toInt() xor (seed ushr 24)).toByte()
+        }
+
+        val payloadJson = String(dec, 4, dec.size - 4, Charsets.UTF_8)
+        val payload = json.parseToJsonElement(payloadJson).jsonObject
+        val pArray = payload["p"] as? JsonArray ?: return emptyList()
+        pArray.mapNotNull { it as? JsonObject }
+    } catch (_: Exception) {
+        emptyList()
     }
 
-    inner class AndroidBridge {
-        @JavascriptInterface
-        fun onSuccess(reqId: String, json: String) {
-            pendingRequests[reqId]?.let { state ->
-                state.result = json
-                state.latch.countDown()
-            }
+    private fun ByteByte16(): ByteArray = ByteArray(16).also { random.nextBytes(it) }
+
+    private fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray =
+        Mac.getInstance("HmacSHA256").run {
+            init(SecretKeySpec(key, "HmacSHA256"))
+            doFinal(data)
         }
 
-        @JavascriptInterface
-        fun onError(reqId: String, err: String) {
-            pendingRequests[reqId]?.let { state ->
-                state.error = err
-                state.latch.countDown()
-            }
+    private fun base64UrlDecode(s: String): ByteArray =
+        Base64.decode(s, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+
+    private fun encodeUncompressedPoint(pub: ECPublicKey): ByteArray {
+        val x = bigIntTo32Bytes(pub.w.affineX)
+        val y = bigIntTo32Bytes(pub.w.affineY)
+        return byteArrayOf(0x04) + x + y
+    }
+
+    private fun bigIntTo32Bytes(v: BigInteger): ByteArray {
+        val raw = v.toByteArray()
+        return when {
+            raw.size == 32 -> raw
+            raw.size > 32 -> raw.copyOfRange(raw.size - 32, raw.size)
+            else -> ByteArray(32 - raw.size) + raw
         }
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun ensureWebViewInternal() {
-        if (webView != null) return
-        val wv = WebView(context)
-        wv.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            databaseEnabled = true
-            mediaPlaybackRequiresUserGesture = false
-            userAgentString = userAgent
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-            }
+    private fun extractPngChunk(data: ByteArray, tag: String): ByteArray? {
+        if (data.size < 20) return null
+        val sig = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        for (i in sig.indices) {
+            if (data[i] != sig[i]) return null
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
+        var pos = 8
+        while (pos + 12 <= data.size) {
+            val len = ByteBuffer.wrap(data, pos, 4).int
+            if (len < 0 || pos + 12 + len > data.size) return null
+            val type = String(data, pos + 4, 4, Charsets.US_ASCII)
+            if (type == tag) return data.copyOfRange(pos + 8, pos + 8 + len)
+            pos += 12 + len
         }
-        wv.addJavascriptInterface(AndroidBridge(), "androidBridge")
-        wv.webViewClient = object : WebViewClient() {
-            override fun onRenderProcessGone(
-                view: WebView?,
-                detail: RenderProcessGoneDetail?,
-            ): Boolean {
-                destroyWebView()
-                return true
-            }
-        }
-        wv.loadDataWithBaseURL(baseUrl, HTML_SHELL, "text/html", "UTF-8", null)
-        webView = wv
-    }
-
-    fun resolve(remoteId: Int, timeoutSec: Long = 25): String? {
-        val initLatch = CountDownLatch(1)
-        synchronized(lock) {
-            if (webView == null) {
-                mainHandler.post {
-                    try {
-                        ensureWebViewInternal()
-                    } finally {
-                        initLatch.countDown()
-                    }
-                }
-                initLatch.await(5, TimeUnit.SECONDS)
-            }
-        }
-
-        val reqId = UUID.randomUUID().toString()
-        val state = RequestState()
-        pendingRequests[reqId] = state
-
-        mainHandler.post {
-            val wv = webView
-            if (wv == null) {
-                state.error = "WebView unavailable"
-                state.latch.countDown()
-                return@post
-            }
-            wv.evaluateJavascript("window.resolveSources('$reqId', $remoteId);", null)
-        }
-
-        val finished = try {
-            state.latch.await(timeoutSec, TimeUnit.SECONDS)
-        } catch (_: InterruptedException) {
-            false
-        }
-
-        pendingRequests.remove(reqId)
-
-        if (!finished) {
-            destroyWebView()
-            return null
-        }
-
-        if (state.error != null) return null
-        return state.result
-    }
-
-    private fun destroyWebView() {
-        mainHandler.post {
-            try {
-                webView?.stopLoading()
-                webView?.destroy()
-            } catch (_: Exception) {}
-            webView = null
-        }
-    }
-
-    companion object {
-        private val HTML_SHELL = """
-            <!DOCTYPE html>
-            <html>
-            <head>
-                <script>
-                    window.resolveSources = async function(reqId, id) {
-                        var tries = 0;
-                        while ((!window.__oct || typeof window.__oct.open !== 'function') && tries++ < 150) {
-                            await new Promise(function(r) { setTimeout(r, 100); });
-                        }
-                        if (!window.__oct || typeof window.__oct.open !== 'function') {
-                            androidBridge.onError(reqId, 'Security runtime (__oct) unavailable');
-                            return;
-                        }
-                        try {
-                            var res = await window.__oct.open(Number(id));
-                            androidBridge.onSuccess(reqId, JSON.stringify(res));
-                        } catch (e) {
-                            androidBridge.onError(reqId, (e && e.message) ? e.message : String(e));
-                        }
-                    };
-                </script>
-                <script src="https://cdn.vidcloud.se/cjs/vendor.js"></script>
-            </head>
-            <body></body>
-            </html>
-        """.trimIndent()
+        return null
     }
 }
 
