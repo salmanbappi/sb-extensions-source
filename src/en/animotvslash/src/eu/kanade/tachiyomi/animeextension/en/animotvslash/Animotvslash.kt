@@ -231,7 +231,7 @@ abstract class Animotvslash :
             null
         }
 
-        SAnimeUpdate(updatedAnime, updatedEpisodes)
+        SAnimeUpdate(updatedAnime ?: anime, updatedEpisodes ?: episodes)
     }
 
     // ============================== Related ==============================

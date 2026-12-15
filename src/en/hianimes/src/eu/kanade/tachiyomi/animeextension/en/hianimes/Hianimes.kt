@@ -183,7 +183,7 @@ abstract class Hianimes :
             null
         }
 
-        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+        return SAnimeUpdate(updatedAnime ?: anime, updatedEpisodes ?: episodes)
     }
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {

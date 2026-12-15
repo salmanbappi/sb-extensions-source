@@ -190,7 +190,7 @@ abstract class Fullraces :
             null
         }
 
-        SAnimeUpdate(updatedAnime, updatedEpisodes)
+        SAnimeUpdate(updatedAnime ?: anime, updatedEpisodes ?: episodes)
     }
 
     private fun parseDate(text: String): Long? {

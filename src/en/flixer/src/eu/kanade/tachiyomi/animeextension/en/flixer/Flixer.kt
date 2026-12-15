@@ -161,7 +161,7 @@ abstract class Flixer :
                 null
             }
 
-            return@withContext SAnimeUpdate(updatedAnime, updatedEpisodes)
+            return@withContext SAnimeUpdate(updatedAnime ?: anime, updatedEpisodes ?: episodes)
         }
 
         val tvDetails = try {
@@ -237,7 +237,7 @@ abstract class Flixer :
             null
         }
 
-        SAnimeUpdate(updatedAnime, updatedEpisodes)
+        SAnimeUpdate(updatedAnime ?: anime, updatedEpisodes ?: episodes)
     }
 
     // ============================ Dynamic Hoster Discovery =============================

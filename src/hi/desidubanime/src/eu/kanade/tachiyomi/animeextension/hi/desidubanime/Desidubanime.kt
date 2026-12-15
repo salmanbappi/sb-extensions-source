@@ -23,7 +23,7 @@ import keiyoushi.annotation.Source
 import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
-import keiyoushi.utils.UrlUtils
+import extensions.utils.UrlUtils
 import keiyoushi.utils.getPreferencesLazy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -344,7 +344,7 @@ abstract class Desidubanime :
             null
         }
 
-        SAnimeUpdate(updatedAnime, updatedEpisodes)
+        SAnimeUpdate(updatedAnime ?: anime, updatedEpisodes ?: episodes)
     }
 
     private fun extractPostId(doc: Document): String? {

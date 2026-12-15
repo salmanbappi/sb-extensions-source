@@ -216,7 +216,7 @@ abstract class ZoroTv :
             null
         }
 
-        SAnimeUpdate(updatedAnime, updatedEpisodes)
+        SAnimeUpdate(updatedAnime ?: anime, updatedEpisodes ?: episodes)
     }
 
     private fun parseEpisodeDate(dateStr: String): Long = try {

@@ -225,7 +225,7 @@ abstract class MoviesMod :
             null
         }
 
-        SAnimeUpdate(updatedAnime, updatedEpisodes)
+        SAnimeUpdate(updatedAnime ?: anime, updatedEpisodes ?: episodes)
     }
 
     private fun extractChildUrl(mainUrl: String): String {

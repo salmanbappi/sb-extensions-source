@@ -240,7 +240,7 @@ abstract class HianimeMs :
             null
         }
 
-        SAnimeUpdate(updatedAnime, updatedEpisodes)
+        SAnimeUpdate(updatedAnime ?: anime, updatedEpisodes ?: episodes)
     }
 
     // =========================== Related Anime ============================

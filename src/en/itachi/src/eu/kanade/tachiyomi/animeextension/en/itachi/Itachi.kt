@@ -282,7 +282,7 @@ abstract class Itachi :
             null
         }
 
-        SAnimeUpdate(updatedAnime, updatedEpisodes)
+        SAnimeUpdate(updatedAnime ?: anime, updatedEpisodes ?: episodes)
     }
 
     private fun formatScore(score: Double?): String? {

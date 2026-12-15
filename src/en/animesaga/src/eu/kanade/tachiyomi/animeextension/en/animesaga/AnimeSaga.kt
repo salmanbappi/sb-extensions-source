@@ -31,6 +31,8 @@ import kotlinx.serialization.json.Json
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import uy.kohesive.injekt.injectLazy
@@ -341,7 +343,7 @@ abstract class AnimeSaga :
             null
         }
 
-        SAnimeUpdate(updatedAnime, updatedEpisodes)
+        SAnimeUpdate(updatedAnime ?: anime, updatedEpisodes ?: episodes)
     }
 
     // ============================ Video Links =============================
@@ -609,7 +611,7 @@ abstract class AnimeSaga :
             }
         }
 
-        videoList
+        return videoList
     }
 
     override fun List<Video>.sortVideos(): List<Video> {
