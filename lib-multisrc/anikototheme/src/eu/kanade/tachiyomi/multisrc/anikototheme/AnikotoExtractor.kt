@@ -224,9 +224,6 @@ class AnikotoExtractor(private val theme: AnikotoTheme) {
             }
         }
 
-        val displayName = theme.getServerDisplayName(server.serverName)
-        val typeSuffix = server.type.takeIf { it.isNotEmpty() }?.let { " - $it" } ?: ""
-
         val host = try {
             embedUrl.toHttpUrl().host
         } catch (_: Exception) {
@@ -240,9 +237,7 @@ class AnikotoExtractor(private val theme: AnikotoTheme) {
 
         val videos = theme.playlistUtils.extractFromHls(
             m3u8,
-            videoNameGen = { quality ->
-                "$displayName$typeSuffix - ${theme.cleanHlsQuality(quality)}"
-            },
+            videoNameGen = { quality -> videoLabel(server, theme.cleanHlsQuality(quality)) },
             subtitleList = tracks,
             referer = "https://$host/",
             masterHeaders = vidHeaders,
@@ -255,6 +250,12 @@ class AnikotoExtractor(private val theme: AnikotoTheme) {
                 internalData = thumbnailsVtt,
             )
         }
+    }
+
+    /** The Hoster folder already carries the server name, so a stream shows only its type and quality. */
+    private fun videoLabel(server: AnikotoTheme.VideoData, quality: String): String {
+        val type = server.type.takeIf { it.isNotBlank() } ?: return quality
+        return "$type - $quality"
     }
 
     private fun parseMegaPlayMediaId(html: String): String? {
@@ -370,18 +371,13 @@ class AnikotoExtractor(private val theme: AnikotoTheme) {
         server: AnikotoTheme.VideoData,
         referer: String = "${theme.baseUrl}/",
     ): List<Video> {
-        val displayName = theme.getServerDisplayName(server.serverName)
-        val typeSuffix = server.type.takeIf { it.isNotEmpty() }?.let { " - $it" } ?: ""
-
         val vidHeaders = theme.headers.newBuilder()
             .set("Referer", referer)
             .build()
 
         val videos = theme.playlistUtils.extractFromHls(
             m3u8Url,
-            videoNameGen = { quality ->
-                "$displayName$typeSuffix - ${theme.cleanHlsQuality(quality)}"
-            },
+            videoNameGen = { quality -> videoLabel(server, theme.cleanHlsQuality(quality)) },
             referer = referer,
             masterHeaders = vidHeaders,
             videoHeaders = vidHeaders,
