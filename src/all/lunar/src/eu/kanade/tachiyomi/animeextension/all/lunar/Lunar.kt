@@ -56,7 +56,7 @@ import java.net.URLEncoder
 class Lunar : Source() {
 
     override val name = "Lunar"
-    override val baseUrl = "https://lunarx.to"
+    override val baseUrl = "https://lunarx.cz"
     override val lang = "all"
     override val supportsLatest = true
 
@@ -81,9 +81,10 @@ class Lunar : Source() {
 
     // ============================== POPULAR ANIME ==============================
 
-    override fun popularAnimeRequest(page: Int): Request = GET("$API_BASE/api/animes/search?query=", headers)
+    override fun popularAnimeRequest(page: Int): Request = GET("$API_BASE/api/animes/search?query=#$page", headers)
 
     override fun popularAnimeParse(response: Response): AnimesPage {
+        val page = response.request.url.fragment?.toIntOrNull() ?: 1
         val searchData = response.parseAs<SearchResponse>(json)
         val allAnime = searchData.animes.map { item ->
             SAnime.create().apply {
@@ -92,15 +93,28 @@ class Lunar : Source() {
                 thumbnail_url = item.poster_url
             }
         }
-        return paginateList(allAnime, 1)
+        return paginateList(allAnime, page)
     }
 
     // ============================== LATEST UPDATES ==============================
 
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/api/anime/latest-aired?limit=25", headers)
+    @Volatile
+    private var latestNextCursor: String? = null
+
+    override fun latestUpdatesRequest(page: Int): Request {
+        if (page == 1) latestNextCursor = null
+        val cursor = latestNextCursor
+        val url = if (page > 1 && !cursor.isNullOrBlank()) {
+            "$baseUrl/api/anime/latest-aired?limit=25&cursor=${URLEncoder.encode(cursor, "UTF-8")}"
+        } else {
+            "$baseUrl/api/anime/latest-aired?limit=25"
+        }
+        return GET(url, headers)
+    }
 
     override fun latestUpdatesParse(response: Response): AnimesPage {
         val latestData = response.parseAs<LatestResponse>(json)
+        latestNextCursor = latestData.next_cursor
         val animeList = latestData.data.map { item ->
             SAnime.create().apply {
                 url = "/anime/${item.anime_id}"
@@ -108,10 +122,36 @@ class Lunar : Source() {
                 thumbnail_url = item.cover
             }
         }
-        return AnimesPage(animeList, latestData.has_more)
+        return AnimesPage(animeList, latestData.has_more && !latestData.next_cursor.isNullOrBlank())
     }
 
     // ============================== SEARCH ANIME ==============================
+
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        val req = searchAnimeRequest(page, query, filters)
+        val searchData = client.newCall(req).execute().use { it.parseAs<SearchResponse>(json) }
+
+        val langFilter = filters.filterIsInstance<Filters.LanguageFilter>().firstOrNull()?.toUriPart().orEmpty()
+        val yearFilter = filters.filterIsInstance<Filters.YearFilter>().firstOrNull()?.state?.trim().orEmpty()
+        val genreFilters = filters.filterIsInstance<Filters.GenreFilter>().firstOrNull()?.getIncluded().orEmpty()
+
+        val filtered = searchData.animes.filter { item ->
+            val matchesLang = langFilter.isBlank() || item.genres.any { it.equals(langFilter, ignoreCase = true) }
+            val matchesYear = yearFilter.isBlank() || item.start_year?.toString() == yearFilter
+            val matchesGenres = genreFilters.isEmpty() || genreFilters.all { g ->
+                item.genres.any { it.equals(g, ignoreCase = true) }
+            }
+            matchesLang && matchesYear && matchesGenres
+        }.map { item ->
+            SAnime.create().apply {
+                url = "/anime/${item.slug}"
+                title = item.title.orEmpty()
+                thumbnail_url = item.poster_url
+            }
+        }
+
+        return paginateList(filtered, page)
+    }
 
     override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val encodedQuery = URLEncoder.encode(query.trim(), "UTF-8")
@@ -421,30 +461,26 @@ class Lunar : Source() {
         val rawSlug = response.request.url.queryParameter("slug") ?: return emptyList()
         val cleanSlug = extractCleanSlug(rawSlug)
 
-        var seasonsCount = runCatching {
+        val seasonsCount = runCatching {
             val seasonsData = response.parseAs<SeasonsResponse>(json)
             maxOf(1, seasonsData.seasons)
         }.getOrDefault(1)
-
-        val slug = if (seasonsCount <= 0 && cleanSlug != rawSlug) {
-            cleanSlug
-        } else {
-            rawSlug
-        }
 
         val episodes = mutableListOf<SEpisode>()
         var globalEpisodeNum = 1F
 
         for (season in 1..seasonsCount) {
-            var seasonReq = GET("$API_BASE/api/animes/episodes?slug=$slug&season=$season", headers)
+            var activeSlug = rawSlug
+            var seasonReq = GET("$API_BASE/api/animes/episodes?slug=$activeSlug&season=$season", headers)
             var epCount = runCatching {
                 val seasonResp = client.newCall(seasonReq).execute()
                 val countData = seasonResp.parseAs<EpisodesCountResponse>(json)
                 countData.episodes
             }.getOrDefault(0)
 
-            if (epCount == 0 && slug != cleanSlug) {
-                seasonReq = GET("$API_BASE/api/animes/episodes?slug=$cleanSlug&season=$season", headers)
+            if (epCount == 0 && rawSlug != cleanSlug) {
+                activeSlug = cleanSlug
+                seasonReq = GET("$API_BASE/api/animes/episodes?slug=$activeSlug&season=$season", headers)
                 epCount = runCatching {
                     val seasonResp = client.newCall(seasonReq).execute()
                     val countData = seasonResp.parseAs<EpisodesCountResponse>(json)
@@ -453,7 +489,8 @@ class Lunar : Source() {
             }
 
             for (ep in 1..epCount) {
-                val epData = EpisodeData(slug = slug, season = season, episode = ep)
+                val globalEp = globalEpisodeNum.toInt()
+                val epData = EpisodeData(slug = activeSlug, season = season, episode = ep, globalEpisode = globalEp)
                 episodes.add(
                     SEpisode.create().apply {
                         url = epData.toJsonString(json)
@@ -513,7 +550,13 @@ class Lunar : Source() {
             }
             val p = h.hoster?.lowercase()?.trim().orEmpty()
             if (p.isNotBlank()) {
-                distinctProviders.add(p)
+                val canonProvider = when (p) {
+                    "dood" -> "doodstream"
+                    "lulu" -> "luluvdo"
+                    "strcloud" -> "streamtape"
+                    else -> p
+                }
+                distinctProviders.add(canonProvider)
             }
         }
 
@@ -522,6 +565,7 @@ class Lunar : Source() {
         distinctProviders.add("fastcloud")
 
         val hosterList = mutableListOf<Hoster>()
+        val thirdPartyEp = data.globalEpisode ?: data.episode ?: 1
 
         if (distinctLangs.size > distinctProviders.size) {
             // MODE: Language as Hoster
@@ -535,14 +579,14 @@ class Lunar : Source() {
                     "Italian" -> "it"
                     else -> lang.lowercase()
                 }
-                hosterList.add(Hoster(hosterName = lang, hosterUrl = "lang:${data.slug}|${data.season}|${data.episode}|$langKey"))
+                hosterList.add(Hoster(hosterName = lang, hosterUrl = "lang:${data.slug}|${data.season}|${data.episode}|$langKey|$thirdPartyEp"))
             }
             val preferredLang = preferences.getString(PREF_LANG_KEY, PREF_LANG_DEFAULT) ?: PREF_LANG_DEFAULT
-            return hosterList.sortedByDescending { it.hosterUrl.endsWith("|$preferredLang", ignoreCase = true) }
+            return hosterList.sortedByDescending { it.hosterUrl.contains("|$preferredLang|", ignoreCase = true) || it.hosterUrl.endsWith("|$preferredLang", ignoreCase = true) }
         } else {
             // MODE: Provider as Hoster
             // 1. Fast Cloud
-            hosterList.add(Hoster(hosterName = "Fast Cloud", hosterUrl = "provider:${data.slug}|${data.season}|${data.episode}|fastcloud"))
+            hosterList.add(Hoster(hosterName = "Fast Cloud", hosterUrl = "provider:${data.slug}|${data.season}|${data.episode}|fastcloud|$thirdPartyEp"))
 
             // 2. Direct Providers
             for (provider in distinctProviders) {
@@ -551,15 +595,15 @@ class Lunar : Source() {
                     "vidmoly" -> "Vidmoly"
                     "voe" -> "VOE"
                     "filemoon" -> "Filemoon"
-                    "doodstream", "dood" -> "DoodStream"
+                    "doodstream" -> "DoodStream"
                     "streamtape" -> "StreamTape"
-                    "luluvdo", "lulu" -> "LuluStream"
+                    "luluvdo" -> "LuluStream"
                     "streamwish" -> "StreamWish"
                     "vidguard" -> "Vidguard"
                     "videzz" -> "Videzz"
                     else -> provider.replaceFirstChar { it.uppercase() }
                 }
-                hosterList.add(Hoster(hosterName = displayName, hosterUrl = "provider:${data.slug}|${data.season}|${data.episode}|$provider"))
+                hosterList.add(Hoster(hosterName = displayName, hosterUrl = "provider:${data.slug}|${data.season}|${data.episode}|$provider|$thirdPartyEp"))
             }
             val preferredHoster = preferences.getString(PREF_HOSTER_KEY, PREF_HOSTER_DEFAULT) ?: PREF_HOSTER_DEFAULT
             return hosterList.sortedByDescending { it.hosterName.contains(preferredHoster, ignoreCase = true) }
@@ -575,6 +619,7 @@ class Lunar : Source() {
         val season = parts[1].toIntOrNull() ?: 1
         val episode = parts[2].toIntOrNull() ?: 1
         val target = parts[3].lowercase()
+        val thirdPartyEp = parts.getOrNull(4)?.toIntOrNull() ?: episode
         val cleanSlug = extractCleanSlug(slug)
 
         var streamReq = GET("$API_BASE/api/stream?slug=$slug&season=$season&episode=$episode", headers)
@@ -616,14 +661,14 @@ class Lunar : Source() {
             }.toMutableList()
 
             if (target == "en" || target == "english") {
-                videos.addAll(fetch3rdProviderVideos(slug, episode, showProvider = true))
+                videos.addAll(fetch3rdProviderVideos(slug, thirdPartyEp, showProvider = true))
             }
 
             return videos.sortVideos()
         } else {
             // MODE: Provider folder -> show [Language - Type] [Quality]
             if (target == "fastcloud") {
-                return fetch3rdProviderVideos(slug, episode, showProvider = false)
+                return fetch3rdProviderVideos(slug, thirdPartyEp, showProvider = false)
             }
 
             val matchingHosters = allHosters.filter {
@@ -874,8 +919,9 @@ class Lunar : Source() {
 
             val videoList = mutableListOf<Video>()
 
-            when (audio.lowercase()) {
-                "dual" -> {
+            val audioLower = audio.lowercase()
+            when {
+                audioLower.contains("dual") -> {
                     val dubPrefix = if (showProvider) "[Dub] [$serverName] " else "[English Dub (Dual)] "
                     val subPrefix = if (showProvider) "[Sub] [$serverName] " else "[English Sub] "
 
@@ -901,7 +947,7 @@ class Lunar : Source() {
                     )
                 }
 
-                "dub" -> {
+                audioLower.contains("dub") -> {
                     val prefix = if (showProvider) "[Dub] [$serverName] " else "[English Dub] "
                     videoList.addAll(
                         playlistUtils.extractFromHls(
@@ -915,7 +961,7 @@ class Lunar : Source() {
                     )
                 }
 
-                "hsub" -> {
+                audioLower.contains("hsub") -> {
                     val prefix = if (showProvider) "[HSub] [$serverName] " else "[English HSub] "
                     videoList.addAll(
                         playlistUtils.extractFromHls(
@@ -983,12 +1029,108 @@ class Lunar : Source() {
         return client.get(url, tileHeaders).use { BitmapFactory.decodeStream(it.body.byteStream()) }
     }
 
-    private fun json5ToJson(json5: String): String = json5
-        .replace(JSON5_KEY_REGEX) {
-            "${it.groupValues[1]}\"${it.groupValues[2]}\"${it.groupValues[3]}"
+    private fun json5ToJson(input: String): String {
+        val out = StringBuilder(input.length + 64)
+        var i = 0
+        val n = input.length
+        var expectKeyOrClose = false
+
+        while (i < n) {
+            val c = input[i]
+            when {
+                c == '"' -> {
+                    out.append(c)
+                    i++
+                    while (i < n) {
+                        val sc = input[i]
+                        out.append(sc)
+                        i++
+                        if (sc == '\\' && i < n) {
+                            out.append(input[i])
+                            i++
+                        } else if (sc == '"') {
+                            break
+                        }
+                    }
+                    expectKeyOrClose = false
+                }
+
+                c == '\'' -> {
+                    out.append('"')
+                    i++
+                    while (i < n) {
+                        val sc = input[i]
+                        if (sc == '\\' && i + 1 < n) {
+                            val next = input[i + 1]
+                            if (next == '\'') out.append('\'') else out.append(sc).append(next)
+                            i += 2
+                        } else if (sc == '\'') {
+                            i++
+                            break
+                        } else if (sc == '"') {
+                            out.append("\\\"")
+                            i++
+                        } else {
+                            out.append(sc)
+                            i++
+                        }
+                    }
+                    out.append('"')
+                    expectKeyOrClose = false
+                }
+
+                c == '{' || c == ',' -> {
+                    out.append(c)
+                    i++
+                    expectKeyOrClose = true
+                }
+
+                c.isWhitespace() -> {
+                    out.append(c)
+                    i++
+                }
+
+                input.startsWith("void 0", i) &&
+                    (i == 0 || !input[i - 1].isLetterOrDigit()) &&
+                    (i + 6 >= n || !input[i + 6].isLetterOrDigit()) -> {
+                    out.append("null")
+                    i += 6
+                    expectKeyOrClose = false
+                }
+
+                input.startsWith("undefined", i) &&
+                    (i == 0 || !input[i - 1].isLetterOrDigit()) &&
+                    (i + 9 >= n || !input[i + 9].isLetterOrDigit()) -> {
+                    out.append("null")
+                    i += 9
+                    expectKeyOrClose = false
+                }
+
+                expectKeyOrClose && (c.isLetterOrDigit() || c == '_' || c == '$') -> {
+                    val start = i
+                    while (i < n && (input[i].isLetterOrDigit() || input[i] == '_' || input[i] == '$')) {
+                        i++
+                    }
+                    val ident = input.substring(start, i)
+                    var j = i
+                    while (j < n && input[j].isWhitespace()) j++
+                    if (j < n && input[j] == ':') {
+                        out.append('"').append(ident).append('"')
+                    } else {
+                        out.append(ident)
+                    }
+                    expectKeyOrClose = false
+                }
+
+                else -> {
+                    out.append(c)
+                    i++
+                    if (c == '}' || c == ']') expectKeyOrClose = false
+                }
+            }
         }
-        .replace(JSON5_TRAILING_COMMA_REGEX, "$1")
-        .replace(JSON5_UNDEFINED_REGEX, ": null")
+        return out.toString().replace(JSON5_TRAILING_COMMA_REGEX, "$1")
+    }
 
     // ============================== VIDEO LIST (FALLBACK) ==============================
 
@@ -1002,6 +1144,7 @@ class Lunar : Source() {
 
     override fun videoListParse(response: Response): List<Video> {
         val slug = response.request.url.queryParameter("slug") ?: extractSlug(response.request.url.encodedPath)
+        val season = response.request.url.queryParameter("season")?.toIntOrNull() ?: 1
         val episode = response.request.url.queryParameter("episode")?.toIntOrNull() ?: 1
         val cleanSlug = extractCleanSlug(slug)
 
@@ -1010,7 +1153,7 @@ class Lunar : Source() {
         }.getOrNull()
 
         if ((streamData == null || streamData.episodes.isEmpty()) && cleanSlug != slug) {
-            val fallbackReq = GET("$API_BASE/api/stream?slug=$cleanSlug&episode=$episode", headers)
+            val fallbackReq = GET("$API_BASE/api/stream?slug=$cleanSlug&season=$season&episode=$episode", headers)
             streamData = runCatching {
                 val fallbackResp = client.newCall(fallbackReq).execute()
                 fallbackResp.parseAs<StreamResponse>(json)
@@ -1256,7 +1399,7 @@ class Lunar : Source() {
     }
 
     companion object {
-        private const val API_BASE = "https://api.lunarx.to"
+        private const val API_BASE = "https://api.lunarx.cz"
 
         private const val PREF_LANG_KEY = "preferred_language"
         private const val PREF_LANG_DEFAULT = "en"
@@ -1276,9 +1419,7 @@ class Lunar : Source() {
         private const val THUMBNAILS_PREFIX = "thumbnails:"
 
         private val EMBED_DATA_REGEX = Regex("""type:\s*"data",\s*data:\s*(\{.*?\}),?\s*uses:""", RegexOption.DOT_MATCHES_ALL)
-        private val JSON5_KEY_REGEX = Regex("""([{,]\s*)([\w_]+)(\s*:)""")
         private val JSON5_TRAILING_COMMA_REGEX = Regex(""",\s*([}\]])""")
-        private val JSON5_UNDEFINED_REGEX = Regex(""":\s*undefined\b""")
         private val HLS_SCRIPT_REGEX = Regex("""href="([^"]*hls\.js[^"]*)"""")
         private val XOR_MASK_REGEX = Regex("""for\(var f=\[(\d{1,3}(?:,\d{1,3}){15})]""")
     }
@@ -1377,6 +1518,7 @@ class Lunar : Source() {
         val slug: String? = null,
         val season: Int? = null,
         val episode: Int? = null,
+        val globalEpisode: Int? = null,
     )
 
     @Serializable
