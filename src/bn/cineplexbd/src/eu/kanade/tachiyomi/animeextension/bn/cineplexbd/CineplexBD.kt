@@ -37,6 +37,8 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import uy.kohesive.injekt.injectLazy
+import java.util.Collections
+import java.util.LinkedHashMap
 
 @Source
 abstract class CineplexBD :
@@ -49,17 +51,21 @@ abstract class CineplexBD :
     private val json: Json by injectLazy()
     private val fastStream by preferences.delegate(PREF_FAST_STREAM_KEY, PREF_FAST_STREAM_DEFAULT)
 
-    @Volatile
-    private var streamCookies = ""
+    // Keyed per stream: a stream keeps the credentials of its own page while another video resolves
+    private val streamCredentials = Collections.synchronizedMap(
+        object : LinkedHashMap<String, StreamCredentials>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, StreamCredentials>) =
+                size > CREDENTIALS_LIMIT
+        },
+    )
 
     @Volatile
-    private var streamReferer = ""
+    private var latestCredentials: StreamCredentials? = null
 
     private val cineplexStream by lazy {
         CineplexStream(
             client = network.client,
-            cookie = { streamCookies },
-            referer = { streamReferer.ifEmpty { baseUrl } },
+            credentials = { url -> streamCredentials[streamKey(url)] ?: latestCredentials },
             enabled = { fastStream },
         )
     }
@@ -632,12 +638,12 @@ abstract class CineplexBD :
             .build()
 
         // The player drops these on the segments and the AES key it requests itself
-        streamCookies = cookies
-        streamReferer = url
+        rememberCredentials(url, cookies, url)
 
         if (url.endsWith(".mp4") || url.endsWith(".mkv") || url.contains("/Data/") || url.contains(".m3u8")) {
             val transformed = transformVodUrl(url)
             val finalUrl = if (transformed.startsWith("http")) transformed else "$baseUrl/${transformed.trimStart('/')}"
+            rememberCredentials(finalUrl, cookies, url)
             val quality = if (finalUrl.contains(".m3u8")) "HLS" else "Direct"
             return listOf(Video(videoUrl = finalUrl, videoTitle = quality, headers = videoHeaders))
         }
@@ -655,6 +661,7 @@ abstract class CineplexBD :
         if (!videoUrl.isNullOrBlank()) {
             val transformed = transformVodUrl(videoUrl)
             val finalUrl = if (transformed.startsWith("http")) transformed else "$baseUrl/${transformed.trimStart('/')}"
+            rememberCredentials(finalUrl, cookies, url)
             val quality = if (finalUrl.contains(".m3u8")) "HLS" else "Original"
             return listOf(Video(videoUrl = finalUrl, videoTitle = quality, headers = videoHeaders))
         }
@@ -759,6 +766,12 @@ abstract class CineplexBD :
 
     private fun cleanEpisodeName(rawName: String, season: String, epKey: String): String = "Episode $epKey"
 
+    private fun rememberCredentials(videoUrl: String, cookies: String, referer: String) {
+        val credentials = StreamCredentials(cookies, referer)
+        latestCredentials = credentials
+        videoUrl.toHttpUrlOrNull()?.let { streamCredentials[streamKey(it)] = credentials }
+    }
+
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         SwitchPreferenceCompat(screen.context).apply {
             key = PREF_STATS_KEY
@@ -781,5 +794,6 @@ abstract class CineplexBD :
         private const val PREF_STATS_DEFAULT = true
         private const val PREF_FAST_STREAM_KEY = "fast_stream"
         private const val PREF_FAST_STREAM_DEFAULT = true
+        private const val CREDENTIALS_LIMIT = 32
     }
 }
