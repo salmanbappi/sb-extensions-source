@@ -3,9 +3,9 @@ package eu.kanade.tachiyomi.lib.voeextractor
 import android.media.MediaMetadataRetriever
 import android.util.Base64
 import android.util.Log
-import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.utils.UrlUtils

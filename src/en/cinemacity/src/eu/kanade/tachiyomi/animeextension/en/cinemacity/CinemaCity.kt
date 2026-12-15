@@ -2,8 +2,6 @@ package eu.kanade.tachiyomi.animeextension.en.cinemacity
 
 import android.util.Base64
 import androidx.preference.PreferenceScreen
-import eu.kanade.tachiyomi.lib.cloudflareinterceptor.CloudflareInterceptor
-import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -12,6 +10,8 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.lib.cloudflareinterceptor.CloudflareInterceptor
+import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
@@ -152,9 +152,12 @@ abstract class CinemaCity :
             val items = document.playerItems()
             when {
                 items.isNotEmpty() -> items.toEpisodes(anime)
+
                 !document.isPlayerLocked() -> emptyList()
+
                 // Animiru asks for both at once: keep the details instead of failing the whole update
                 fetchDetails -> episodes
+
                 else -> throw Exception(SIGN_IN_MESSAGE)
             }
         } else {
@@ -222,6 +225,7 @@ abstract class CinemaCity :
             val file = script?.playerFile()
             when {
                 script == null || file == null -> emptyList()
+
                 file.removePrefix("[").trimStart().startsWith("{") ->
                     runCatching { file.parseAs<List<PlayerItem>>() }.getOrDefault(emptyList())
 

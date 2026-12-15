@@ -342,7 +342,9 @@ abstract class Fojik :
             redirectTarget(fileUrl.newBuilder().encodedPath("/embed").build(), fileUrl)
                 ?.takeUnless { it.isArchive() || it.encodedPath == ALBUM_PATH }
                 ?.let { it.toString() to pageHeaders }
+
         fileUrl.host.endsWith(SHAREPOINT_HOST) -> sharePointDownload(fileUrl)
+
         else -> cloudDownloadLink(fileUrl)?.let { it to pageHeaders }
     }
 

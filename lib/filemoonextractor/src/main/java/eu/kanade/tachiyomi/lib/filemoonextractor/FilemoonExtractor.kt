@@ -2,8 +2,8 @@ package eu.kanade.tachiyomi.lib.filemoonextractor
 
 import android.util.Base64
 import android.util.Log
-import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import keiyoushi.utils.bodyString
@@ -293,6 +293,7 @@ class FilemoonExtractor(private val client: OkHttpClient) {
     private fun decrypt(input: PlaybackData): String {
         val keyBytes = when (input.version) {
             null -> input.keyParts.map { decodeBase64Url(it) }.fold(ByteArray(0)) { acc, bytes -> acc + bytes }
+
             else -> {
                 val v = input.version.toIntOrNull() ?: 1
                 val parts = input.keyParts

@@ -82,6 +82,7 @@ object MegaPlaySourcesFieldSerializer : KSerializer<String?> {
         val element = (decoder as JsonDecoder).decodeJsonElement()
         return when (element) {
             is JsonObject -> element["file"]?.jsonPrimitive?.content
+
             is JsonArray -> element.firstOrNull()?.let {
                 when (it) {
                     is JsonObject -> it["file"]?.jsonPrimitive?.content
@@ -89,7 +90,9 @@ object MegaPlaySourcesFieldSerializer : KSerializer<String?> {
                     else -> null
                 }
             }
+
             is JsonPrimitive -> element.content
+
             else -> null
         }
     }
@@ -102,6 +105,7 @@ object SourcesSerializer : KSerializer<String> {
 
     override fun deserialize(decoder: Decoder): String = when (val element = (decoder as JsonDecoder).decodeJsonElement()) {
         is JsonObject -> element["file"]?.jsonPrimitive?.content
+
         is JsonArray -> element.firstOrNull()?.let {
             when (it) {
                 is JsonObject -> it["file"]?.jsonPrimitive?.content
@@ -109,6 +113,7 @@ object SourcesSerializer : KSerializer<String> {
                 else -> null
             }
         }
+
         is JsonPrimitive -> element.content
     } ?: throw IllegalStateException("No valid m3u8 found in sources")
 

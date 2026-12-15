@@ -276,7 +276,6 @@ abstract class Vegamovies :
 
     // Parse multi-season & multi-episode TV series & movies from post DOM HTML.
     private fun parseEpisodeList(doc: Document, anime: SAnime): List<SEpisode> {
-
         val pageText = doc.selectFirst("div.entry-content")?.text() ?: ""
         val audioTag = when {
             pageText.contains("Dual Audio", ignoreCase = true) -> "Dual Audio"

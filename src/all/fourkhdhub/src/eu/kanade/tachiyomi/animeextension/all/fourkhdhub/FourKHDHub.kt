@@ -2,7 +2,6 @@ package eu.kanade.tachiyomi.animeextension.all.fourkhdhub
 
 import android.util.Base64
 import androidx.preference.PreferenceScreen
-import eu.kanade.tachiyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.animeextension.BuildConfig
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -11,6 +10,7 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
@@ -291,14 +291,21 @@ abstract class FourKHDHub :
         val path = httpUrl.encodedPath.lowercase()
         return when {
             host.contains("hubcloud") || path.contains("hubcloud.php") -> resolveHubCloud(url, suffix)
+
             host.contains("hubdrive") -> resolveHubDrive(url, suffix, depth)
+
             host.contains("hubcdn") -> resolveHubCdn(url, suffix)
+
             host.contains("hblinks") -> resolveHblinks(url, suffix, depth)
+
             host.contains("pixeldrain") || host.contains("pixelserver") -> listOfNotNull(pixeldrainVideo(url, "PixelDrain$suffix"))
+
             host.contains("hdstream4u") || host.contains("hubstream") ->
                 vidHideExtractor.videosFromUrl(url) { quality -> "VidHide - $quality$suffix" }
+
             path.endsWith(".mp4") || path.endsWith(".mkv") || path.endsWith(".m3u8") ->
                 listOf(Video(videoUrl = url, videoTitle = "Direct Link$suffix", headers = headers))
+
             httpUrl.queryParameter("id") != null -> {
                 val redirected = getRedirectLink(url)
                 if (redirected.isNotEmpty() && redirected != url) {
@@ -307,6 +314,7 @@ abstract class FourKHDHub :
                     emptyList()
                 }
             }
+
             else -> emptyList()
         }
     }
@@ -371,21 +379,29 @@ abstract class FourKHDHub :
 
         return when {
             label.contains("fslv2") -> video("FSL Server v2", directLink())
+
             label.contains("fsl server") -> video("FSL Server", directLink())
+
             label.contains("download file") -> video("Download", getRedirectUrl(link, referer))
+
             label.contains("buzzserver") || label.contains("buzz server") -> {
                 val buzzHeaders = headers.newBuilder().set("Referer", link).build()
                 val location = noRedirectClient.get("${link.trimEnd('/')}/download", buzzHeaders, CacheControl.FORCE_NETWORK, ensureSuccess = false)
                     .use { it.header("hx-redirect") }
                 location?.takeIf { it.isNotBlank() }?.let { video("BuzzServer", it) }
             }
+
             label.contains("pixeldra") || label.contains("pixelserver") || label.contains("pixel server") -> {
                 val realLink = PIXELDRAIN_VAR_REGEX.find(document.html())?.groupValues?.get(1) ?: link
                 pixeldrainVideo(realLink, "HubCloud (Pixeldrain)$labelExtras")
             }
+
             label.contains("s3 server") -> video("S3 Server", directLink())
+
             label.contains("mega server") -> video("Mega Server", directLink())
+
             label.contains("pdl server") -> video("PDL Server", directLink())
+
             label.contains("10gbps") || label.contains("10 gbps") || label.contains("10gb") -> {
                 val finalUrl = client.get(link, headers, CacheControl.FORCE_NETWORK, ensureSuccess = false)
                     .use { it.request.url }
@@ -397,6 +413,7 @@ abstract class FourKHDHub :
                 }
                 mediaUrl?.let { video("10Gbps", it.toString()) }
             }
+
             else -> null
         }
     }

@@ -49,6 +49,7 @@ abstract class AnimeSogo :
             val suffix = serverName.substringAfter("Server", "").trim()
             "Kiwi-Stream" + if (suffix.isNotEmpty()) " $suffix" else ""
         }
+
         else -> serverName.trimEnd('-', ' ')
     }
 

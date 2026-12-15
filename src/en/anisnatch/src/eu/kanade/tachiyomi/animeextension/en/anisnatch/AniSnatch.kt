@@ -719,7 +719,6 @@ abstract class AniSnatch :
     }
 
     private fun parseEpisodeList(animeId: Int, dataObj: JsonObject?, info: JsonObject?): List<SEpisode> {
-
         val lastEp = info?.get("lastep")?.jsonPrimitive?.content?.toIntOrNull() ?: 0
 
         val showThumbnails = preferences.getBoolean(PREF_SHOW_THUMBNAILS_KEY, true)

@@ -2,8 +2,8 @@ package eu.kanade.tachiyomi.lib.vidguardextractor
 
 import android.util.Base64
 import android.util.Log
-import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import keiyoushi.utils.decodeHex
 import keiyoushi.utils.parseAs

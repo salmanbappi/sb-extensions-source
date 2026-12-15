@@ -2,8 +2,6 @@ package eu.kanade.tachiyomi.animeextension.en.anichan
 
 import android.content.SharedPreferences
 import androidx.preference.PreferenceScreen
-import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
-import eu.kanade.tachiyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -14,6 +12,8 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.TimeStamp
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
+import eu.kanade.tachiyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.util.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
@@ -267,7 +267,9 @@ abstract class Anichan :
     private fun WebResponse.toServers(keys: SiteKeys, sessionKey: String): List<ServerDto>? {
         when {
             status == 401 || status == 403 -> return null
+
             status == 0 -> throw IOException("Couldn't reach AniChan")
+
             status !in 200..299 -> {
                 val detail = runCatching { body.parseAs<ErrorDto>().detail }.getOrNull()
                 if (detail == "session") return null

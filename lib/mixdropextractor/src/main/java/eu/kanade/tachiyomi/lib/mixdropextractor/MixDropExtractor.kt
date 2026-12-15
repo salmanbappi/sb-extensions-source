@@ -2,9 +2,9 @@ package eu.kanade.tachiyomi.lib.mixdropextractor
 
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.lib.unpacker.autoUnpacker
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
-import eu.kanade.tachiyomi.lib.unpacker.autoUnpacker
 import okhttp3.Headers
 import okhttp3.OkHttpClient
 import java.net.URLDecoder

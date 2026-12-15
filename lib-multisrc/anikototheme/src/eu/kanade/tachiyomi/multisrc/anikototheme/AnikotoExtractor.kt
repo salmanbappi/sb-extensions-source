@@ -112,10 +112,13 @@ class AnikotoExtractor(private val theme: AnikotoTheme) {
             // A direct playlist, even under a /stream/ path, before the MegaPlay embed rule
             isKiwiStream(server.serverName, embedLink) ->
                 extractFromKiwi(embedLink, server)
+
             isDirectPlaylist(embedLink) ->
                 extractDirectM3u8(embedLink, server)
+
             isMegaPlayServer(server.serverName) || isMegaPlayUrl(embedLink) ->
                 extractFromMegaPlay(embedLink, server)
+
             else -> {
                 Log.w("AnikotoExtractor", "No extractor for ${server.serverName}: $embedLink")
                 emptyList()
@@ -137,9 +140,7 @@ class AnikotoExtractor(private val theme: AnikotoTheme) {
         emptyList()
     }
 
-
-    private fun isKiwiStream(serverName: String, embedUrl: String): Boolean =
-        serverName.contains("Kiwi", ignoreCase = true) && embedUrl.contains("#")
+    private fun isKiwiStream(serverName: String, embedUrl: String): Boolean = serverName.contains("Kiwi", ignoreCase = true) && embedUrl.contains("#")
 
     private fun extractFromKiwi(embedUrl: String, server: AnikotoTheme.VideoData): List<Video> {
         val fragment = embedUrl.substringAfter("#", "")

@@ -343,7 +343,6 @@ abstract class Nepu :
     }
 
     private fun episodeListParse(doc: Document, url: String): List<SEpisode> {
-
         if (url.contains("/movie/")) {
             return listOf(
                 SEpisode.create().apply {
@@ -582,8 +581,11 @@ abstract class Nepu :
 
         val directVideos = when (mode) {
             "embed" -> extractVideosForEmbed(target, pageUrl)
+
             "iframe" -> extractVideosForIframe(target)
+
             "webview" -> emptyList()
+
             else -> runCatching {
                 withContext(Dispatchers.IO) {
                     client.newCall(GET(pageUrl, headers)).execute().use { extractVideosFromResponse(it) }
