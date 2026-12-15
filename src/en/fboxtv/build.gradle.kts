@@ -13,7 +13,9 @@ yuzono {
 
     source {
         lang = "en"
-        custom("https://fboxtv.bz")
+        baseUrl {
+            custom("https://fboxtv.bz")
+        }
     }
 }
 

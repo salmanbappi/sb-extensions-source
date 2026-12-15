@@ -7,7 +7,7 @@ plugins {
 yuzono {
     name = "Zanix"
     className = "FourAnimo"
-    versionCode = 28
+    versionCode = 29
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

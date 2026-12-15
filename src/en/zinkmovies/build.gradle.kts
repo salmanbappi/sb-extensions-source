@@ -13,6 +13,8 @@ yuzono {
 
     source {
         lang = "en"
-        custom("https://new2.zinkmovies.mobi")
+        baseUrl {
+            custom("https://new2.zinkmovies.mobi")
+        }
     }
 }

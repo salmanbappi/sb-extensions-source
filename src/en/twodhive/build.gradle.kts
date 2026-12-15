@@ -7,17 +7,20 @@ plugins {
 yuzono {
     name = "2Dhive"
     className = "TwoDHive"
-    versionCode = 10
+    versionCode = 11
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "en"
-        baseUrl = "https://2dhive.com"
+        baseUrl {
+            custom("https://2dhive.com")
+        }
     }
 }
 
 dependencies {
+    implementation(project(":lib:cloudflareinterceptor"))
     implementation(project(":lib:playlistutils"))
     implementation(project(":lib:okruextractor"))
 }

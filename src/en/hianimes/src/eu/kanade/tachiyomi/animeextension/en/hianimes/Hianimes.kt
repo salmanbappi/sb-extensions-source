@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.animeextension.en.hianimes
 import android.util.Base64
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.m3u8server.M3u8Integration
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.FetchType
@@ -15,8 +16,14 @@ import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
-import keiyoushi.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
+import keiyoushi.utils.getPreferencesLazy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
@@ -31,13 +38,17 @@ import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
+import uy.kohesive.injekt.injectLazy
 
-class Hianimes : Source() {
+@Source
+abstract class Hianimes :
+    AniSource(),
+    ConfigurableAnimeSource {
 
-    override val name = "Hianimes"
-    override val baseUrl = "https://hianimes.se"
-    override val lang = "en"
     override val supportsLatest = true
+
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
 
     private val apiUrl = "https://animehot.cc/api"
 
@@ -123,46 +134,59 @@ class Hianimes : Source() {
         Filters.GenreFilter(),
     )
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
         val detail = getAnime(anime.url)
-        return anime.apply {
-            title = detail.string("title").ifBlank { title }
-            thumbnail_url = detail.string("image").ifBlank { thumbnail_url.orEmpty() }
-            description = detail.string("synopsis").replace(HTML_TAGS, "").trim()
-            genre = detail.array("genres").joinToString(", ") { it.jsonPrimitive.content }
-            status = when (detail.string("Status").lowercase()) {
-                "currently airing", "releasing", "ongoing" -> SAnime.ONGOING
-                "finished airing", "completed" -> SAnime.COMPLETED
-                else -> SAnime.UNKNOWN
-            }
-            author = detail.string("Producers").ifBlank { null }
-            initialized = true
-        }
-    }
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val episodes = getAnime(anime.url).array("episodes")
-        return episodes.mapNotNull { item ->
-            val episode = item.jsonObject
-            val number = episode["episodeNumber"]?.jsonPrimitive?.contentOrNull?.toFloatOrNull() ?: return@mapNotNull null
-            SEpisode.create().apply {
-                url = "${anime.url}#ep=$number"
-                name = episode.string("title").ifBlank { "Episode $number" }
-                episode_number = number
-                val links = episode.objectOrNull("link")
-                val hasSub = links?.array("sub")?.isNotEmpty() == true
-                val hasDub = links?.array("dub")?.isNotEmpty() == true
-                scanlator = when {
-                    hasSub && hasDub -> "Sub / Dub"
-                    hasDub -> "Dub"
-                    hasSub -> "Sub"
-                    else -> null
+        val updatedAnime = if (fetchDetails) {
+            SAnime.create().apply {
+                url = anime.url
+                title = detail.string("title").ifBlank { anime.title }
+                thumbnail_url = detail.string("image").ifBlank { anime.thumbnail_url.orEmpty() }
+                description = detail.string("synopsis").replace(HTML_TAGS, "").trim()
+                genre = detail.array("genres").joinToString(", ") { it.jsonPrimitive.content }
+                status = when (detail.string("Status").lowercase()) {
+                    "currently airing", "releasing", "ongoing" -> SAnime.ONGOING
+                    "finished airing", "completed" -> SAnime.COMPLETED
+                    else -> SAnime.UNKNOWN
                 }
+                author = detail.string("Producers").ifBlank { null }
             }
-        }.sortedByDescending { it.episode_number }
+        } else {
+            null
+        }
+
+        val updatedEpisodes = if (fetchEpisodes) {
+            detail.array("episodes").mapNotNull { item ->
+                val episode = item.jsonObject
+                val number = episode["episodeNumber"]?.jsonPrimitive?.contentOrNull?.toFloatOrNull() ?: return@mapNotNull null
+                SEpisode.create().apply {
+                    url = "${anime.url}#ep=$number"
+                    name = episode.string("title").ifBlank { "Episode $number" }
+                    episode_number = number
+                    val links = episode.objectOrNull("link")
+                    val hasSub = links?.array("sub")?.isNotEmpty() == true
+                    val hasDub = links?.array("dub")?.isNotEmpty() == true
+                    scanlator = when {
+                        hasSub && hasDub -> "Sub / Dub"
+                        hasDub -> "Dub"
+                        hasSub -> "Sub"
+                        else -> null
+                    }
+                }
+            }.sortedByDescending { it.episode_number }
+        } else {
+            null
+        }
+
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val animeUrl = episode.url.substringBefore("#")
         val episodeNumber = episode.url.substringAfter("#ep=").toFloatOrNull() ?: return emptyList()
         val target = getAnime(animeUrl).array("episodes").firstOrNull {
@@ -197,7 +221,7 @@ class Hianimes : Source() {
         else -> host
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val embedHeaders = headers.newBuilder().set("Referer", "$baseUrl/").build()
 
         return hoster.hosterUrl.split(ENTRY_SEPARATOR).flatMap { entry ->
@@ -266,23 +290,23 @@ class Hianimes : Source() {
         )
     }
 
-    private suspend fun zokoVideos(embedUrl: String, audio: String): List<Video> {
-        val page = client.newCall(GET(embedUrl, headers)).execute().body.string()
-        val encrypted = ZOKO_PAYLOAD.find(page)?.groupValues?.get(1) ?: return emptyList()
-        val decrypted = runCatching { decodeZokoPayload(encrypted) }.getOrNull() ?: return emptyList()
+    private suspend fun zokoVideos(embedUrl: String, audio: String): List<Video> = withContext(Dispatchers.IO) {
+        val page = client.newCall(GET(embedUrl, headers)).execute().use { it.body.string() }
+        val encrypted = ZOKO_PAYLOAD.find(page)?.groupValues?.get(1) ?: return@withContext emptyList()
+        val decrypted = runCatching { decodeZokoPayload(encrypted) }.getOrNull() ?: return@withContext emptyList()
         val source = json.parseToJsonElement(decrypted).jsonObject.string("src")
-        if (!source.startsWith("https://") && !source.startsWith("http://")) return emptyList()
-        return playlistUtils.extractFromHls(
+        if (!source.startsWith("https://") && !source.startsWith("http://")) return@withContext emptyList()
+        playlistUtils.extractFromHls(
             playlistUrl = source,
             referer = embedUrl,
             videoNameGen = { quality -> "$quality [$audio]" },
         )
     }
 
-    private suspend fun megaPlayVideos(embedUrl: String, audio: String): List<Video> {
+    private suspend fun megaPlayVideos(embedUrl: String, audio: String): List<Video> = withContext(Dispatchers.IO) {
         val playerHeaders = headers.newBuilder().set("Referer", embedUrl).build()
-        val page = client.newCall(GET(embedUrl, playerHeaders)).execute().body.string()
-        val playerId = MEGAPLAY_ID.find(page)?.groupValues?.get(1) ?: return emptyList()
+        val page = client.newCall(GET(embedUrl, playerHeaders)).execute().use { it.body.string() }
+        val playerId = MEGAPLAY_ID.find(page)?.groupValues?.get(1) ?: return@withContext emptyList()
         val origin = embedUrl.toHttpUrl().let { "${it.scheme}://${it.host}" }
 
         val sourceHeaders = playerHeaders.newBuilder()
@@ -290,11 +314,11 @@ class Hianimes : Source() {
             .set("Accept", "application/json, text/javascript, */*; q=0.01")
             .build()
         val sourcesJson = client.newCall(GET("$origin/stream/getSources?id=$playerId", sourceHeaders))
-            .execute().body.string()
-        val root = runCatching { json.parseToJsonElement(sourcesJson).jsonObject }.getOrNull() ?: return emptyList()
+            .execute().use { it.body.string() }
+        val root = runCatching { json.parseToJsonElement(sourcesJson).jsonObject }.getOrNull() ?: return@withContext emptyList()
 
         val master = root.objectOrNull("sources")?.string("file").orEmpty()
-        if (!master.startsWith("http")) return emptyList()
+        if (!master.startsWith("http")) return@withContext emptyList()
 
         val subtitles = root.array("tracks").mapNotNull { item ->
             val track = item.jsonObject
@@ -314,7 +338,7 @@ class Hianimes : Source() {
             videoNameGen = { quality -> "$quality [$audio]" },
             subtitleList = subtitles,
         )
-        return m3u8Integration.processVideoList(videos)
+        m3u8Integration.processVideoList(videos)
     }
 
     private fun decodeZokoPayload(payload: String): String {
@@ -326,11 +350,17 @@ class Hianimes : Source() {
 
     private suspend fun getAnime(animeUrl: String): JsonObject = getJson("$apiUrl${animeUrl.substringBefore("#")}").jsonObject["anime"]!!.jsonObject
 
-    private suspend fun postJson(url: String, body: JsonObject) = json.parseToJsonElement(
-        client.newCall(POST(url, headers, body.toString().toRequestBody(JSON_MEDIA_TYPE))).execute().body.string(),
-    )
+    private suspend fun postJson(url: String, body: JsonObject) = withContext(Dispatchers.IO) {
+        json.parseToJsonElement(
+            client.newCall(POST(url, headers, body.toString().toRequestBody(JSON_MEDIA_TYPE))).execute().use { it.body.string() },
+        )
+    }
 
-    private suspend fun getJson(url: String) = json.parseToJsonElement(client.newCall(GET(url, headers)).execute().body.string()).jsonObject
+    private suspend fun getJson(url: String) = withContext(Dispatchers.IO) {
+        json.parseToJsonElement(
+            client.newCall(GET(url, headers)).execute().use { it.body.string() },
+        ).jsonObject
+    }
 
     private fun parseAnime(anime: JsonObject): SAnime? {
         val slug = anime.string("slug")

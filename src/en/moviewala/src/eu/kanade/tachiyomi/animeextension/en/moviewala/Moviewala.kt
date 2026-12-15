@@ -1,8 +1,8 @@
 package eu.kanade.tachiyomi.animeextension.en.moviewala
 
-import android.app.Application
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
@@ -12,25 +12,25 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import extensions.utils.asJsoup
-import keiyoushi.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Document
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
 
-class Moviewala : Source() {
-
-    override val name = "Moviewala"
-
-    override val baseUrl = "https://moviewala.tv"
-
-    override val lang = "en"
+@Source
+abstract class Moviewala :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
+
+    private val preferences by getPreferencesLazy()
 
     private val noCacheClient by lazy {
         client.newBuilder()
@@ -45,19 +45,17 @@ class Moviewala : Source() {
         .set("Origin", baseUrl)
 
     // ============================== Popular ===============================
-    override suspend fun getPopularAnime(page: Int): AnimesPage {
-        val response = noCacheClient.newCall(GET("$baseUrl/en/categories/action", headers)).execute()
-        return parseListPage(response, page)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        noCacheClient.newCall(GET("$baseUrl/en/categories/action", headers)).execute().use { parseListPage(it, page) }
     }
 
     // ============================== Latest ================================
-    override suspend fun getLatestUpdates(page: Int): AnimesPage {
-        val response = noCacheClient.newCall(GET("$baseUrl/en/movies-2026", headers)).execute()
-        return parseListPage(response, page)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        noCacheClient.newCall(GET("$baseUrl/en/movies-2026", headers)).execute().use { parseListPage(it, page) }
     }
 
     // =============================== Search ===============================
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
         val categoryFilter = filters.filterIsInstance<CategoryFilter>().firstOrNull()
         val category = categoryFilter?.selected
 
@@ -69,8 +67,7 @@ class Moviewala : Source() {
             "$baseUrl/en/categories/action"
         }
 
-        val response = noCacheClient.newCall(GET(url, headers)).execute()
-        val doc = response.asJsoup()
+        val doc = noCacheClient.newCall(GET(url, headers)).execute().use { it.asJsoup() }
 
         val allAnimes = parseAnimeListFromJsonLd(doc)
         val filtered = if (!query.isNullOrBlank()) {
@@ -84,7 +81,7 @@ class Moviewala : Source() {
         val end = minOf(start + pageSize, filtered.size)
         val hasNext = end < filtered.size
 
-        return AnimesPage(if (start < filtered.size) filtered.subList(start, end) else emptyList(), hasNext)
+        AnimesPage(if (start < filtered.size) filtered.subList(start, end) else emptyList(), hasNext)
     }
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
@@ -131,114 +128,121 @@ class Moviewala : Source() {
         return AnimesPage(animes, false)
     }
 
-    // =========================== Anime Details ============================
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val response = noCacheClient.newCall(GET("$baseUrl${anime.url}", headers)).execute()
-        val doc = response.asJsoup()
+    // ===================== Anime Details & Episodes =======================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = withContext(Dispatchers.IO) {
+        val doc = noCacheClient.newCall(GET("$baseUrl${anime.url}", headers)).execute().use { it.asJsoup() }
 
-        val movieJsonLd = doc.select("script[type=application/ld+json]")
-            .map { it.data() }
-            .firstOrNull { it.contains("\"Movie\"") || it.contains("\"TVSeries\"") }
+        val updatedAnime = if (fetchDetails) {
+            val movieJsonLd = doc.select("script[type=application/ld+json]")
+                .map { it.data() }
+                .firstOrNull { it.contains("\"Movie\"") || it.contains("\"TVSeries\"") }
 
-        return anime.apply {
-            if (movieJsonLd != null) {
-                val nameMatch = Regex(""""name"\s*:\s*"([^"]+)"""").find(movieJsonLd)
-                val descMatch = Regex(""""description"\s*:\s*"((?:[^"\\]|\\.)*)"""").find(movieJsonLd)
-                val ratingMatch = Regex(""""ratingValue"\s*:\s*"([^"]+)"""").find(movieJsonLd)
-                val genreMatches = Regex(""""genre"\s*:\s*\[([^\]]+)\]""").find(movieJsonLd)
-                    ?.groupValues?.get(1)
-                    ?.let { Regex(""""([^"]+)"""").findAll(it).map { m -> m.groupValues[1] }.toList() }
-                val directorMatch = Regex(""""director"\s*:\s*\{[^}]*"name"\s*:\s*"([^"]+)"""").find(movieJsonLd)
-                val trailerMatch = Regex(""""embedUrl"\s*:\s*"https://www\.youtube\.com/embed/([^"]+)"""").find(movieJsonLd)
-                val imageMatch = Regex(""""image"\s*:\s*"([^"]+)"""").find(movieJsonLd)
+            SAnime.create().apply {
+                url = anime.url
+                if (movieJsonLd != null) {
+                    val nameMatch = Regex(""""name"\s*:\s*"([^"]+)"""").find(movieJsonLd)
+                    val descMatch = Regex(""""description"\s*:\s*"((?:[^"\\]|\\.)*)"""").find(movieJsonLd)
+                    val ratingMatch = Regex(""""ratingValue"\s*:\s*"([^"]+)"""").find(movieJsonLd)
+                    val genreMatches = Regex(""""genre"\s*:\s*\[([^\]]+)\]""").find(movieJsonLd)
+                        ?.groupValues?.get(1)
+                        ?.let { Regex(""""([^"]+)"""").findAll(it).map { m -> m.groupValues[1] }.toList() }
+                    val directorMatch = Regex(""""director"\s*:\s*\{[^}]*"name"\s*:\s*"([^"]+)"""").find(movieJsonLd)
+                    val trailerMatch = Regex(""""embedUrl"\s*:\s*"https://www\.youtube\.com/embed/([^"]+)"""").find(movieJsonLd)
+                    val imageMatch = Regex(""""image"\s*:\s*"([^"]+)"""").find(movieJsonLd)
 
-                title = nameMatch?.groupValues?.get(1) ?: anime.title
-                thumbnail_url = imageMatch?.groupValues?.get(1) ?: anime.thumbnail_url
-                genre = genreMatches?.joinToString(", ")
-                author = directorMatch?.groupValues?.get(1)
+                    title = nameMatch?.groupValues?.get(1) ?: anime.title
+                    thumbnail_url = imageMatch?.groupValues?.get(1) ?: anime.thumbnail_url
+                    genre = genreMatches?.joinToString(", ")
+                    author = directorMatch?.groupValues?.get(1)
 
-                val synopsis = descMatch?.groupValues?.get(1)
-                    ?.replace("\\n", "\n")
-                    ?.replace("\\\"", "\"") ?: ""
-                val score = ratingMatch?.groupValues?.get(1)
-                val trailerId = trailerMatch?.groupValues?.get(1)
+                    val synopsis = descMatch?.groupValues?.get(1)
+                        ?.replace("\\n", "\n")
+                        ?.replace("\\\"", "\"") ?: ""
+                    val score = ratingMatch?.groupValues?.get(1)
+                    val trailerId = trailerMatch?.groupValues?.get(1)
 
-                description = buildString {
-                    if (score != null) {
-                        val s = score.toDoubleOrNull()
-                        if (s != null && s > 0) {
-                            val full = (s / 2).toInt().coerceIn(0, 5)
-                            append("${"★".repeat(full)}${"☆".repeat(5 - full)} ${"%.1f".format(s)}/10")
-                            append("\n\n")
+                    description = buildString {
+                        if (score != null) {
+                            val s = score.toDoubleOrNull()
+                            if (s != null && s > 0) {
+                                val full = (s / 2).toInt().coerceIn(0, 5)
+                                append("${"★".repeat(full)}${"☆".repeat(5 - full)} ${"%.1f".format(s)}/10")
+                                append("\n\n")
+                            }
                         }
-                    }
-                    if (synopsis.isNotBlank()) append(synopsis)
-                    if (!trailerId.isNullOrBlank()) {
-                        append("\n\n[Trailer](https://www.youtube.com/watch?v=$trailerId)")
-                    }
-                }.trim()
+                        if (synopsis.isNotBlank()) append(synopsis)
+                        if (!trailerId.isNullOrBlank()) {
+                            append("\n\n[Trailer](https://www.youtube.com/watch?v=$trailerId)")
+                        }
+                    }.trim()
 
-                status = SAnime.COMPLETED
-                initialized = true
-            } else {
-                val h1 = doc.selectFirst("h1")?.text() ?: anime.title
-                title = h1.substringBefore("(").trim()
-                thumbnail_url = doc.selectFirst("meta[property=og:image]")?.attr("content") ?: anime.thumbnail_url
-                description = doc.select("section p.text-\\[15px\\]").text()
-                genre = doc.select("a[href*='/en/categories/']").joinToString(", ") { it.text() }
-                initialized = true
-            }
-        }
-    }
-
-    // ============================== Episodes ==============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val response = noCacheClient.newCall(GET("$baseUrl${anime.url}", headers)).execute()
-        val doc = response.asJsoup()
-        val tmdbId = extractTmdbId(doc) ?: throw Exception("TMDB ID not found")
-
-        if (anime.url.contains("/series/")) {
-            val timestamp = System.currentTimeMillis() / 1000
-            val playerUrl = "https://player.silverlinehub.org/?tmdb_id=$tmdbId&type=series&_=$timestamp"
-            val playerResponse = noCacheClient.newCall(GET(playerUrl, headers)).execute()
-            val playerHtml = playerResponse.body.string()
-
-            val seasonsRegex = Regex("""seasons\\*":\s*(\[.*?\])\s*,\s*\\*"series\\*"""")
-            val seasonsJsonEscaped = seasonsRegex.find(playerHtml)?.groupValues?.get(1)
-                ?: throw Exception("Seasons data not found in player page")
-
-            val cleanJson = seasonsJsonEscaped
-                .replace("\\\"", "\"")
-                .replace("\\/", "/")
-                .replace("\\u0026", "&")
-
-            val seasons = cleanJson.parseAs<List<PlayerSeasonDto>>()
-            val episodesList = mutableListOf<SEpisode>()
-
-            for (season in seasons) {
-                val seasonNum = season.season_number ?: continue
-                for (episode in season.episodes ?: emptyList()) {
-                    val episodeNum = episode.episode_number ?: continue
-                    episodesList.add(
-                        SEpisode.create().apply {
-                            url = "${anime.url}?tmdb_id=$tmdbId&season=$seasonNum&episode=$episodeNum"
-                            name = "S$seasonNum E$episodeNum ${episode.title ?: ""}".trim()
-                            episode_number = episodeNum.toFloat()
-                        },
-                    )
+                    status = SAnime.COMPLETED
+                } else {
+                    val h1 = doc.selectFirst("h1")?.text() ?: anime.title
+                    title = h1.substringBefore("(").trim()
+                    thumbnail_url = doc.selectFirst("meta[property=og:image]")?.attr("content") ?: anime.thumbnail_url
+                    description = doc.select("section p.text-\\[15px\\]").text()
+                    genre = doc.select("a[href*='/en/categories/']").joinToString(", ") { it.text() }
                 }
             }
-
-            return episodesList.reversed()
+        } else {
+            null
         }
 
-        return listOf(
-            SEpisode.create().apply {
-                url = "${anime.url}?tmdb_id=$tmdbId"
-                name = "Movie"
-                episode_number = 1.0f
-            },
-        )
+        val updatedEpisodes = if (fetchEpisodes) {
+            val tmdbId = extractTmdbId(doc) ?: throw Exception("TMDB ID not found")
+
+            if (anime.url.contains("/series/")) {
+                val timestamp = System.currentTimeMillis() / 1000
+                val playerUrl = "https://player.silverlinehub.org/?tmdb_id=$tmdbId&type=series&_=$timestamp"
+                val playerHtml = noCacheClient.newCall(GET(playerUrl, headers)).execute().use { it.body.string() }
+
+                val seasonsRegex = Regex("""seasons\\*":\s*(\[.*?\])\s*,\s*\\*"series\\*"""")
+                val seasonsJsonEscaped = seasonsRegex.find(playerHtml)?.groupValues?.get(1)
+                    ?: throw Exception("Seasons data not found in player page")
+
+                val cleanJson = seasonsJsonEscaped
+                    .replace("\\\"", "\"")
+                    .replace("\\/", "/")
+                    .replace("\\u0026", "&")
+
+                val seasons = cleanJson.parseAs<List<PlayerSeasonDto>>()
+                val episodesList = mutableListOf<SEpisode>()
+
+                for (season in seasons) {
+                    val seasonNum = season.season_number ?: continue
+                    for (episode in season.episodes ?: emptyList()) {
+                        val episodeNum = episode.episode_number ?: continue
+                        episodesList.add(
+                            SEpisode.create().apply {
+                                url = "${anime.url}?tmdb_id=$tmdbId&season=$seasonNum&episode=$episodeNum"
+                                name = "S$seasonNum E$episodeNum ${episode.title ?: ""}".trim()
+                                episode_number = episodeNum.toFloat()
+                            },
+                        )
+                    }
+                }
+
+                episodesList.reversed()
+            } else {
+                listOf(
+                    SEpisode.create().apply {
+                        url = "${anime.url}?tmdb_id=$tmdbId"
+                        name = "Movie"
+                        episode_number = 1.0f
+                    },
+                )
+            }
+        } else {
+            null
+        }
+
+        SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
     // ============================ Video Links =============================
@@ -265,7 +269,7 @@ class Moviewala : Source() {
         return null
     }
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> = listOf(
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = listOf(
         Hoster(hosterName = "Silverline", hosterUrl = "$baseUrl${episode.url}"),
     )
 
@@ -274,7 +278,7 @@ class Moviewala : Source() {
             .header("Cache-Control", "no-cache, no-store, must-revalidate")
             .header("Pragma", "no-cache")
             .build()
-        return noCacheClient.newCall(request).execute().body.string()
+        return noCacheClient.newCall(request).execute().use { it.body.string() }
     }
 
     private fun extractVideoUrl(html: String, season: String?, episode: String?): String = if (season != null && episode != null) {
@@ -311,7 +315,7 @@ class Moviewala : Source() {
         return exp <= (now + 30)
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
         val uri = android.net.Uri.parse(hoster.hosterUrl)
         val tmdbId = uri.getQueryParameter("tmdb_id") ?: throw Exception("TMDB ID not found")
         val season = uri.getQueryParameter("season")
@@ -340,7 +344,7 @@ class Moviewala : Source() {
             videoUrl = extractVideoUrl(html, season, episode)
         }
 
-        return try {
+        try {
             playlistUtils.extractFromHls(
                 playlistUrl = videoUrl,
                 referer = playerUrl,

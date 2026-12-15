@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.animeextension.en.gogoanime
 
 import android.util.Base64
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -19,16 +20,23 @@ import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
 import extensions.utils.UrlUtils
 import extensions.utils.asJsoup
-import keiyoushi.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import org.jsoup.nodes.Document
+import uy.kohesive.injekt.injectLazy
 import java.text.SimpleDateFormat
 import java.util.Locale
 import javax.crypto.Cipher
@@ -36,21 +44,18 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.time.Duration.Companion.seconds
 
-class Gogoanime : Source() {
-
-    override val name = "Gogoanime"
-
-    override val baseUrl = "https://gogoanime.or.at"
-
-    override val lang = "en"
+@Source
+abstract class Gogoanime :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
-    override val client: OkHttpClient by lazy {
-        network.client.newBuilder()
-            .rateLimit(permits = 4, period = 1.seconds)
-            .build()
-    }
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder =
+        rateLimit(permits = 4, period = 1.seconds)
 
     override fun headersBuilder() = super.headersBuilder()
         .add("Referer", "$baseUrl/")
@@ -65,27 +70,28 @@ class Gogoanime : Source() {
     private val megaPlayProxy by lazy { MegaPlayProxy(client) }
 
     // ============================== Popular ===============================
-    override suspend fun getPopularAnime(page: Int): AnimesPage {
-        val response = client.newCall(GET("$baseUrl/anime/?order=popular&page=$page", headers)).execute()
-        return parseAnimeListPage(response)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(GET("$baseUrl/anime/?order=popular&page=$page", headers)).execute().use {
+            parseAnimeListPage(it)
+        }
     }
 
     // ============================== Latest ================================
-    override suspend fun getLatestUpdates(page: Int): AnimesPage {
-        val response = client.newCall(GET("$baseUrl/anime/?order=latest&page=$page", headers)).execute()
-        return parseAnimeListPage(response)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(GET("$baseUrl/anime/?order=latest&page=$page", headers)).execute().use {
+            parseAnimeListPage(it)
+        }
     }
 
     // =============================== Search ===============================
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
         val url = if (query.isNotBlank()) {
             val encodedQuery = java.net.URLEncoder.encode(query, "UTF-8")
             if (page == 1) "$baseUrl/?s=$encodedQuery" else "$baseUrl/page/$page/?s=$encodedQuery"
         } else {
             buildFilteredUrl(page, filters)
         }
-        val response = client.newCall(GET(url, headers)).execute()
-        return parseAnimeListPage(response)
+        client.newCall(GET(url, headers)).execute().use { parseAnimeListPage(it) }
     }
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
@@ -136,17 +142,35 @@ class Gogoanime : Source() {
         return AnimesPage(animes, hasNext)
     }
 
-    // =========================== Anime Details ============================
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val doc = client.newCall(GET(baseUrl + anime.url, headers)).execute().asJsoup()
+    // =========================== Anime Details & Episodes ============================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) {
+            return SAnimeUpdate(anime, episodes)
+        }
 
+        val doc = withContext(Dispatchers.IO) {
+            client.newCall(GET(baseUrl + anime.url, headers)).execute().use { it.asJsoup() }
+        }
+
+        val updatedAnime = if (fetchDetails) parseAnimeDetails(doc, anime) else anime
+        val updatedEpisodes = if (fetchEpisodes) parseEpisodeList(doc, anime) else episodes
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
+
+    private fun parseAnimeDetails(doc: Document, anime: SAnime): SAnime {
         val statusRaw = doc.selectFirst("div.spe span:containsOwn(Status:)")?.text()
             ?.substringAfter("Status:")?.trim().orEmpty()
         val studio = doc.selectFirst("div.spe span:has(a[href*=studio]) a")?.text()?.trim()
         val ratingText = doc.selectFirst("div.rt div.rating strong")?.text()?.trim()
         val altTitles = doc.selectFirst("span.alter")?.text()?.trim().orEmpty()
 
-        return anime.apply {
+        return SAnime.create().apply {
+            url = anime.url
             title = doc.selectFirst("h1.entry-title")?.text()?.trim() ?: anime.title
             thumbnail_url = UrlUtils.fixUrl(
                 doc.selectFirst("div.thumbook div.thumb img")?.attr("src") ?: anime.thumbnail_url ?: "",
@@ -165,7 +189,7 @@ class Gogoanime : Source() {
             val baseDescription = when {
                 !synopsis.isNullOrBlank() -> synopsis
                 !shortDesc.isNullOrBlank() -> shortDesc
-                else -> description
+                else -> anime.description
             }
 
             description = buildString {
@@ -174,8 +198,6 @@ class Gogoanime : Source() {
                 if (altTitles.isNotBlank()) append("\n\nAlternate titles: $altTitles")
                 if (!baseDescription.isNullOrBlank()) append("\n\n$baseDescription")
             }.trim()
-
-            initialized = true
         }
     }
 
@@ -183,59 +205,65 @@ class Gogoanime : Source() {
     // Note: SEpisode.url MUST be permanent and deterministic ("${anime.url}#ep=$e").
     // Never embed dynamic tokens in SEpisode.url to avoid Tachiyomi/AniZen database invalidation cycles.
     // Episode numbering: For Season 1, episode_number MUST start at 1.0f (never with a +1000 base offset).
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val doc = client.newCall(GET(baseUrl + anime.url, headers)).execute().asJsoup()
-        return doc.select("div.eplister ul li").mapNotNull { element ->
-            val numText = element.selectFirst("div.epl-num")?.text()?.trim().orEmpty()
-            if (numText.isBlank()) return@mapNotNull null
+    private fun parseEpisodeList(doc: Document, anime: SAnime): List<SEpisode> = doc.select("div.eplister ul li").mapNotNull { element ->
+        val numText = element.selectFirst("div.epl-num")?.text()?.trim().orEmpty()
+        if (numText.isBlank()) return@mapNotNull null
 
-            val epNum = numText.toFloatOrNull()
-                ?: Regex("""\d+(\.\d+)?""").find(numText)?.value?.toFloatOrNull()
-                ?: 0f
+        val epNum = numText.toFloatOrNull()
+            ?: Regex("""\d+(\.\d+)?""").find(numText)?.value?.toFloatOrNull()
+            ?: 0f
 
-            val subStatus = element.selectFirst("div.epl-sub span")?.attr("class").orEmpty()
+        val subStatus = element.selectFirst("div.epl-sub span")?.attr("class").orEmpty()
 
-            SEpisode.create().apply {
-                url = "${anime.url}#ep=${epNum.displayString()}"
-                name = "Episode ${epNum.displayString()}"
-                episode_number = epNum
-                scanlator = when {
-                    subStatus.contains("Dub", ignoreCase = true) -> "Dub"
-                    subStatus.contains("Raw", ignoreCase = true) -> "RAW"
-                    else -> "Sub"
-                }
-
-                val dateStr = element.selectFirst("div.epl-date")?.text()?.trim().orEmpty()
-                if (dateStr.isNotBlank()) {
-                    date_upload = runCatching { DATE_FORMAT.parse(dateStr)?.time ?: 0L }.getOrDefault(0L)
-                }
+        SEpisode.create().apply {
+            url = "${anime.url}#ep=${epNum.displayString()}"
+            name = "Episode ${epNum.displayString()}"
+            episode_number = epNum
+            scanlator = when {
+                subStatus.contains("Dub", ignoreCase = true) -> "Dub"
+                subStatus.contains("Raw", ignoreCase = true) -> "RAW"
+                else -> "Sub"
             }
-        }.sortedByDescending { it.episode_number } // Aniyomi requires descending order
-    }
+
+            val dateStr = element.selectFirst("div.epl-date")?.text()?.trim().orEmpty()
+            if (dateStr.isNotBlank()) {
+                date_upload = runCatching { DATE_FORMAT.parse(dateStr)?.time ?: 0L }.getOrDefault(0L)
+            }
+        }
+    }.sortedByDescending { it.episode_number } // Aniyomi requires descending order
 
     private fun Float.displayString(): String = if (this == toInt().toFloat()) toInt().toString() else toString()
 
     // ============================ Video Links =============================
     // 2-Tier Model:
-    // 1. getHosterList(episode) returns List<Hoster> representing server folders (e.g. "HD-1", "Omega", "Moon").
-    // 2. getVideoList(hoster) resolves and returns List<Video> with qualities.
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    // 1. fetchHosterList(episode) returns List<Hoster> representing server folders (e.g. "HD-1", "Omega", "Moon").
+    // 2. fetchVideoList(hoster) resolves and returns List<Video> with qualities.
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val numText = episode.url.substringAfter("#ep=", "")
         if (numText.isBlank()) return emptyList()
 
-        val response = client.newCall(GET(resolveEpisodePageUrl(episode, numText), headers)).execute()
-        if (response.isSuccessful) return parseHosters(response.asJsoup())
-        response.close()
+        val directDoc = withContext(Dispatchers.IO) {
+            client.newCall(GET(resolveEpisodePageUrl(episode, numText), headers)).execute().use { response ->
+                if (response.isSuccessful) response.asJsoup() else null
+            }
+        }
+        if (directDoc != null) return parseHosters(directDoc)
 
         // Fallback: locate the episode permalink on the series page by its number
-        val seriesDoc = client.newCall(GET(baseUrl + episode.url.substringBefore("#"), headers)).execute().asJsoup()
+        val seriesDoc = withContext(Dispatchers.IO) {
+            client.newCall(GET(baseUrl + episode.url.substringBefore("#"), headers)).execute().use { it.asJsoup() }
+        }
         val href = seriesDoc.select("div.eplister ul li")
             .firstOrNull { it.selectFirst("div.epl-num")?.text()?.trim()?.let(::normalizeNumber) == numText }
             ?.selectFirst("a")?.attr("href")
             ?: return emptyList()
 
-        val epDoc = client.newCall(GET(UrlUtils.fixUrl(href, baseUrl), headers)).execute()
-        return if (epDoc.isSuccessful) parseHosters(epDoc.asJsoup()) else emptyList<Hoster>().also { epDoc.close() }
+        val epDoc = withContext(Dispatchers.IO) {
+            client.newCall(GET(UrlUtils.fixUrl(href, baseUrl), headers)).execute().use { resp ->
+                if (resp.isSuccessful) resp.asJsoup() else null
+            }
+        } ?: return emptyList()
+        return parseHosters(epDoc)
     }
 
     private fun parseHosters(doc: Document): List<Hoster> {
@@ -294,7 +322,7 @@ class Gogoanime : Source() {
         return value.displayString()
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val embedUrl = hoster.hosterUrl
         val url = embedUrl.toHttpUrlOrNull() ?: return emptyList()
 
@@ -418,8 +446,7 @@ class Gogoanime : Source() {
 
         val sources = runCatching {
             client.newCall(GET("$streamOrigin/stream/getSources?id=$streamId&id=$streamId", sourcesHeaders))
-                .execute()
-                .parseAs<MegaPlaySources>()
+                .execute().use { it.parseAs<MegaPlaySources>(json) }
         }.getOrNull() ?: return emptyList()
 
         val masterUrl = sources.sources?.file?.takeIf { it.isNotBlank() }

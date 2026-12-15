@@ -13,7 +13,9 @@ yuzono {
 
     source {
         lang = "bn"
-        custom("http://10.16.100.244")
+        baseUrl {
+            custom("http://10.16.100.244")
+        }
         id = 84726193058274619L
     }
 }

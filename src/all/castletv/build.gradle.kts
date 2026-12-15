@@ -13,6 +13,8 @@ yuzono {
 
     source {
         lang = "all"
-        custom("https://api.hlowb.com")
+        baseUrl {
+            custom("https://api.hlowb.com")
+        }
     }
 }

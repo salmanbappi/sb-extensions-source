@@ -6,14 +6,16 @@ plugins {
 
 yuzono {
     name = "MoviesMod"
-    versionCode = 14
+    versionCode = 15
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         name = "Movies Mod"
         lang = "en"
-        baseUrl = "https://moviesmod.free"
+        baseUrl {
+            custom("https://moviesmod.free")
+        }
     }
 }
 

@@ -1,37 +1,47 @@
 package eu.kanade.tachiyomi.animeextension.en.twodhive
 
-import androidx.preference.EditTextPreference
 import androidx.preference.ListPreference
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animeextension.en.twodhive.TwoDHiveFilters.CatalogFilter
 import eu.kanade.tachiyomi.animeextension.en.twodhive.TwoDHiveFilters.GenreFilter
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.lib.cloudflareinterceptor.CloudflareInterceptor
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
-import extensions.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Document
+import uy.kohesive.injekt.injectLazy
 import java.net.URLEncoder
 
-class TwoDHive : Source() {
+@Source
+abstract class TwoDHive :
+    AniSource(),
+    ConfigurableAnimeSource {
 
-    override val name = "2Dhive"
-    override val baseUrl by lazy {
-        preferences.getString(PREF_DOMAIN_KEY, DEFAULT_BASE_URL) ?: DEFAULT_BASE_URL
-    }
-    override val lang = "en"
     override val supportsLatest = true
 
-    override val client: OkHttpClient = network.cloudflareClient
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder =
+        addInterceptor(CloudflareInterceptor(network.client))
 
     private val proxy by lazy { TwoDHiveProxy(client) }
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
@@ -40,9 +50,13 @@ class TwoDHive : Source() {
     private inline fun <reified T> Response.parseAs(): T = json.decodeFromString(body.string())
 
     // ============================== Popular ==============================
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/?list=top&page=$page#anime-list", headers)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(GET("$baseUrl/?list=top&page=$page#anime-list", headers)).execute().use {
+            popularAnimeParse(it)
+        }
+    }
 
-    override fun popularAnimeParse(response: Response): AnimesPage {
+    private fun popularAnimeParse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animeList = document.select("a[href^=/anime?anime=], a[href*=/anime?anime=]")
             .distinctBy { it.attr("href") }
@@ -67,12 +81,18 @@ class TwoDHive : Source() {
     }
 
     // ============================== Latest ==============================
-    override fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/?list=latest&page=$page#anime-list", headers)
-
-    override fun latestUpdatesParse(response: Response): AnimesPage = popularAnimeParse(response)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(GET("$baseUrl/?list=latest&page=$page#anime-list", headers)).execute().use {
+            popularAnimeParse(it)
+        }
+    }
 
     // ============================== Search ==============================
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(searchAnimeRequest(page, query, filters)).execute().use { searchAnimeParse(it) }
+    }
+
+    private fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         if (query.isNotBlank()) {
             val encodedQuery = URLEncoder.encode(query, "UTF-8")
             return GET("$baseUrl/api/search?q=$encodedQuery", headers)
@@ -98,7 +118,7 @@ class TwoDHive : Source() {
         }
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private fun searchAnimeParse(response: Response): AnimesPage {
         val contentType = response.header("Content-Type") ?: ""
         if (contentType.contains("application/json") || response.request.url.encodedPath.contains("/api/search")) {
             val searchDto = runCatching { response.parseAs<SearchResponseDto>() }.getOrNull()
@@ -120,10 +140,27 @@ class TwoDHive : Source() {
         return popularAnimeParse(response)
     }
 
-    // ============================== Details ==============================
-    override fun animeDetailsRequest(anime: SAnime): Request = GET("$baseUrl${anime.url}", headers)
+    // ============================== Details & Episodes ==============================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate {
+        if (!fetchDetails && !fetchEpisodes) {
+            return SAnimeUpdate(anime, episodes)
+        }
 
-    override fun animeDetailsParse(response: Response): SAnime = animeDetailsParse(response.asJsoup())
+        val (document, currentUrl) = withContext(Dispatchers.IO) {
+            client.newCall(GET("$baseUrl${anime.url}", headers)).execute().use {
+                it.asJsoup() to it.request.url.toString()
+            }
+        }
+
+        val updatedAnime = if (fetchDetails) animeDetailsParse(document) else anime
+        val updatedEpisodes = if (fetchEpisodes) parseEpisodeList(document, currentUrl) else episodes
+        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
 
     private fun animeDetailsParse(document: Document): SAnime {
         val anime = SAnime.create()
@@ -151,16 +188,10 @@ class TwoDHive : Source() {
             else -> SAnime.UNKNOWN
         }
 
-        anime.initialized = true
         return anime
     }
 
-    // ============================== Episodes ==============================
-    override fun episodeListRequest(anime: SAnime): Request = GET("$baseUrl${anime.url}", headers)
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.asJsoup()
-        val currentUrl = response.request.url.toString()
+    private fun parseEpisodeList(document: Document, currentUrl: String): List<SEpisode> {
         val malId = Regex("""anime=(\d+)""").find(currentUrl)?.groupValues?.get(1)
             ?: Regex("""/anime/(\d+)""").find(currentUrl)?.groupValues?.get(1)
             ?: return emptyList()
@@ -171,7 +202,9 @@ class TwoDHive : Source() {
 
         if (totalEpisodes == null || totalEpisodes <= 0) {
             val trackerDto = runCatching {
-                client.newCall(GET("$baseUrl/api/anime/episodes?id=$malId", headers)).execute().parseAs<EpisodeTrackerDto>()
+                client.newCall(GET("$baseUrl/api/anime/episodes?id=$malId", headers)).execute().use {
+                    it.parseAs<EpisodeTrackerDto>()
+                }
             }.getOrNull()
             totalEpisodes = trackerDto?.episodes
         }
@@ -193,7 +226,7 @@ class TwoDHive : Source() {
     }
 
     // ============================== Hosters & Folders ==============================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val requestUrl = episode.url
         val malId = Regex("""anime=(\d+)""").find(requestUrl)?.groupValues?.get(1) ?: return emptyList()
         val epNum = Regex("""ep_num=(\d+)""").find(requestUrl)?.groupValues?.get(1) ?: return emptyList()
@@ -205,7 +238,7 @@ class TwoDHive : Source() {
         )
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val parts = hoster.hosterUrl.split("|")
         if (parts.size < 3) return emptyList()
 
@@ -239,13 +272,6 @@ class TwoDHive : Source() {
         return videos.sortVideos()
     }
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
-        val hosters = getHosterList(episode)
-        return hosters.parallelCatchingFlatMap { hoster ->
-            getVideoList(hoster)
-        }.sortVideos()
-    }
-
     // ============================== Video Sorting & Preferences ==============================
     override fun List<Video>.sortVideos(): List<Video> {
         val prefServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT) ?: PREF_SERVER_DEFAULT
@@ -262,19 +288,6 @@ class TwoDHive : Source() {
     }
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
-        EditTextPreference(screen.context).apply {
-            key = PREF_DOMAIN_KEY
-            title = "Base URL Override"
-            setDefaultValue(DEFAULT_BASE_URL)
-            summary = "Current: %s"
-            dialogTitle = "Base URL Override"
-            dialogMessage = "Override the default domain if 2dhive changes its URL."
-            setOnPreferenceChangeListener { _, newValue ->
-                val newUrl = (newValue as String).trim().removeSuffix("/")
-                preferences.edit().putString(key, newUrl).commit()
-            }
-        }.also(screen::addPreference)
-
         ListPreference(screen.context).apply {
             key = PREF_SERVER_KEY
             title = "Preferred Server"
@@ -315,9 +328,6 @@ class TwoDHive : Source() {
     override fun getFilterList(): AnimeFilterList = TwoDHiveFilters.FILTER_LIST
 
     companion object {
-        private const val DEFAULT_BASE_URL = "https://2dhive.com"
-        private const val PREF_DOMAIN_KEY = "pref_base_url"
-
         private const val PREF_SERVER_KEY = "pref_server"
         private const val PREF_SERVER_DEFAULT = "MegaPlay"
 

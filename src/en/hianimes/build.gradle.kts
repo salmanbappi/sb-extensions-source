@@ -7,13 +7,15 @@ plugins {
 yuzono {
     name = "Hianimes"
     className = "Hianimes"
-    versionCode = 4
+    versionCode = 5
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "en"
-        baseUrl = "https://hianimes.se"
+        baseUrl {
+            custom("https://hianimes.se")
+        }
     }
 }
 

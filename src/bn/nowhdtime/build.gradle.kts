@@ -13,7 +13,9 @@ yuzono {
 
     source {
         lang = "bn"
-        custom("https://nowhdtime.com.bd")
+        baseUrl {
+            custom("https://nowhdtime.com.bd")
+        }
         id = 673928172938476251L
     }
 }
