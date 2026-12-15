@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.hi.watchanimeworld
 
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -13,15 +14,23 @@ import eu.kanade.tachiyomi.lib.cloudflareinterceptor.CloudflareInterceptor
 import eu.kanade.tachiyomi.lib.episodemetadatafetcher.EpisodeMetadataFetcher
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
-import extensions.utils.Source
-import extensions.utils.asJsoup
+import eu.kanade.tachiyomi.util.asJsoup
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.addSwitchPreference
 import keiyoushi.utils.bodyString
+import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.injectLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.parseAs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -42,21 +51,19 @@ data class ZephyrResponse(
     val hls: Boolean? = null,
 )
 
-class WatchAnimeWorld : Source() {
-
-    override val name = "WatchAnimeWorld"
-
-    override val baseUrl = "https://watchanimeworld.ro"
-
-    override val lang = "hi"
+@Source
+abstract class WatchAnimeWorld :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
-    override val client: OkHttpClient = network.client.newBuilder()
-        .connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
         .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
         .addInterceptor(CloudflareInterceptor(network.client))
-        .build()
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .set("Referer", "$baseUrl/")
@@ -97,27 +104,86 @@ class WatchAnimeWorld : Source() {
 
     override fun latestUpdatesParse(response: Response): AnimesPage = popularAnimeParse(response)
 
-    // =========================== Anime Details ============================
+    // =========================== Anime Details & Episodes ============================
 
     private fun SAnime.fullUrl() = if (url.startsWith("http")) url else baseUrl + url
     private fun SEpisode.fullUrl() = if (url.startsWith("http")) url else baseUrl + url
 
-    override fun animeDetailsRequest(anime: SAnime): Request = GET(anime.fullUrl(), headers)
-
-    override fun episodeListRequest(anime: SAnime): Request = animeDetailsRequest(anime)
-
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val details = super.getAnimeDetails(anime)
-        val loadDescriptions = preferences.getBoolean(PREF_LOAD_DESCRIPTIONS_KEY, true)
-        if (loadDescriptions && (details.description.isNullOrBlank() || details.description!!.length < 30)) {
-            try {
-                val synopsis = metadataFetcher.fetchAnimeSynopsis(details.title)
-                if (!synopsis.isNullOrBlank()) {
-                    details.description = synopsis
-                }
-            } catch (_: Exception) {}
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = withContext(Dispatchers.IO) {
+        if (!fetchDetails && !fetchEpisodes) {
+            return@withContext SAnimeUpdate(anime, episodes)
         }
-        return details
+
+        val (document, urlPath) = client.newCall(GET(anime.fullUrl(), headers)).execute().use { response ->
+            response.asJsoup() to response.request.url.encodedPath
+        }
+
+        val updatedAnime = if (fetchDetails) {
+            val details = parseAnimeDetails(document)
+            val loadDescriptions = preferences.getBoolean(PREF_LOAD_DESCRIPTIONS_KEY, true)
+            if (loadDescriptions && (details.description.isNullOrBlank() || details.description!!.length < 30)) {
+                try {
+                    val synopsis = metadataFetcher.fetchAnimeSynopsis(details.title)
+                    if (!synopsis.isNullOrBlank()) {
+                        details.description = synopsis
+                    }
+                } catch (_: Exception) {}
+            }
+            details
+        } else {
+            anime
+        }
+
+        val updatedEpisodes = if (fetchEpisodes) {
+            val parsedEpisodes = parseEpisodeList(document, urlPath)
+            val loadThumbnails = preferences.getBoolean(PREF_SHOW_THUMBNAILS_KEY, true)
+            val loadTitles = preferences.getBoolean(PREF_LOAD_TITLES_KEY, true)
+            val loadDescriptions = preferences.getBoolean(PREF_LOAD_DESCRIPTIONS_KEY, true)
+
+            if (!loadThumbnails && !loadTitles && !loadDescriptions) {
+                parsedEpisodes
+            } else {
+                try {
+                    val metadataMap = metadataFetcher.fetch(
+                        malId = "",
+                        animeTitle = updatedAnime.title.ifBlank { anime.title },
+                        fallbackThumbnailUrl = updatedAnime.thumbnail_url ?: anime.thumbnail_url,
+                    )
+                    if (metadataMap.isEmpty()) {
+                        parsedEpisodes
+                    } else {
+                        parsedEpisodes.map { episode ->
+                            val num = episode.episode_number.toInt()
+                            val meta = metadataMap[num] ?: return@map episode
+                            episode.apply {
+                                if (loadThumbnails && !meta.thumbnailUrl.isNullOrEmpty() && (preview_url.isNullOrEmpty() || preview_url!!.contains("SiteTitle"))) {
+                                    preview_url = meta.thumbnailUrl
+                                }
+                                if (loadDescriptions && !meta.description.isNullOrEmpty()) {
+                                    summary = meta.description
+                                }
+                                if (loadTitles && !meta.title.isNullOrBlank()) {
+                                    val seasonPrefix = if (name.startsWith("S")) name.substringBefore(" - ") + " - " else ""
+                                    val epPad = if (num > 0) num.toString().padStart(2, '0') else num.toString()
+                                    name = "${seasonPrefix}Ep. $epPad - ${meta.title}"
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    parsedEpisodes
+                }
+            }
+        } else {
+            episodes
+        }
+
+        SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
     // =============================== Search ===============================
@@ -210,76 +276,39 @@ class WatchAnimeWorld : Source() {
 
     // =========================== Anime Details ============================
 
-    override fun animeDetailsParse(response: Response): SAnime {
-        val document = response.asJsoup()
-        return SAnime.create().apply {
-            title = document.selectFirst(".entry-title, h1.entry-title, h1")?.text()?.trim() ?: ""
-            description = document.selectFirst(".description p, .wp-content p, #info p, .description")?.text()?.trim() ?: ""
-            genre = document.select(".genres a, .sgeneros a").joinToString { it.text().trim() }
-            val posterImg = document.selectFirst("article.post.single img, article.single img, .bd article.post img, .poster img, img[alt^='Image ']:not(.custom-logo)")
-            val rawThumb = posterImg?.attr("abs:src")?.takeIf { it.isNotBlank() && !it.contains("SiteTitle") && !it.contains("AWI-SiteTitle") }
-                ?: posterImg?.attr("abs:data-src")?.takeIf { it.isNotBlank() && !it.contains("SiteTitle") && !it.contains("AWI-SiteTitle") }
-                ?: posterImg?.attr("src")?.takeIf { it.isNotBlank() && !it.contains("SiteTitle") && !it.contains("AWI-SiteTitle") } ?: ""
-            thumbnail_url = when {
-                rawThumb.startsWith("//") -> "https:$rawThumb"
-                rawThumb.startsWith("/") -> baseUrl + rawThumb
-                else -> rawThumb
-            }
-            status = SAnime.UNKNOWN
-            initialized = true
+    private fun parseAnimeDetails(document: Document): SAnime = SAnime.create().apply {
+        title = document.selectFirst(".entry-title, h1.entry-title, h1")?.text()?.trim() ?: ""
+        description = document.selectFirst(".description p, .wp-content p, #info p, .description")?.text()?.trim() ?: ""
+        genre = document.select(".genres a, .sgeneros a").joinToString { it.text().trim() }
+        val posterImg = document.selectFirst("article.post.single img, article.single img, .bd article.post img, .poster img, img[alt^='Image ']:not(.custom-logo)")
+        val rawThumb = posterImg?.attr("abs:src")?.takeIf { it.isNotBlank() && !it.contains("SiteTitle") && !it.contains("AWI-SiteTitle") }
+            ?: posterImg?.attr("abs:data-src")?.takeIf { it.isNotBlank() && !it.contains("SiteTitle") && !it.contains("AWI-SiteTitle") }
+            ?: posterImg?.attr("src")?.takeIf { it.isNotBlank() && !it.contains("SiteTitle") && !it.contains("AWI-SiteTitle") } ?: ""
+        thumbnail_url = when {
+            rawThumb.startsWith("//") -> "https:$rawThumb"
+            rawThumb.startsWith("/") -> baseUrl + rawThumb
+            else -> rawThumb
         }
+        status = SAnime.UNKNOWN
+        initialized = true
     }
 
     // =========================== Related Anime ============================
 
-    override fun relatedAnimeListRequest(anime: SAnime): Request = animeDetailsRequest(anime)
+    override val hasRelatedAnime = true
+    override val relatedAnimeBySearch = false
 
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
-        val document = response.asJsoup()
-        return document.select("div.bixbox:has(h3:contains(Recommended)) article.bs").map { element ->
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = withContext(Dispatchers.IO) {
+        val document = client.newCall(GET(anime.fullUrl(), headers)).execute().use { it.asJsoup() }
+        val related = document.select("div.bixbox:has(h3:contains(Recommended)) article.bs").map { element ->
             parseAnimeFromElement(element)
         }.distinctBy { it.url }
+        listOfNotNull(related.takeIf { it.isNotEmpty() }?.let { Related("Recommended", it) })
     }
 
     // ============================== Episodes ==============================
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val episodes = super.getEpisodeList(anime)
-        val loadThumbnails = preferences.getBoolean(PREF_SHOW_THUMBNAILS_KEY, true)
-        val loadTitles = preferences.getBoolean(PREF_LOAD_TITLES_KEY, true)
-        val loadDescriptions = preferences.getBoolean(PREF_LOAD_DESCRIPTIONS_KEY, true)
-
-        if (!loadThumbnails && !loadTitles && !loadDescriptions) return episodes
-
-        return try {
-            val metadataMap = metadataFetcher.fetch(malId = "", animeTitle = anime.title, fallbackThumbnailUrl = anime.thumbnail_url)
-            if (metadataMap.isEmpty()) return episodes
-
-            episodes.map { episode ->
-                val num = episode.episode_number.toInt()
-                val meta = metadataMap[num] ?: return@map episode
-                episode.apply {
-                    if (loadThumbnails && !meta.thumbnailUrl.isNullOrEmpty() && (preview_url.isNullOrEmpty() || preview_url!!.contains("SiteTitle"))) {
-                        preview_url = meta.thumbnailUrl
-                    }
-                    if (loadDescriptions && !meta.description.isNullOrEmpty()) {
-                        summary = meta.description
-                    }
-                    if (loadTitles && !meta.title.isNullOrBlank()) {
-                        val seasonPrefix = if (name.startsWith("S")) name.substringBefore(" - ") + " - " else ""
-                        val epPad = if (num > 0) num.toString().padStart(2, '0') else num.toString()
-                        name = "${seasonPrefix}Ep. $epPad - ${meta.title}"
-                    }
-                }
-            }
-        } catch (_: Exception) {
-            episodes
-        }
-    }
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.asJsoup()
-        val urlPath = response.request.url.encodedPath
+    private fun parseEpisodeList(document: Document, urlPath: String): List<SEpisode> {
 
         if (urlPath.contains("/movies/")) {
             return listOf(
@@ -419,15 +448,12 @@ class WatchAnimeWorld : Source() {
 
     // ============================ Video Links =============================
 
-    override fun videoListRequest(episode: SEpisode): Request = error("Not used")
-    override fun videoListParse(response: Response): List<Video> = error("Not used")
-
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
-        val response = client.newCall(GET(episode.fullUrl(), headers)).execute()
-        val html = response.bodyString()
-        val doc = org.jsoup.Jsoup.parse(html, response.request.url.toString())
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = withContext(Dispatchers.IO) {
+        val (html, episodeUrl) = client.newCall(GET(episode.fullUrl(), headers)).execute().use { response ->
+            response.bodyString() to response.request.url.toString()
+        }
+        val doc = org.jsoup.Jsoup.parse(html, episodeUrl)
         val hosters = mutableListOf<Hoster>()
-        val episodeUrl = response.request.url.toString()
 
         val seenUrls = mutableSetOf<String>()
 
@@ -521,7 +547,7 @@ class WatchAnimeWorld : Source() {
         val excludedServers = preferences.getStringSet(PREF_EXCLUDE_SERVERS_KEY, emptySet()) ?: emptySet()
         val excludedTypes = preferences.getStringSet(PREF_EXCLUDE_TYPE_KEY, emptySet()) ?: emptySet()
 
-        return hosters.filter { hoster ->
+        hosters.filter { hoster ->
             val nameLower = hoster.hosterName.lowercase()
             val matchesExclude = excludedServers.any { nameLower.contains(it.lowercase()) }
             val matchesType = excludedTypes.any { nameLower.contains(it.lowercase()) }
@@ -529,16 +555,16 @@ class WatchAnimeWorld : Source() {
         }.distinctBy { it.hosterName }
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
         val parts = hoster.hosterUrl.split("|")
-        if (parts.size < 4) return emptyList()
+        if (parts.size < 4) return@withContext emptyList()
 
         val type = parts[0]
         val lang = parts[1]
         val link = parts[2]
         val episodeUrl = parts[3]
 
-        return try {
+        try {
             when (type) {
                 "zpp" -> {
                     extractZppPlayer(link, episodeUrl)

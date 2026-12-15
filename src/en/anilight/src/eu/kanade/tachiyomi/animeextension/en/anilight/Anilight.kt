@@ -39,7 +39,7 @@ import java.net.UnknownHostException
 import kotlin.time.Duration.Companion.seconds
 
 @Source
-class Anilight :
+abstract class Anilight :
     AniSource(),
     ConfigurableAnimeSource {
 

@@ -41,7 +41,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.seconds
 
 @Source
-class Cinemaos :
+abstract class Cinemaos :
     AniSource(),
     ConfigurableAnimeSource {
 

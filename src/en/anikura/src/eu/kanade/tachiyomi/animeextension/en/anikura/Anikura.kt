@@ -22,13 +22,14 @@ import keiyoushi.source.AniSource
 import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.source.model.VideoThumbnails
-import keiyoushi.utils.UrlUtils
+import extensions.utils.UrlUtils
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSwitchPreference
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -197,7 +198,7 @@ abstract class Anikura :
                 null
             }
             val expiredEpisodes = if (fetchEpisodes) emptyList<SEpisode>() else null
-            return@withContext SAnimeUpdate(expiredAnime, expiredEpisodes)
+            return@withContext SAnimeUpdate(expiredAnime ?: anime, expiredEpisodes ?: episodes)
         }
 
         val html = client.get("$baseUrl${anime.url}", headers).use { it.body.string() }
@@ -258,7 +259,7 @@ abstract class Anikura :
             null
         }
 
-        SAnimeUpdate(updatedAnime, updatedEpisodes)
+        SAnimeUpdate(updatedAnime ?: anime, updatedEpisodes ?: episodes)
     }
 
     // =========================== Related Anime ============================

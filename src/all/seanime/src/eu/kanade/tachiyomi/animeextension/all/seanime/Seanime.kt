@@ -10,20 +10,26 @@ import eu.kanade.tachiyomi.animesource.UnmeteredSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
-import extensions.utils.Source
 import extensions.utils.toRequestBody
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.delegate
+import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.injectLazy
 import keiyoushi.utils.parseAs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -340,15 +346,16 @@ class GenreFilter(genres: Array<String>) :
 
 // ============================== MAIN EXTENSION CLASS ==============================
 
-class Seanime :
-    Source(),
+@Source
+abstract class Seanime :
+    AniSource(),
     UnmeteredSource,
     ConfigurableAnimeSource {
 
-    override val name = "Seanime"
-    override val lang = "all"
     override val supportsLatest = true
-    override val id: Long = 85274903847291047L
+
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
 
     override val baseUrl: String
         get() = (preferences.getString(PREF_BASE_URL, DEFAULT_BASE_URL) ?: DEFAULT_BASE_URL).removeSuffix("/")
@@ -612,38 +619,57 @@ class Seanime :
         }
     }
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = withContext(Dispatchers.IO) {
+        if (!fetchDetails && !fetchEpisodes) {
+            return@withContext SAnimeUpdate(anime, episodes)
+        }
+
+        val detailsDeferred = if (fetchDetails) async { fetchAnimeDetailsInternal(anime) } else null
+        val episodesDeferred = if (fetchEpisodes) async { fetchEpisodeListInternal(anime) } else null
+
+        SAnimeUpdate(
+            anime = detailsDeferred?.await() ?: anime,
+            episodes = episodesDeferred?.await() ?: episodes,
+        )
+    }
+
+    private suspend fun fetchAnimeDetailsInternal(anime: SAnime): SAnime {
         val url = anime.url
 
         // If this is a local library entry
         if (url.startsWith("library:")) {
             val mediaId = url.removePrefix("library:").toInt()
             val headers = getSeanimeHeaders()
-            val response = client.newCall(GET("$baseUrl/api/v1/library/anime-entry/$mediaId", headers)).await()
-            if (response.isSuccessful) {
-                val entryDto = response.parseAs<AnimeEntryResponseDto>(json)
-                val media = entryDto.data?.media ?: return anime
-                return SAnime.create().apply {
-                    val animeTitle = media.title?.userPreferred
-                        ?: media.title?.english
-                        ?: media.title?.romaji
-                        ?: "Anime $mediaId"
-                    title = animeTitle
-                    thumbnail_url = media.coverImage?.large ?: media.coverImage?.medium
-                    description = media.description
-                    genre = media.genres?.joinToString(", ") ?: ""
-                    status = when (media.status?.uppercase()) {
-                        "FINISHED" -> SAnime.COMPLETED
-                        "RELEASING" -> SAnime.ONGOING
-                        else -> SAnime.UNKNOWN
+            return client.newCall(GET("$baseUrl/api/v1/library/anime-entry/$mediaId", headers)).await().use { response ->
+                if (response.isSuccessful) {
+                    val entryDto = response.parseAs<AnimeEntryResponseDto>(json)
+                    val media = entryDto.data?.media ?: return anime
+                    SAnime.create().apply {
+                        val animeTitle = media.title?.userPreferred
+                            ?: media.title?.english
+                            ?: media.title?.romaji
+                            ?: "Anime $mediaId"
+                        title = animeTitle
+                        thumbnail_url = media.coverImage?.large ?: media.coverImage?.medium
+                        description = media.description
+                        genre = media.genres?.joinToString(", ") ?: ""
+                        status = when (media.status?.uppercase()) {
+                            "FINISHED" -> SAnime.COMPLETED
+                            "RELEASING" -> SAnime.ONGOING
+                            else -> SAnime.UNKNOWN
+                        }
+                        season_number = parseSeasonNumber(animeTitle)
+                        this.url = "library:$mediaId"
+                        initialized = true
                     }
-                    season_number = parseSeasonNumber(animeTitle)
-                    this.url = "library:$mediaId"
-                    initialized = true
+                } else {
+                    anime
                 }
-            } else {
-                response.close()
-                return anime
             }
         }
 
@@ -651,7 +677,7 @@ class Seanime :
         return anime
     }
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+    private suspend fun fetchEpisodeListInternal(anime: SAnime): List<SEpisode> {
         val url = anime.url
         val mode = preferences.getString(PREF_STREAMING_MODE, DEFAULT_STREAMING_MODE) ?: DEFAULT_STREAMING_MODE
         val headers = getSeanimeHeaders()
@@ -866,8 +892,58 @@ class Seanime :
         }
     }
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val urlStr = episode.url
+        val headers = getSeanimeHeaders()
+
+        return when {
+            urlStr.startsWith("local:") -> listOf(
+                Hoster(hosterName = "Local Server", hosterUrl = urlStr),
+            )
+
+            urlStr.startsWith("torrent:") -> listOf(
+                Hoster(hosterName = "Torrent Stream", hosterUrl = urlStr),
+            )
+
+            urlStr.startsWith("online:") -> {
+                val parts = urlStr.removePrefix("online:").split(":")
+                val mediaId = parts[0].toInt()
+                val episodeNumber = parts[1].toInt()
+                val providers = try {
+                    client.newCall(GET("$baseUrl/api/v1/extensions/list/onlinestream-provider", headers)).await().use { response ->
+                        if (response.isSuccessful) {
+                            response.parseAs<SeanimeExtensionListResponseDto>(json).data
+                        } else {
+                            emptyList()
+                        }
+                    }
+                } catch (_: Exception) {
+                    emptyList()
+                }
+
+                if (providers.isEmpty()) {
+                    throw Exception("No online streaming extensions installed in Seanime.")
+                }
+
+                val preferredServer = preferences.getString(PREF_PREFERRED_SERVER, DEFAULT_PREFERRED_SERVER) ?: DEFAULT_PREFERRED_SERVER
+                providers.mapNotNull { provider ->
+                    val pid = provider.id ?: return@mapNotNull null
+                    val providerName = provider.name ?: pid.replaceFirstChar { it.uppercase() }
+                    Hoster(
+                        hosterName = providerName,
+                        hosterUrl = "online:$mediaId:$episodeNumber:$pid|$providerName",
+                    )
+                }.sortedByDescending {
+                    preferredServer.isNotBlank() && it.hosterName.contains(preferredServer, ignoreCase = true)
+                }
+            }
+
+            else -> emptyList()
+        }
+    }
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        val urlStr = hoster.hosterUrl
         val headers = getSeanimeHeaders()
 
         when {
@@ -892,86 +968,57 @@ class Seanime :
                     put("playbackType", "default")
                 }.toRequestBody(json)
 
-                val response = client.newCall(POST("$baseUrl/api/v1/torrentstream/start", headers, body)).await()
-                if (response.isSuccessful) {
-                    response.close()
-                    val streamUrl = "$baseUrl/api/v1/torrentstream/stream/video.mp4"
-                    return listOf(Video(videoUrl = streamUrl, videoTitle = "Torrent Stream (Seanime Auto-Select)", headers = headers))
-                } else {
-                    response.close()
-                    throw Exception("Failed to start torrent stream (Code: ${response.code})")
+                client.newCall(POST("$baseUrl/api/v1/torrentstream/start", headers, body)).await().use { response ->
+                    if (response.isSuccessful) {
+                        val streamUrl = "$baseUrl/api/v1/torrentstream/stream/video.mp4"
+                        return listOf(Video(videoUrl = streamUrl, videoTitle = "Torrent Stream (Seanime Auto-Select)", headers = headers))
+                    } else {
+                        throw Exception("Failed to start torrent stream (Code: ${response.code})")
+                    }
                 }
             }
 
             urlStr.startsWith("online:") -> {
-                val parts = urlStr.removePrefix("online:").split(":")
+                val (onlinePart, providerName) = urlStr.split("|", limit = 2).let { it[0] to (it.getOrNull(1) ?: hoster.hosterName) }
+                val parts = onlinePart.removePrefix("online:").split(":")
                 val mediaId = parts[0].toInt()
                 val episodeNumber = parts[1].toInt()
+                val providerId = parts[2]
                 val dubbed = preferences.getBoolean(PREF_DUBBED, DEFAULT_DUBBED)
 
-                // 1. Fetch installed online stream providers
-                val providers = try {
-                    val response = client.newCall(GET("$baseUrl/api/v1/extensions/list/onlinestream-provider", headers)).await()
-                    if (response.isSuccessful) {
-                        response.parseAs<SeanimeExtensionListResponseDto>(json).data
-                    } else {
-                        response.close()
-                        emptyList()
-                    }
-                } catch (e: Exception) {
-                    emptyList()
-                }
+                val body = buildJsonObject {
+                    put("episodeNumber", episodeNumber)
+                    put("mediaId", mediaId)
+                    put("provider", providerId)
+                    put("dubbed", dubbed)
+                }.toRequestBody(json)
 
-                if (providers.isEmpty()) {
-                    throw Exception("No online streaming extensions installed in Seanime.")
-                }
-
-                // 2. Concurrently fetch video sources from all providers
-                val videoList = withContext(Dispatchers.IO) {
-                    providers.map { provider ->
-                        async<Pair<SeanimeExtensionDto, List<OnlineVideoSourceDto>>?> {
-                            try {
-                                val body = buildJsonObject {
-                                    put("episodeNumber", episodeNumber)
-                                    put("mediaId", mediaId)
-                                    put("provider", provider.id)
-                                    put("dubbed", dubbed)
-                                }.toRequestBody(json)
-
-                                val response = client.newCall(POST("$baseUrl/api/v1/onlinestream/episode-source", headers, body)).await()
-                                if (response.isSuccessful) {
-                                    val sourceDto = response.parseAs<OnlineEpisodeSourceDto>(json)
-                                    provider to (sourceDto.data?.videoSources ?: emptyList())
-                                } else {
-                                    response.close()
-                                    null
-                                }
-                            } catch (e: Exception) {
-                                null
-                            }
+                val videoSources = withContext(Dispatchers.IO) {
+                    client.newCall(POST("$baseUrl/api/v1/onlinestream/episode-source", headers, body)).await().use { response ->
+                        if (response.isSuccessful) {
+                            response.parseAs<OnlineEpisodeSourceDto>(json).data?.videoSources ?: emptyList()
+                        } else {
+                            emptyList()
                         }
-                    }.awaitAll().filterNotNull()
+                    }
                 }
 
-                val allVideos = videoList.flatMap { (provider, videoSources) ->
-                    val providerName = provider.name ?: (provider.id?.replaceFirstChar { it.uppercase() } ?: "Provider")
-                    videoSources.flatMap { vs ->
-                        val videoHeaders = okhttp3.Headers.Builder().apply {
-                            headers.forEach { (name, value) -> add(name, value) }
-                            vs.headers.forEach { (k, v) -> set(k, v) }
-                        }.build()
+                val allVideos = videoSources.mapNotNull { vs ->
+                    val videoHeaders = okhttp3.Headers.Builder().apply {
+                        headers.forEach { (name, value) -> add(name, value) }
+                        vs.headers.forEach { (k, v) -> set(k, v) }
+                    }.build()
 
-                        val audioType = if (dubbed) "Dub" else "Sub"
-                        val serverName = vs.server ?: "Server"
-                        val qualityName = vs.quality ?: "Auto"
-                        val streamUrl = vs.url ?: return@flatMap emptyList()
-                        val formattedTitle = "[$providerName] $serverName ($qualityName - $audioType)"
-                        listOf(Video(videoUrl = streamUrl, videoTitle = formattedTitle, headers = videoHeaders))
-                    }
+                    val audioType = if (dubbed) "Dub" else "Sub"
+                    val serverName = vs.server ?: "Server"
+                    val qualityName = vs.quality ?: "Auto"
+                    val streamUrl = vs.url ?: return@mapNotNull null
+                    val formattedTitle = "[$providerName] $serverName ($qualityName - $audioType)"
+                    Video(videoUrl = streamUrl, videoTitle = formattedTitle, headers = videoHeaders)
                 }
 
                 if (allVideos.isEmpty()) {
-                    throw Exception("No video sources found for this episode.")
+                    throw Exception("No video sources found for $providerName.")
                 }
 
                 val preferredQuality = preferences.getString(PREF_PREFERRED_QUALITY, DEFAULT_PREFERRED_QUALITY) ?: DEFAULT_PREFERRED_QUALITY
@@ -1006,7 +1053,10 @@ class Seanime :
         return "\"$escaped\""
     }
 
-    override fun relatedAnimeListRequest(anime: SAnime): okhttp3.Request {
+    override val hasRelatedAnime = true
+    override val relatedAnimeBySearch = false
+
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = withContext(Dispatchers.IO) {
         val url = anime.url
         val mediaId = when {
             url.startsWith("library:") -> url.removePrefix("library:").toIntOrNull()
@@ -1066,22 +1116,20 @@ class Seanime :
         val mediaType = "application/json; charset=utf-8".toMediaTypeOrNull()
         val requestBody = bodyRaw.toRequestBody(mediaType)
 
-        return okhttp3.Request.Builder()
+        val request = okhttp3.Request.Builder()
             .url("https://graphql.anilist.co")
             .post(requestBody)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
             .build()
-    }
 
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
-        if (!response.isSuccessful) {
-            response.close()
-            return emptyList()
+        val result = client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                return@withContext emptyList()
+            }
+            response.parseAs<AniListRelationsResponse>(json)
         }
-
-        val result = response.parseAs<AniListRelationsResponse>(json)
-        val media = result.data?.media ?: return emptyList()
+        val media = result.data?.media ?: return@withContext emptyList()
 
         // 1. Extract and convert relations (prequels and sequels)
         val prequelsAndSequels = media.relations?.edges
@@ -1127,8 +1175,10 @@ class Seanime :
                 }
             } ?: emptyList()
 
-        // 3. Combine prequels/sequels first, then recommendations
-        return prequelsAndSequels + recommendations
+        buildList {
+            if (prequelsAndSequels.isNotEmpty()) add(Related("Prequels & Sequels", prequelsAndSequels))
+            if (recommendations.isNotEmpty()) add(Related("Recommendations", recommendations))
+        }
     }
 
     // ============================== PREFERENCES SETUP ==============================

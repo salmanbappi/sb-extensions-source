@@ -210,7 +210,7 @@ abstract class Anigato :
                 null
             }
 
-            SAnimeUpdate(updatedAnime, updatedEpisodes)
+            SAnimeUpdate(updatedAnime ?: anime, updatedEpisodes ?: episodes)
         }
     }
 

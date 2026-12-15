@@ -211,7 +211,7 @@ abstract class XAnime :
             null
         }
 
-        SAnimeUpdate(detailsDeferred?.await(), episodesDeferred?.await())
+        SAnimeUpdate(detailsDeferred?.await() ?: anime, episodesDeferred?.await() ?: episodes)
     }
 
     override fun getAnimeUrl(anime: SAnime): String {

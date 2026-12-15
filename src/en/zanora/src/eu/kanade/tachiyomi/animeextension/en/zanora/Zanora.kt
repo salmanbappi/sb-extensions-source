@@ -250,7 +250,7 @@ abstract class Zanora :
                 null
             }
 
-            SAnimeUpdate(detailsDeferred?.await(), episodesDeferred?.await())
+            SAnimeUpdate(detailsDeferred?.await() ?: anime, episodesDeferred?.await() ?: episodes)
         }
     }
 

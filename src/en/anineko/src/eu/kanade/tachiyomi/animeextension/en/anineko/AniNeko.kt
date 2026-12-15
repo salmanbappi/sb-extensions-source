@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.animeextension.en.anineko
 import android.net.Uri
 import android.util.Base64
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -15,30 +16,35 @@ import eu.kanade.tachiyomi.lib.doodextractor.DoodExtractor
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.network.GET
-import extensions.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.addSwitchPreference
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.useAsJsoup
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
+import org.jsoup.nodes.Document
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.Executors
 import kotlin.math.min
 
-class AniNeko : Source() {
-
-    override val name = "AniNeko"
-
-    override val baseUrl = "https://anineko.to"
-
-    override val lang = "en"
+@Source
+abstract class AniNeko :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
+
+    private val preferences by getPreferencesLazy()
 
     override fun headersBuilder() = super.headersBuilder()
         .set("Referer", "$baseUrl/")
@@ -133,47 +139,55 @@ class AniNeko : Source() {
 
     // ============================== Anime Details ==============================
 
-    override fun animeDetailsRequest(anime: SAnime): Request = GET("$baseUrl${anime.url}", headers)
+    // =========================== Anime Details & Episodes ===========================
 
-    override fun animeDetailsParse(response: Response): SAnime {
-        val document = response.useAsJsoup()
-        return SAnime.create().apply {
-            val titleLang = preferences.getString(PREF_TITLE_LANG_KEY, PREF_TITLE_LANG_DEFAULT)!!
-            val mainTitle = document.selectFirst("h1")?.text() ?: ""
-            val altTitle = document.selectFirst("div.nv-info-alt-title")?.text() ?: ""
-            title = if (titleLang == "Romaji/Japanese" && altTitle.isNotBlank()) {
-                altTitle
-            } else {
-                mainTitle
-            }
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = withContext(Dispatchers.IO) {
+        if (!fetchDetails && !fetchEpisodes) {
+            return@withContext SAnimeUpdate(anime, episodes)
+        }
 
-            genre = document.select("div.nv-info-genres span").joinToString { it.text() }
+        val document = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().useAsJsoup()
+        val updatedAnime = if (fetchDetails) parseAnimeDetails(document) else anime
+        val updatedEpisodes = if (fetchEpisodes) parseEpisodeList(document) else episodes
+        SAnimeUpdate(updatedAnime, updatedEpisodes)
+    }
 
-            val statusStr = document.selectFirst("div.nv-info-list div:contains(Status) strong, div.nv-info-stats div:contains(Status) strong")?.text() ?: ""
-            status = when {
-                statusStr.contains("Currently Airing", ignoreCase = true) -> SAnime.ONGOING
-                statusStr.contains("Completed", ignoreCase = true) -> SAnime.COMPLETED
-                else -> SAnime.UNKNOWN
-            }
+    private fun parseAnimeDetails(document: Document): SAnime = SAnime.create().apply {
+        val titleLang = preferences.getString(PREF_TITLE_LANG_KEY, PREF_TITLE_LANG_DEFAULT)!!
+        val mainTitle = document.selectFirst("h1")?.text() ?: ""
+        val altTitle = document.selectFirst("div.nv-info-alt-title")?.text() ?: ""
+        title = if (titleLang == "Romaji/Japanese" && altTitle.isNotBlank()) {
+            altTitle
+        } else {
+            mainTitle
+        }
 
-            author = document.selectFirst("div.nv-info-list div:contains(Studios) strong a")?.text()
-            thumbnail_url = document.selectFirst("aside.nv-info-poster img")?.attr("src")
+        genre = document.select("div.nv-info-genres span").joinToString { it.text() }
 
-            val baseDesc = document.selectFirst("p.nv-info-desc, div.nv-info-synopsis p")?.text() ?: ""
-            description = if (altTitle.isNotBlank()) {
-                "$baseDesc\n\nAlternative Title: $altTitle"
-            } else {
-                baseDesc
-            }
+        val statusStr = document.selectFirst("div.nv-info-list div:contains(Status) strong, div.nv-info-stats div:contains(Status) strong")?.text() ?: ""
+        status = when {
+            statusStr.contains("Currently Airing", ignoreCase = true) -> SAnime.ONGOING
+            statusStr.contains("Completed", ignoreCase = true) -> SAnime.COMPLETED
+            else -> SAnime.UNKNOWN
+        }
+
+        author = document.selectFirst("div.nv-info-list div:contains(Studios) strong a")?.text()
+        thumbnail_url = document.selectFirst("aside.nv-info-poster img")?.attr("src")
+
+        val baseDesc = document.selectFirst("p.nv-info-desc, div.nv-info-synopsis p")?.text() ?: ""
+        description = if (altTitle.isNotBlank()) {
+            "$baseDesc\n\nAlternative Title: $altTitle"
+        } else {
+            baseDesc
         }
     }
 
-    // ============================== Episode List ==============================
-
-    override fun episodeListRequest(anime: SAnime): Request = GET("$baseUrl${anime.url}", headers)
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.useAsJsoup()
+    private fun parseEpisodeList(document: Document): List<SEpisode> {
         val episodes = document.select("div.nv-info-episode-grid article.nv-info-episode-item")
 
         val list = episodes.map { element ->
@@ -193,13 +207,13 @@ class AniNeko : Source() {
 
     // ============================== Video / Hoster List ==============================
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = withContext(Dispatchers.IO) {
         val request = GET("$baseUrl${episode.url}", headers)
         val response = client.newCall(request).execute()
         val document = response.useAsJsoup()
         val buttons = document.select("button.server-video")
 
-        return buttons.map { button ->
+        buttons.map { button ->
             val serverName = button.ownText().trim()
             Hoster(
                 hosterName = serverName,
@@ -208,9 +222,9 @@ class AniNeko : Source() {
         }.distinctBy { it.hosterName }
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
         val watchPageUrl = hoster.hosterUrl
-        if (watchPageUrl.isBlank()) return emptyList()
+        if (watchPageUrl.isBlank()) return@withContext emptyList()
 
         val request = GET("$baseUrl$watchPageUrl", headers)
         val response = client.newCall(request).execute()
@@ -302,7 +316,7 @@ class AniNeko : Source() {
         val excludedServers = preferences.getStringSet(PREF_EXCLUDE_SERVERS_KEY, emptySet()) ?: emptySet()
         val excludedAudios = preferences.getStringSet(PREF_EXCLUDE_AUDIO_KEY, emptySet()) ?: emptySet()
 
-        return videos.filter { video ->
+        videos.filter { video ->
             val matchesServer = excludedServers.any { video.videoTitle.contains(it, ignoreCase = true) }
             val matchesAudio = excludedAudios.any { video.videoTitle.contains(it, ignoreCase = true) }
             !matchesServer && !matchesAudio

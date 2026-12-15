@@ -6,9 +6,10 @@ import androidx.preference.ListPreference
 import androidx.preference.MultiSelectListPreference
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animeextension.en.allanime.extractors.AllAnimeExtractor
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
-import eu.kanade.tachiyomi.animesource.model.AnimeRelation
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -21,14 +22,18 @@ import eu.kanade.tachiyomi.lib.streamlareextractor.StreamlareExtractor
 import eu.kanade.tachiyomi.lib.streamwishextractor.StreamWishExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
-import eu.kanade.tachiyomi.network.awaitSuccess
-import extensions.utils.Source
-import keiyoushi.annotation.AnimiruOnly
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.bodyString
-import keiyoushi.utils.parallelCatchingFlatMap
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonBody
 import keiyoushi.utils.toJsonString
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -46,17 +51,18 @@ import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
-class AllAnime : Source() {
-
-    override val name = "AllAnime"
+@Source
+abstract class AllAnime :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val baseUrl by lazy { "${preferences.siteUrl}/anime" }
 
     private val apiUrl by lazy { preferences.apiUrl }
 
-    override val lang = "en"
-
     override val supportsLatest = true
+
+    private val preferences by getPreferencesLazy()
 
     override fun headersBuilder() = super.headersBuilder()
         .set("Referer", "$baseUrl/")
@@ -148,15 +154,12 @@ class AllAnime : Source() {
 
     override fun searchAnimeParse(response: Response): AnimesPage = parseAnime(response)
 
-    @OptIn(AnimiruOnly::class)
-    override val supportsRelatedAnime = true
+    override val hasRelatedAnime = true
+    override val relatedAnimeBySearch = false
 
-    override val supportsRelatedAnimes = true
-
-    @OptIn(AnimiruOnly::class)
-    override suspend fun getRelatedAnimeList(anime: SAnime): List<AnimeRelation> {
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = withContext(Dispatchers.IO) {
         val currentId = anime.url.split("<&sep>").firstOrNull().orEmpty()
-        if (currentId.isBlank()) return emptyList()
+        if (currentId.isBlank()) return@withContext emptyList()
 
         val relatedData = buildJsonObject {
             putJsonObject("variables") {
@@ -164,9 +167,9 @@ class AllAnime : Source() {
             }
             put("query", RELATED_SHOWS_QUERY)
         }
-        val relatedShows = client.newCall(buildPost(relatedData)).awaitSuccess()
-            .parseAs<RelatedShowsResult>()
-            .data?.show?.relatedShows
+        val relatedShows = client.newCall(buildPost(relatedData)).execute().use {
+            it.parseAs<RelatedShowsResult>()
+        }.data?.show?.relatedShows
             .orEmpty()
             .filter { rel ->
                 val showId = rel.showId
@@ -175,7 +178,7 @@ class AllAnime : Source() {
                     !rel.relation.equals("adaptation", ignoreCase = true)
             }
 
-        if (relatedShows.isEmpty()) return emptyList()
+        if (relatedShows.isEmpty()) return@withContext emptyList()
 
         val ids = relatedShows.mapNotNull { it.showId }.distinct()
         val showsData = buildJsonObject {
@@ -189,9 +192,9 @@ class AllAnime : Source() {
             }
             put("query", SHOWS_WITH_IDS_QUERY)
         }
-        val showMap = client.newCall(buildPost(showsData)).awaitSuccess()
-            .parseAs<ShowsWithIdsResult>()
-            .data?.showsWithIds
+        val showMap = client.newCall(buildPost(showsData)).execute().use {
+            it.parseAs<ShowsWithIdsResult>()
+        }.data?.showsWithIds
             .orEmpty()
             .associateBy { it.id }
 
@@ -206,7 +209,7 @@ class AllAnime : Source() {
             "other",
         )
 
-        return relatedShows
+        relatedShows
             .groupBy { it.relation?.lowercase()?.ifBlank { "other" } ?: "other" }
             .entries
             .sortedBy { (rel, _) -> relationOrder.indexOf(rel).takeIf { it >= 0 } ?: relationOrder.size }
@@ -216,42 +219,65 @@ class AllAnime : Source() {
                 val label = rel.split(" ").joinToString(" ") { word ->
                     word.replaceFirstChar { ch -> ch.uppercaseChar() }
                 }
-                AnimeRelation(label, animes)
+                Related(label, animes)
             }
     }
-
-    @OptIn(AnimiruOnly::class)
-    override suspend fun fetchRelatedAnimeList(anime: SAnime): List<SAnime> = getRelatedAnimeList(anime).flatMap { it.animes }
-
-    override fun relatedAnimeListRequest(anime: SAnime): Request = throw UnsupportedOperationException()
-
-    override fun relatedAnimeListParse(response: Response): List<SAnime> = throw UnsupportedOperationException()
 
     // ============================== Filters ===============================
 
     override fun getFilterList(): AnimeFilterList = AllAnimeFilters.FILTER_LIST
 
-    // =========================== Anime Details ============================
+    // =========================== Anime Details & Episodes ============================
 
-    override fun animeDetailsRequest(anime: SAnime): Request {
-        val data = buildJsonObject {
-            putJsonObject("variables") {
-                put("_id", anime.url.split("<&sep>").first())
-            }
-            put("query", DETAILS_QUERY)
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = withContext(Dispatchers.IO) {
+        if (!fetchDetails && !fetchEpisodes) {
+            return@withContext SAnimeUpdate(anime, episodes)
         }
-        return buildPost(data)
+
+        val showId = anime.url.split("<&sep>").first()
+        val detailsDeferred = if (fetchDetails) {
+            async {
+                val data = buildJsonObject {
+                    putJsonObject("variables") { put("_id", showId) }
+                    put("query", DETAILS_QUERY)
+                }
+                client.newCall(buildPost(data)).execute().use { parseDetails(it) }
+            }
+        } else {
+            null
+        }
+
+        val episodesDeferred = if (fetchEpisodes) {
+            async {
+                val data = buildJsonObject {
+                    putJsonObject("variables") { put("_id", showId) }
+                    put("query", EPISODES_QUERY)
+                }
+                client.newCall(buildPost(data)).execute().use { parseEpisodes(it) }
+            }
+        } else {
+            null
+        }
+
+        SAnimeUpdate(
+            anime = detailsDeferred?.await() ?: anime,
+            episodes = episodesDeferred?.await() ?: episodes,
+        )
     }
 
     override fun getAnimeUrl(anime: SAnime): String {
-        val (id, time, slug) = anime.url.split("<&sep>")
-        val slugTime = if (time.isNotEmpty()) "-st-$time" else time
+        val (id, time, _) = anime.url.split("<&sep>")
         val siteUrl = preferences.siteUrl
 
         return "$siteUrl/bangumi/$id"
     }
 
-    override fun animeDetailsParse(response: Response): SAnime {
+    private fun parseDetails(response: Response): SAnime {
         val show = response.parseAs<DetailsResult>().data?.show
 
         return SAnime.create().apply {
@@ -269,22 +295,11 @@ class AllAnime : Source() {
                 append("\nAired: ${show?.season?.quarter ?: "-"} ${show?.season?.year ?: "-"}")
                 append("\nScore: ${show?.score ?: "-"}★")
             }
+            initialized = true
         }
     }
 
-    // ============================== Episodes ==============================
-
-    override fun episodeListRequest(anime: SAnime): Request {
-        val data = buildJsonObject {
-            putJsonObject("variables") {
-                put("_id", anime.url.split("<&sep>").first())
-            }
-            put("query", EPISODES_QUERY)
-        }
-        return buildPost(data)
-    }
-
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun parseEpisodes(response: Response): List<SEpisode> {
         val subPref = preferences.subPref
         val medias = response.parseAs<SeriesResult>()
 
@@ -326,7 +341,7 @@ class AllAnime : Source() {
 
     // ============================ Video Links =============================
 
-    override fun videoListRequest(episode: SEpisode): Request {
+    private fun buildStreamRequest(episode: SEpisode): Request {
         val variables = episode.url.parseAs<JsonObject>()["variables"]!!.jsonObject
 
         val extensions = buildJsonObject {
@@ -354,9 +369,8 @@ class AllAnime : Source() {
     private val filemoonExtractor by lazy { FilemoonExtractor(client) }
     private val streamwishExtractor by lazy { StreamWishExtractor(client, headers) }
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
-        val responseBody = client.newCall(videoListRequest(episode))
-            .awaitSuccess().bodyString()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = withContext(Dispatchers.IO) {
+        val responseBody = client.newCall(buildStreamRequest(episode)).execute().use { it.bodyString() }
 
         // 1. Check for encrypted response (tobeparsed present)
         val tobeparsed = runCatching {
@@ -411,66 +425,90 @@ class AllAnime : Source() {
             }
         }
 
-        // Fetch and cache the endpoint BEFORE the parallel processing
+        // Fetch and cache the endpoint BEFORE returning hosters
         val iframeEndpoint = runCatching {
-            client.newCall(GET("${preferences.siteUrl}/getVersion")).awaitSuccess()
-                .parseAs<AllAnimeExtractor.VersionResponse>()
-                .episodeIframeHead ?: FALLBACK_PLAYER_DOMAIN
+            client.newCall(GET("${preferences.siteUrl}/getVersion")).execute().use {
+                it.parseAs<AllAnimeExtractor.VersionResponse>()
+            }.episodeIframeHead ?: FALLBACK_PLAYER_DOMAIN
         }.getOrDefault(FALLBACK_PLAYER_DOMAIN)
 
-        return serverList.parallelCatchingFlatMap { server ->
-            val sName = server.sourceName
-            when {
-                sName.startsWith("internal ") -> {
-                    allAnimeExtractor.videoFromUrl(server.sourceUrl, server.sourceName, iframeEndpoint)
-                }
+        val prefServer = preferences.prefServer
+        serverList
+            .sortedWith(
+                compareByDescending<Server> {
+                    if (prefServer == "site_default") it.priority else if (it.sourceName.contains(prefServer, true)) 1f else 0f
+                }.thenByDescending { it.priority },
+            )
+            .map { server ->
+                val displayName = server.sourceName
+                    .removePrefix("internal ")
+                    .replace("player@", "Player ")
+                Hoster(
+                    hosterName = displayName,
+                    hosterUrl = "${server.sourceName}|$iframeEndpoint|${server.sourceUrl}",
+                )
+            }
+    }
 
-                sName.startsWith("player@") -> {
-                    val videoHeaders = headers.newBuilder().apply {
-                        add("Accept", "video/webm,video/ogg,video/*;q=0.9,application/ogg;q=0.7,audio/*;q=0.6,*/*;q=0.5")
-                        add("Host", server.sourceUrl.toHttpUrl().host)
-                        add("Referer", "$iframeEndpoint/")
-                    }.build()
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
+        val parts = hoster.hosterUrl.split("|", limit = 3)
+        val sName = parts.getOrNull(0) ?: return@withContext emptyList()
+        val iframeEndpoint = parts.getOrNull(1) ?: FALLBACK_PLAYER_DOMAIN
+        val sourceUrl = parts.getOrNull(2) ?: return@withContext emptyList()
 
+        val videos = when {
+            sName.startsWith("internal ") -> {
+                allAnimeExtractor.videoFromUrl(sourceUrl, sName, iframeEndpoint)
+            }
+
+            sName.startsWith("player@") -> {
+                val videoHeaders = headers.newBuilder().apply {
+                    add("Accept", "video/webm,video/ogg,video/*;q=0.9,application/ogg;q=0.7,audio/*;q=0.6,*/*;q=0.5")
+                    add("Host", sourceUrl.toHttpUrl().host)
+                    add("Referer", "$iframeEndpoint/")
+                }.build()
+
+                listOf(
                     Video(
-                        videoUrl = server.sourceUrl,
-                        videoTitle = "Original (player ${server.sourceName.substringAfter("player@")})",
+                        videoUrl = sourceUrl,
+                        videoTitle = "Original (player ${sName.substringAfter("player@")})",
                         headers = videoHeaders,
-                    ).let(::listOf)
-                }
+                    ),
+                )
+            }
 
-                sName == "vidstreaming" -> {
-                    gogoStreamExtractor.videosFromUrl(server.sourceUrl.replace(Regex("^//"), "https://"))
-                }
+            sName == "vidstreaming" -> {
+                gogoStreamExtractor.videosFromUrl(sourceUrl.replace(Regex("^//"), "https://"))
+            }
 
-                sName == "dood" -> {
-                    doodExtractor.videosFromUrl(server.sourceUrl)
-                }
+            sName == "doodstream" || sName == "dood" -> {
+                doodExtractor.videosFromUrl(sourceUrl)
+            }
 
-                sName == "okru" -> {
-                    okruExtractor.videosFromUrl(server.sourceUrl)
-                }
+            sName == "okru" -> {
+                okruExtractor.videosFromUrl(sourceUrl)
+            }
 
-                sName == "mp4upload" -> {
-                    mp4uploadExtractor.videosFromUrl(server.sourceUrl, headers)
-                }
+            sName == "mp4upload" -> {
+                mp4uploadExtractor.videosFromUrl(sourceUrl, headers)
+            }
 
-                sName == "streamlare" -> {
-                    streamlareExtractor.videosFromUrl(server.sourceUrl)
-                }
+            sName == "streamlare" -> {
+                streamlareExtractor.videosFromUrl(sourceUrl)
+            }
 
-                sName == "filemoon" -> {
-                    filemoonExtractor.videosFromUrl(server.sourceUrl, prefix = "Filemoon:")
-                }
+            sName == "filemoon" -> {
+                filemoonExtractor.videosFromUrl(sourceUrl, prefix = "Filemoon:")
+            }
 
-                sName == "streamwish" -> {
-                    streamwishExtractor.videosFromUrl(server.sourceUrl, videoNameGen = { "StreamWish:$it" })
-                }
+            sName == "streamwish" -> {
+                streamwishExtractor.videosFromUrl(sourceUrl, videoNameGen = { "StreamWish:$it" })
+            }
 
-                else -> emptyList()
-            }.map { v -> Pair(v, server.priority) }
+            else -> emptyList()
         }
-            .let(::prioritySort)
+
+        videos.sortVideos()
     }
 
     // ============================= Utilities ==============================
@@ -503,19 +541,14 @@ class AllAnime : Source() {
         return String(CharArray(parsedChunks.size) { i -> ((parsedChunks[i] xor mask) and 0xFF).toChar() })
     }
 
-    private fun prioritySort(pList: List<Pair<Video, Float>>): List<Video> {
-        val prefServer = preferences.prefServer
+    override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.quality
         val subPref = preferences.subPref
 
-        return pList.sortedWith(
-            compareBy(
-                { if (prefServer == "site_default") it.second else it.first.videoTitle.contains(prefServer, true) },
-                { it.first.videoTitle.contains(quality, true) },
-                { it.first.videoTitle.contains(subPref, true) },
-            ),
-        ).reversed()
-            .map { t -> t.first }
+        return sortedWith(
+            compareByDescending<Video> { it.videoTitle.contains(quality, true) }
+                .thenByDescending { it.videoTitle.contains(subPref, true) },
+        )
     }
 
     private fun buildPost(dataObject: JsonObject): Request {

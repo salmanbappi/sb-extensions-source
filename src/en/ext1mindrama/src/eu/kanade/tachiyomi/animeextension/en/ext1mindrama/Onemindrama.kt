@@ -224,7 +224,7 @@ abstract class Onemindrama :
                 null
             }
 
-            SAnimeUpdate(detailsDeferred?.await(), episodesDeferred?.await())
+            SAnimeUpdate(detailsDeferred?.await() ?: anime, episodesDeferred?.await() ?: episodes)
         }
     }
 

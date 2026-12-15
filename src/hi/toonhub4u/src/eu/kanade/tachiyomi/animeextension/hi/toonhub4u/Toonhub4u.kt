@@ -23,8 +23,14 @@ import eu.kanade.tachiyomi.lib.streamwishextractor.StreamWishExtractor
 import eu.kanade.tachiyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.util.asJsoup
-import extensions.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.injectLazy
 import keiyoushi.utils.parallelCatchingFlatMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -39,18 +45,19 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URLDecoder
 
-class Toonhub4u :
-    Source(),
+@Source
+abstract class Toonhub4u :
+    AniSource(),
     ConfigurableAnimeSource {
 
-    override val name = "Toonhub4u"
-    override val baseUrl = "https://toonhub4u.co"
-    override val lang = "hi"
     override val supportsLatest = true
-    override val id: Long = 5182749372810482937L
+
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
 
     private val m3u8Integration by lazy { M3u8Integration(client) }
 
@@ -140,35 +147,43 @@ class Toonhub4u :
 
     override fun searchAnimeParse(response: Response): AnimesPage = popularAnimeParse(response)
 
-    override fun animeDetailsRequest(anime: SAnime): Request = GET(baseUrl + anime.url, headers)
-
-    override fun episodeListRequest(anime: SAnime): Request = animeDetailsRequest(anime)
-
-    override fun animeDetailsParse(response: Response): SAnime {
-        val document = response.asJsoup()
-        return SAnime.create().apply {
-            val titleText = document.selectFirst("meta[property=og:title]")?.attr("content")
-                ?: document.selectFirst("h1.entry-title")?.text()
-                ?: ""
-            title = titleText.substringBefore("[").trim()
-
-            description = document.selectFirst("meta[property=og:description]")?.attr("content")?.trim()
-                ?: document.select(".entry-content p").firstOrNull()?.text()
-
-            val ogImg = document.selectFirst("meta[property=og:image]")?.attr("content")
-            val mainImg = document.selectFirst(".entry-content img")?.let {
-                it.attr("abs:data-src").ifBlank { null } ?: it.attr("abs:src").ifBlank { null }
-            }
-            thumbnail_url = ogImg?.takeIf { it.isNotBlank() } ?: mainImg
-
-            genre = document.select(".post-cats a").joinToString(", ") { it.text() }
-            status = SAnime.COMPLETED
-            initialized = true
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = withContext(Dispatchers.IO) {
+        if (!fetchDetails && !fetchEpisodes) {
+            return@withContext SAnimeUpdate(anime, episodes)
         }
+
+        val document = client.newCall(GET(baseUrl + anime.url, headers)).execute().use { it.asJsoup() }
+        val updatedAnime = if (fetchDetails) parseAnimeDetails(document) else anime
+        val updatedEpisodes = if (fetchEpisodes) parseEpisodeList(document) else episodes
+        SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
-        val document = response.asJsoup()
+    private fun parseAnimeDetails(document: Document): SAnime = SAnime.create().apply {
+        val titleText = document.selectFirst("meta[property=og:title]")?.attr("content")
+            ?: document.selectFirst("h1.entry-title")?.text()
+            ?: ""
+        title = titleText.substringBefore("[").trim()
+
+        description = document.selectFirst("meta[property=og:description]")?.attr("content")?.trim()
+            ?: document.select(".entry-content p").firstOrNull()?.text()
+
+        val ogImg = document.selectFirst("meta[property=og:image]")?.attr("content")
+        val mainImg = document.selectFirst(".entry-content img")?.let {
+            it.attr("abs:data-src").ifBlank { null } ?: it.attr("abs:src").ifBlank { null }
+        }
+        thumbnail_url = ogImg?.takeIf { it.isNotBlank() } ?: mainImg
+
+        genre = document.select(".post-cats a").joinToString(", ") { it.text() }
+        status = SAnime.COMPLETED
+        initialized = true
+    }
+
+    private fun parseEpisodeList(document: Document): List<SEpisode> {
         val episodes = mutableListOf<SEpisode>()
 
         val entryContent = document.selectFirst(".entry-content") ?: return emptyList()
@@ -238,135 +253,131 @@ class Toonhub4u :
         return episodes.reversed()
     }
 
-    override suspend fun getVideoList(episode: SEpisode): List<Video> {
-        val embedUrls = episode.url.split(",")
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = withContext(Dispatchers.IO) {
+        val embedUrls = episode.url.split(",").filter { it.isNotBlank() }
 
-        val videos = embedUrls.parallelCatchingFlatMap { embedUrl ->
-            val videoList = mutableListOf<Video>()
-            try {
-                // Direct hoster URLs (older posts) — bypass embedhelper flow
-                when {
-                    embedUrl.contains("filemoon.sx") -> {
-                        return@parallelCatchingFlatMap FilemoonExtractor(client).videosFromUrl(embedUrl, "FileMoon - ")
-                    }
-
-                    embedUrl.contains("dood.") -> {
-                        return@parallelCatchingFlatMap DoodExtractor(client).videosFromUrl(embedUrl, "DoodStream")
-                    }
+        embedUrls.parallelCatchingFlatMap { embedUrl ->
+            when {
+                embedUrl.contains("filemoon.sx") -> {
+                    return@parallelCatchingFlatMap listOf(Hoster(hosterName = "FileMoon", hosterUrl = "filemoon|$embedUrl"))
                 }
 
-                val embedResponse = client.newCall(GET(embedUrl, headers)).execute()
-                val finalUrl = embedResponse.request.url.toString()
-                embedResponse.close()
-
-                val sid = embedUrl.substringAfterLast("embed/").substringBefore("?").substringBefore("/")
-                val hostUri = Uri.parse(finalUrl)
-                val host = "${hostUri.scheme}://${hostUri.host}"
-
-                val formBody = FormBody.Builder()
-                    .add("sid", sid)
-                    .build()
-
-                val helperRequest = Request.Builder()
-                    .url("$host/embedhelper.php")
-                    .post(formBody)
-                    .header("User-Agent", headers["User-Agent"] ?: "")
-                    .header("Referer", finalUrl)
-                    .header("X-Requested-With", "XMLHttpRequest")
-                    .build()
-
-                val helperResponse = client.newCall(helperRequest).execute()
-                val helperBody = helperResponse.body.string()
-                helperResponse.close()
-
-                val jsonObject = Json.parseToJsonElement(helperBody).jsonObject
-                val siteUrls = jsonObject["siteUrls"]?.jsonObject ?: emptyMap()
-                val siteFriendlyNames = jsonObject["siteFriendlyNames"]?.jsonObject ?: emptyMap()
-                val mresultElement = jsonObject["mresult"]
-
-                val mresultString = when {
-                    mresultElement == null -> null
-
-                    mresultElement is JsonPrimitive && mresultElement.isString -> {
-                        val base64Str = mresultElement.content
-                        try {
-                            String(Base64.decode(base64Str, Base64.DEFAULT), Charsets.UTF_8)
-                        } catch (e: Exception) {
-                            base64Str
-                        }
-                    }
-
-                    else -> mresultElement.toString()
+                embedUrl.contains("dood.") -> {
+                    return@parallelCatchingFlatMap listOf(Hoster(hosterName = "DoodStream", hosterUrl = "dood|$embedUrl"))
                 }
-
-                val mresultObject = if (!mresultString.isNullOrBlank()) {
-                    Json.parseToJsonElement(mresultString).jsonObject
-                } else {
-                    null
-                }
-
-                if (mresultObject != null) {
-                    for ((key, pathElement) in mresultObject) {
-                        val path = pathElement.jsonPrimitive.content.trimStart('/')
-                        val base = siteUrls[key]?.jsonPrimitive?.content?.trimEnd('/') ?: continue
-                        val fullUrl = "$base/$path"
-                        val friendlyName = siteFriendlyNames[key]?.jsonPrimitive?.content ?: key
-
-                        try {
-                            when {
-                                friendlyName.equals("FileMoon", ignoreCase = true) ||
-                                    friendlyName.equals("Fmoon", ignoreCase = true) ||
-                                    friendlyName.equals("byse", ignoreCase = true) ||
-                                    base.contains("bysetayico", ignoreCase = true) ||
-                                    base.contains("filemoon", ignoreCase = true) -> {
-                                    videoList.addAll(FilemoonExtractor(client).videosFromUrl(fullUrl, "FileMoon - "))
-                                }
-
-                                friendlyName.contains("Streamwish", ignoreCase = true) ||
-                                    friendlyName.contains("Cdnwish", ignoreCase = true) ||
-                                    friendlyName.contains("Wish", ignoreCase = true) ||
-                                    base.contains("streamwish", ignoreCase = true) ||
-                                    base.contains("wishembed", ignoreCase = true) -> {
-                                    videoList.addAll(StreamWishExtractor(client, headers).videosFromUrl(fullUrl, "StreamWish"))
-                                }
-
-                                friendlyName.contains("Vidhide", ignoreCase = true) ||
-                                    friendlyName.contains("Animezia", ignoreCase = true) ||
-                                    friendlyName.contains("StreamHG", ignoreCase = true) ||
-                                    friendlyName.contains("EarnVids", ignoreCase = true) ||
-                                    base.contains("hanerix", ignoreCase = true) ||
-                                    base.contains("smoothpre", ignoreCase = true) ||
-                                    base.contains("vidhide", ignoreCase = true) ||
-                                    base.contains("vidshow", ignoreCase = true) -> {
-                                    videoList.addAll(VidHideExtractor(client, headers).videosFromUrl(fullUrl) { "VidHide - $it" })
-                                }
-
-                                friendlyName.equals("Buzzheavier", ignoreCase = true) ||
-                                    base.contains("buzzheavier", ignoreCase = true) -> {
-                                    videoList.addAll(BuzzheavierExtractor(client, headers).videosFromUrl(fullUrl, "Buzzheavier - "))
-                                }
-
-                                friendlyName.contains("StreamP2p", ignoreCase = true) ||
-                                    friendlyName.contains("RpmShare", ignoreCase = true) ||
-                                    friendlyName.contains("UpnShare", ignoreCase = true) ||
-                                    base.contains("p2pplay", ignoreCase = true) ||
-                                    base.contains("strp2p", ignoreCase = true) -> {
-                                    videoList.addAll(StreamP2PExtractor(client, headers).videosFromUrl(fullUrl, friendlyName))
-                                }
-                            }
-                        } catch (e: Exception) {
-                            // ignore error
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                // ignore error
             }
-            videoList
-        }
 
-        val sorted = videos.sortVideos()
-        return m3u8Integration.processVideoList(sorted)
+            val finalUrl = client.newCall(GET(embedUrl, headers)).execute().use {
+                it.request.url.toString()
+            }
+
+            val sid = embedUrl.substringAfterLast("embed/").substringBefore("?").substringBefore("/")
+            val hostUri = Uri.parse(finalUrl)
+            val host = "${hostUri.scheme}://${hostUri.host}"
+
+            val formBody = FormBody.Builder()
+                .add("sid", sid)
+                .build()
+
+            val helperRequest = Request.Builder()
+                .url("$host/embedhelper.php")
+                .post(formBody)
+                .header("User-Agent", headers["User-Agent"] ?: "")
+                .header("Referer", finalUrl)
+                .header("X-Requested-With", "XMLHttpRequest")
+                .build()
+
+            val helperBody = client.newCall(helperRequest).execute().use { it.body.string() }
+            val jsonObject = json.parseToJsonElement(helperBody).jsonObject
+            val siteUrls = jsonObject["siteUrls"]?.jsonObject ?: emptyMap()
+            val siteFriendlyNames = jsonObject["siteFriendlyNames"]?.jsonObject ?: emptyMap()
+            val mresultElement = jsonObject["mresult"]
+
+            val mresultString = when {
+                mresultElement == null -> null
+
+                mresultElement is JsonPrimitive && mresultElement.isString -> {
+                    val base64Str = mresultElement.content
+                    try {
+                        String(Base64.decode(base64Str, Base64.DEFAULT), Charsets.UTF_8)
+                    } catch (_: Exception) {
+                        base64Str
+                    }
+                }
+
+                else -> mresultElement.toString()
+            }
+
+            val mresultObject = if (!mresultString.isNullOrBlank()) {
+                json.parseToJsonElement(mresultString).jsonObject
+            } else {
+                null
+            } ?: return@parallelCatchingFlatMap emptyList()
+
+            mresultObject.mapNotNull { (key, pathElement) ->
+                val path = pathElement.jsonPrimitive.content.trimStart('/')
+                val base = siteUrls[key]?.jsonPrimitive?.content?.trimEnd('/') ?: return@mapNotNull null
+                val fullUrl = "$base/$path"
+                val friendlyName = siteFriendlyNames[key]?.jsonPrimitive?.content ?: key
+
+                val type = when {
+                    friendlyName.equals("FileMoon", ignoreCase = true) ||
+                        friendlyName.equals("Fmoon", ignoreCase = true) ||
+                        friendlyName.equals("byse", ignoreCase = true) ||
+                        base.contains("bysetayico", ignoreCase = true) ||
+                        base.contains("filemoon", ignoreCase = true) -> "filemoon"
+
+                    friendlyName.contains("Streamwish", ignoreCase = true) ||
+                        friendlyName.contains("Cdnwish", ignoreCase = true) ||
+                        friendlyName.contains("Wish", ignoreCase = true) ||
+                        base.contains("streamwish", ignoreCase = true) ||
+                        base.contains("wishembed", ignoreCase = true) -> "streamwish"
+
+                    friendlyName.contains("Vidhide", ignoreCase = true) ||
+                        friendlyName.contains("Animezia", ignoreCase = true) ||
+                        friendlyName.contains("StreamHG", ignoreCase = true) ||
+                        friendlyName.contains("EarnVids", ignoreCase = true) ||
+                        base.contains("hanerix", ignoreCase = true) ||
+                        base.contains("smoothpre", ignoreCase = true) ||
+                        base.contains("vidhide", ignoreCase = true) ||
+                        base.contains("vidshow", ignoreCase = true) -> "vidhide"
+
+                    friendlyName.equals("Buzzheavier", ignoreCase = true) ||
+                        base.contains("buzzheavier", ignoreCase = true) -> "buzzheavier"
+
+                    friendlyName.contains("StreamP2p", ignoreCase = true) ||
+                        friendlyName.contains("RpmShare", ignoreCase = true) ||
+                        friendlyName.contains("UpnShare", ignoreCase = true) ||
+                        base.contains("p2pplay", ignoreCase = true) ||
+                        base.contains("strp2p", ignoreCase = true) -> "streamp2p"
+
+                    else -> return@mapNotNull null
+                }
+
+                Hoster(hosterName = friendlyName, hosterUrl = "$type|$fullUrl|$friendlyName")
+            }
+        }
+    }
+
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
+        val parts = hoster.hosterUrl.split("|", limit = 3)
+        val type = parts.getOrNull(0) ?: return@withContext emptyList()
+        val fullUrl = parts.getOrNull(1) ?: return@withContext emptyList()
+        val friendlyName = parts.getOrNull(2) ?: hoster.hosterName
+
+        val videos = runCatching {
+            when (type) {
+                "filemoon" -> FilemoonExtractor(client).videosFromUrl(fullUrl, "FileMoon - ")
+                "dood" -> DoodExtractor(client).videosFromUrl(fullUrl, "DoodStream")
+                "streamwish" -> StreamWishExtractor(client, headers).videosFromUrl(fullUrl, "StreamWish")
+                "vidhide" -> VidHideExtractor(client, headers).videosFromUrl(fullUrl) { "VidHide - $it" }
+                "buzzheavier" -> BuzzheavierExtractor(client, headers).videosFromUrl(fullUrl, "Buzzheavier - ")
+                "streamp2p" -> StreamP2PExtractor(client, headers).videosFromUrl(fullUrl, friendlyName)
+                else -> emptyList()
+            }
+        }.getOrDefault(emptyList())
+
+        m3u8Integration.processVideoList(videos.sortVideos())
     }
 
     override fun List<Video>.sortVideos(): List<Video> {

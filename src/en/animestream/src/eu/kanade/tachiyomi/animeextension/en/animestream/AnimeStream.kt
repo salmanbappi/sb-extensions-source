@@ -277,7 +277,7 @@ abstract class AnimeStream :
                 }
             }
 
-            SAnimeUpdate(updatedAnime, episodesDeferred?.await())
+            SAnimeUpdate(updatedAnime ?: anime, episodesDeferred?.await() ?: episodes)
         }
     }
 

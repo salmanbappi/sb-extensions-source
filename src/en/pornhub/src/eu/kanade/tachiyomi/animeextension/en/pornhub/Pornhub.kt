@@ -47,30 +47,28 @@ abstract class Pornhub :
 
     private val preferences by getPreferencesLazy()
 
-    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder {
-        return retryOnConnectionFailure(true)
-            .rateLimit(permits = 5, period = 1.seconds)
-            .addInterceptor { chain ->
-                val request = chain.request()
-                val response = chain.proceed(request)
-                val path = request.url.encodedPath
-                val isSearchOrListing = path.contains("/search") ||
-                    path.endsWith("/videos") ||
-                    path.endsWith("/videos/public") ||
-                    path == "/video" ||
-                    path == "/transgender" ||
-                    path == "/gay/video"
-                if (response.code == 404 && isSearchOrListing) {
-                    // Pornhub returns HTTP 404 for search queries with 0 results or past last page
-                    response.newBuilder()
-                        .code(200)
-                        .message("OK")
-                        .build()
-                } else {
-                    response
-                }
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = retryOnConnectionFailure(true)
+        .rateLimit(permits = 5, period = 1.seconds)
+        .addInterceptor { chain ->
+            val request = chain.request()
+            val response = chain.proceed(request)
+            val path = request.url.encodedPath
+            val isSearchOrListing = path.contains("/search") ||
+                path.endsWith("/videos") ||
+                path.endsWith("/videos/public") ||
+                path == "/video" ||
+                path == "/transgender" ||
+                path == "/gay/video"
+            if (response.code == 404 && isSearchOrListing) {
+                // Pornhub returns HTTP 404 for search queries with 0 results or past last page
+                response.newBuilder()
+                    .code(200)
+                    .message("OK")
+                    .build()
+            } else {
+                response
             }
-    }
+        }
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
@@ -704,24 +702,25 @@ abstract class Pornhub :
                 if (!response.isSuccessful) return
 
                 val document = response.asJsoup()
-            val categoryElements = document.select("ul#categoriesWorldMenu li a, ul#categoriesListSection li a, div.category-wrapper a")
+                val categoryElements = document.select("ul#categoriesWorldMenu li a, ul#categoriesListSection li a, div.category-wrapper a")
 
-            val parsedList = mutableListOf<Pair<String, String>>()
-            for (element in categoryElements) {
-                val name = element.text().trim()
-                val href = element.attr("href")
-                val id = href.toHttpUrlOrNull()?.queryParameter("c")
-                    ?: href.substringAfter("c=").substringBefore('&')
+                val parsedList = mutableListOf<Pair<String, String>>()
+                for (element in categoryElements) {
+                    val name = element.text().trim()
+                    val href = element.attr("href")
+                    val id = href.toHttpUrlOrNull()?.queryParameter("c")
+                        ?: href.substringAfter("c=").substringBefore('&')
 
-                if (name.isNotEmpty() && id.isNotEmpty() && parsedList.none { it.second == id }) {
-                    parsedList.add(name to id)
+                    if (name.isNotEmpty() && id.isNotEmpty() && parsedList.none { it.second == id }) {
+                        parsedList.add(name to id)
+                    }
                 }
-            }
 
-            if (parsedList.size > 1) {
-                dynamicCategories = parsedList
-                val serialized = parsedList.joinToString(";;") { "${it.first}::${it.second}" }
-                preferences.edit().putString(PREF_CATEGORIES_CACHE_KEY, serialized).apply()
+                if (parsedList.size > 1) {
+                    dynamicCategories = parsedList
+                    val serialized = parsedList.joinToString(";;") { "${it.first}::${it.second}" }
+                    preferences.edit().putString(PREF_CATEGORIES_CACHE_KEY, serialized).apply()
+                }
             }
         }
     }
