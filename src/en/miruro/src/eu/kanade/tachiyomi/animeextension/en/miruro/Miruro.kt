@@ -1,6 +1,8 @@
 package eu.kanade.tachiyomi.animeextension.en.miruro
 
 import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
 import android.util.Base64
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.anilib.AniLib
@@ -72,7 +74,7 @@ abstract class Miruro :
 
     private val preferences by getPreferencesLazy()
 
-    // [preferences] and [handler] are supplied by `keiyoushi.utils.Source`.
+    private val handler by lazy { Handler(Looper.getMainLooper()) }
 
     // ────────────────────────────── 5-day trial ──────────────────────────────
     //
