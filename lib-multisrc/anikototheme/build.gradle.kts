@@ -3,10 +3,11 @@ plugins {
 }
 
 dependencies {
+    implementation(project(":lib:episodemetadatafetcher"))
     implementation(project(":lib:playlistutils"))
 }
 
 yuzono {
-    baseVersionCode = 15
+    baseVersionCode = 16
     libVersion = "16"
 }
