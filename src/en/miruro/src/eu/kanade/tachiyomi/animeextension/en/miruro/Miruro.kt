@@ -1785,7 +1785,7 @@ abstract class Miruro :
             hosters.add(
                 Hoster(
                     hosterName = providerDisplayName(primaryProvider),
-                    hosterUrl = "$primaryProvider|$anilistId|${primarySubTypes}",
+                    hosterUrl = "$primaryProvider|$anilistId|$primarySubTypes",
                 ),
             )
         }

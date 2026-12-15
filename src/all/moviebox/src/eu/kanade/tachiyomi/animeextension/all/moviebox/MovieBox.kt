@@ -685,7 +685,10 @@ abstract class MovieBox :
             val result = safeGetJsonWithHeaders("/wefeed-mobile-bff/subject-api/get?subjectId=$id", token = headerToken, isDetails = true)
             result?.second?.get("x-user")
                 ?.let { runCatching { json.parseToJsonElement(it).obj?.get("token")?.str }.getOrNull() }
-                ?.also { fetchedToken = it; saveToken(it) }
+                ?.also {
+                    fetchedToken = it
+                    saveToken(it)
+                }
             result?.first
         } else {
             json.parseToJsonElement(body).also { putCachedDetails(id, it) }
