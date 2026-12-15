@@ -173,7 +173,7 @@ abstract class AnimeStream :
             }
 
             val episodesDeferred = if (fetchEpisodes) {
-                async {
+                async<List<SEpisode>> {
                     val showThumbnails = preferences.getBoolean(PREF_SHOW_THUMBNAILS_KEY, true)
                     if (isMovie) {
                         listOf(

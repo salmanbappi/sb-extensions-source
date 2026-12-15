@@ -216,7 +216,7 @@ abstract class Zanora :
             }
 
             val episodesDeferred = if (fetchEpisodes) {
-                async {
+                async<List<SEpisode>> {
                     val movieId = anime.url.substringAfterLast("/").substringBefore("?")
                     if (movieId.isBlank()) return@async emptyList()
 

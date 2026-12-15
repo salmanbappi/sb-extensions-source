@@ -189,7 +189,7 @@ abstract class XAnime :
         }
 
         val episodesDeferred = if (fetchEpisodes) {
-            async {
+            async<List<SEpisode>> {
                 val firstPage = api.getEpisodes(anime.url, 1).episodesData ?: return@async emptyList()
                 val pages = firstPage.paging?.pages ?: 1
                 val semaphore = Semaphore(4)
@@ -226,7 +226,7 @@ abstract class XAnime :
         val node = res.node ?: return emptyList()
         val currentId = node.data?.aniId
 
-        val related = buildList {
+        val related = buildList<SAnime> {
             node.relations.forEach { rel ->
                 val aniId = rel.aniId?.takeIf { it.isNotBlank() } ?: return@forEach
                 if (aniId == currentId || any { it.url == aniId }) return@forEach

@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.animeextension.en.fouranimo
 
 import eu.kanade.tachiyomi.animesource.model.Video
 import fi.iki.elonen.NanoHTTPD
+import fi.iki.elonen.NanoHTTPD.IHTTPSession
 import fi.iki.elonen.NanoHTTPD.Response
 import fi.iki.elonen.NanoHTTPD.Response.Status
 import okhttp3.Headers
