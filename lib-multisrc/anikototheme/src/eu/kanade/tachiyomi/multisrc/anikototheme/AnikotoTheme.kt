@@ -1,11 +1,19 @@
 package eu.kanade.tachiyomi.multisrc.anikototheme
 
+import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.SharedPreferences
 import android.util.Base64
 import android.util.Log
+import android.widget.Toast
+import androidx.preference.EditTextPreference
 import androidx.preference.ListPreference
 import androidx.preference.MultiSelectListPreference
+import androidx.preference.PreferenceCategory
 import androidx.preference.PreferenceScreen
+import androidx.preference.SwitchPreferenceCompat
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -18,6 +26,7 @@ import eu.kanade.tachiyomi.multisrc.anikototheme.AnikotoThemeFilters.addListQuer
 import eu.kanade.tachiyomi.multisrc.anikototheme.AnikotoThemeFilters.addQueryParameterIfNotEmpty
 import eu.kanade.tachiyomi.multisrc.anikototheme.dto.ResultResponse
 import eu.kanade.tachiyomi.util.asJsoup
+import extensions.utils.WebViewFetcher
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
@@ -31,8 +40,12 @@ import keiyoushi.utils.rc4
 import keiyoushi.utils.tryParse
 import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import okhttp3.CacheControl
 import okhttp3.Headers
 import okhttp3.HttpUrl
@@ -41,6 +54,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.text.SimpleDateFormat
@@ -57,6 +72,16 @@ abstract class AnikotoTheme(
     override val supportsLatest = true
 
     protected val preferences by getPreferencesLazy { clearOldPrefs() }
+
+    private val json by lazy {
+        Json {
+            ignoreUnknownKeys = true
+            isLenient = true
+        }
+    }
+    private val webViewFetcher by lazy { WebViewFetcher(Injekt.get<Application>()) }
+    private val smartSearch by lazy { SmartSearch(webViewFetcher) }
+    private val metadataFetcher by lazy { EpisodeMetadataFetcher(client, json, tmdbApiKey()) }
 
     protected open val rateLimit = 5
 
@@ -266,6 +291,53 @@ abstract class AnikotoTheme(
     // =============================== Search ===============================
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        if (!smartSearch.shouldTrigger(query, smartSearchEnabled, smartSearchPhrase)) {
+            return searchAnimes(page, query, filters)
+        }
+
+        val stripped = smartSearch.stripPhrase(query, smartSearchPhrase)
+        if (stripped.isBlank()) return searchAnimes(page, stripped, filters)
+
+        val resolvedTitle = smartSearch.getCachedTitle(stripped, page) ?: when (
+            val resolved = smartSearch.resolve(stripped, smartSearchEngineChoice, geminiApiKey, geminiModel)
+        ) {
+            is SmartSearch.ResolveResult.Success -> {
+                smartSearch.cacheTitle(stripped, resolved.title)
+                resolved.title
+            }
+
+            is SmartSearch.ResolveResult.Failure -> {
+                var message = "Smart search failed: ${resolved.userMessage}"
+                if (copySmartSearchResponse) {
+                    val detail = resolved.detail.orEmpty()
+                    val payload = "Query: $stripped\nError: ${resolved.userMessage}" +
+                        if (detail.isBlank()) "" else "\n\n--- raw engine response ---\n${detail.take(20000)}"
+                    if (copyToClipboard(payload)) message += " (response copied to clipboard)"
+                }
+                showToast(message)
+                return searchAnimes(page, stripped, filters)
+            }
+        }
+
+        var results = searchAnimes(page, resolvedTitle, filters)
+        if (results.animes.isEmpty() && page == 1 && resolvedTitle != stripped) {
+            val shortTitle = resolvedTitle.split(Regex("\\s+"))
+                .filter { it.length > 2 }
+                .take(3)
+                .joinToString(" ")
+            if (shortTitle.isNotEmpty() && shortTitle != resolvedTitle) {
+                val retried = searchAnimes(page, shortTitle, filters)
+                if (retried.animes.isNotEmpty()) {
+                    // Keep pagination on the title that actually returns results
+                    smartSearch.cacheTitle(stripped, shortTitle)
+                    results = retried
+                }
+            }
+        }
+        return results
+    }
+
+    private suspend fun searchAnimes(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
         val document = client.get(searchAnimeUrl(page, query, filters), docHeaders, cacheControl).useAsJsoup()
         return document.toAnimesPage(searchAnimeSelector(), searchAnimeNextPageSelector(), ::searchAnimeFromElement)
     }
@@ -298,7 +370,10 @@ abstract class AnikotoTheme(
     open fun searchAnimeFromElement(element: Element) = popularAnimeFromElement(element)
     open fun searchAnimeNextPageSelector() = popularAnimeNextPageSelector()
 
-    override fun getFilterList(): AnimeFilterList = AnikotoThemeFilters.getFilterList(hasSourceFilter, hasEpisodeFilter)
+    override fun getFilterList(): AnimeFilterList {
+        if (smartSearchEnabled) smartSearch.warmUp()
+        return AnikotoThemeFilters.getFilterList(hasSourceFilter, hasEpisodeFilter)
+    }
 
     // =========================== Anime Details ============================
 
@@ -427,7 +502,7 @@ abstract class AnikotoTheme(
                             ?: throw IllegalStateException("Anime ID not found")
                     }
                 }
-                fetchEpisodeList(id, animeUrl)
+                enrichEpisodes(fetchEpisodeList(id, animeUrl), anime.title, anime.thumbnail_url)
             }
         } else {
             null
@@ -456,6 +531,70 @@ abstract class AnikotoTheme(
             Log.e("AnikotoTheme", "Failed to parse episodes: ${e.message}")
             emptyList()
         }
+    }
+
+    private suspend fun enrichEpisodes(
+        episodes: List<SEpisode>,
+        animeTitle: String,
+        fallbackThumbnailUrl: String?,
+    ): List<SEpisode> {
+        if (episodes.isEmpty() || (!loadThumbnails && !loadTitles && !loadDescriptions)) return episodes
+
+        val malId = episodes.firstNotNullOfOrNull { episode ->
+            episode.url.substringAfter("&mal=", "").substringBefore("&").takeIf { it.isNotBlank() }
+        } ?: ""
+        if (malId.isBlank() && animeTitle.isBlank()) return episodes
+
+        return try {
+            val metadata = metadataFetcher.fetch(malId, animeTitle, fallbackThumbnailUrl)
+            if (metadata.isEmpty()) return episodes
+
+            episodes.map { episode ->
+                val number = episode.episode_number
+                // MAL keys episodes by whole number: a fractional episode would take its neighbour's data
+                if (number % 1f != 0f) return@map episode
+                val meta = metadata[number.toInt()] ?: return@map episode
+                episode.apply {
+                    if (loadThumbnails && !meta.thumbnailUrl.isNullOrEmpty()) preview_url = meta.thumbnailUrl
+                    if (loadDescriptions && !meta.description.isNullOrEmpty()) summary = meta.description
+                    // The site's own title wins over the external one
+                    if (loadTitles && !meta.title.isNullOrBlank() && !name.contains(':')) {
+                        name = "Episode ${number.toInt()}: ${meta.title}"
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            episodes
+        }
+    }
+
+    private fun tmdbApiKey(): String = try {
+        val packageName = javaClass.name.substringBeforeLast('.')
+        Class.forName("$packageName.BuildConfig").getField("TMDB_API").get(null) as String
+    } catch (_: Exception) {
+        ""
+    }
+
+    protected suspend fun showToast(message: String, duration: Int = Toast.LENGTH_LONG) {
+        try {
+            val app = Injekt.get<Application>()
+            withContext(Dispatchers.Main) {
+                Toast.makeText(app, message, duration).show()
+            }
+        } catch (_: Exception) {}
+    }
+
+    protected suspend fun copyToClipboard(text: String): Boolean = try {
+        val app = Injekt.get<Application>()
+        withContext(Dispatchers.Main) {
+            val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("AniKoto smart search", text))
+        }
+        true
+    } catch (_: Exception) {
+        false
     }
 
     open fun isFiller(element: Element): Boolean = element.hasClass("filler")
@@ -534,24 +673,39 @@ abstract class AnikotoTheme(
             return emptyList()
         }
 
-        return extractors.getServerData(document, episode).map { server ->
-            Hoster(
-                hosterUrl = server.serverId,
-                hosterName = server.serverName,
-                internalData = "${server.type}$INTERNAL_DATA_SEPARATOR$epUrl",
-            )
-        }
+        // One hoster per physical server: its Sub, Dub and hardsub streams live in the same folder
+        return extractors.getServerData(document, episode)
+            .groupBy { it.serverName }
+            .map { (serverName, streams) ->
+                Hoster(
+                    hosterUrl = serverName,
+                    hosterName = serverName,
+                    internalData = buildString {
+                        append(streams.map { it.type }.distinct().joinToString(","))
+                        append(INTERNAL_DATA_SEPARATOR)
+                        append(epUrl)
+                        append(INTERNAL_DATA_SEPARATOR)
+                        append(streams.joinToString(ENTRY_SEPARATOR) { "${it.type}|${it.serverId}" })
+                    },
+                )
+            }
     }
 
-    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
-        val data = hoster.internalData.split(INTERNAL_DATA_SEPARATOR, limit = 2)
-        if (data.size != 2) return emptyList()
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = coroutineScope {
+        val data = hoster.internalData.split(INTERNAL_DATA_SEPARATOR, limit = 3)
+        if (data.size != 3) return@coroutineScope emptyList()
 
-        val serverType = data[0]
         val epUrl = data[1]
-        val server = VideoData(type = serverType, serverId = hoster.hosterUrl, serverName = hoster.hosterName)
+        val streams = data[2].split(ENTRY_SEPARATOR).mapNotNull { entry ->
+            val type = entry.substringBefore('|')
+            val serverId = entry.substringAfter('|', "")
+            if (serverId.isBlank()) null else VideoData(type = type, serverId = serverId, serverName = hoster.hosterName)
+        }
+        if (streams.isEmpty()) return@coroutineScope emptyList()
 
-        return extractors.extractVideo(server, epUrl).markPreferred(server)
+        streams.map { server ->
+            async(Dispatchers.IO) { extractors.extractVideo(server, epUrl) }
+        }.awaitAll().flatten().sortVideos().markPreferred(hoster.hosterName)
     }
 
     override fun getAnimeUrl(anime: SAnime): String = baseUrl + anime.url.substringBefore("#")
@@ -559,19 +713,27 @@ abstract class AnikotoTheme(
     override fun getEpisodeUrl(episode: SEpisode): String = baseUrl + episode.url.substringAfter("epurl=").substringBefore("&")
 
     // The preferred quality of the preferred server and type, so the app picks it
-    private fun List<Video>.markPreferred(server: VideoData): List<Video> {
-        if (buildTypeFallbackChain(prefType).none { it.equals(server.type, ignoreCase = true) }) return this
+    private fun List<Video>.markPreferred(serverName: String): List<Video> {
         val preferredBase = extractBaseServerName(prefServer)
-        val isPreferredServer = server.serverName.equals(prefServer, ignoreCase = true) ||
-            extractBaseServerName(server.serverName).equals(preferredBase, ignoreCase = true)
+        val isPreferredServer = serverName.equals(prefServer, ignoreCase = true) ||
+            extractBaseServerName(serverName).equals(preferredBase, ignoreCase = true)
         if (!isPreferredServer) return this
 
-        val preferredIndex = indexOfFirst { it.videoTitle.contains(prefQuality) }.takeIf { it >= 0 } ?: 0
+        val typeChain = buildTypeFallbackChain(prefType)
+        val preferredIndex = indexOfFirst { video ->
+            video.videoTitle.contains(prefQuality) &&
+                typeChain.any { video.videoTitle.contains(it, ignoreCase = true) }
+        }.takeIf { it >= 0 } ?: 0
         return mapIndexed { index, video -> video.copy(preferred = index == preferredIndex) }
     }
 
     override suspend fun fetchVideoThumbnails(video: Video): VideoThumbnails? {
-        val vttUrl = video.internalData.takeIf { it.isNotBlank() } ?: return null
+        val raw = video.internalData.takeIf { it.isNotBlank() } ?: return null
+        val vttUrl = when {
+            raw.startsWith("http") -> raw
+            raw.startsWith("/") -> baseUrl + raw
+            else -> "$baseUrl/$raw"
+        }
         val vttHeaders = video.headers?.get("Referer")?.let { referer ->
             headers.newBuilder().set("Referer", referer).build()
         } ?: headers
@@ -586,9 +748,11 @@ abstract class AnikotoTheme(
         val sortType = buildTypeFallbackChain(prefType)
 
         return sortedWith(
-            compareByDescending<Hoster> { hoster ->
-                val type = hoster.internalData.substringBefore(INTERNAL_DATA_SEPARATOR)
-                sortType.any { it.equals(type, ignoreCase = true) }
+            compareBy<Hoster> { hoster ->
+                val types = hoster.internalData.substringBefore(INTERNAL_DATA_SEPARATOR).split(',')
+                sortType.withIndex()
+                    .firstOrNull { (_, preferred) -> types.any { it.equals(preferred, ignoreCase = true) } }
+                    ?.index ?: Int.MAX_VALUE
             }.thenByDescending { hoster ->
                 when {
                     hoster.hosterName.equals(preferredServer, ignoreCase = true) -> 2
@@ -604,12 +768,17 @@ abstract class AnikotoTheme(
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = prefQuality
         val qualitiesList = PREF_QUALITY_ENTRIES.reversed()
+        val typeChain = buildTypeFallbackChain(prefType)
 
         return sortedWith(
-            compareByDescending<Video> { it.videoTitle.contains(quality) }
+            compareBy<Video> { video -> typeChain.typeRank(video.videoTitle) }
+                .thenByDescending { it.videoTitle.contains(quality) }
                 .thenByDescending { video -> qualitiesList.indexOfLast { video.videoTitle.contains(it) } },
         )
     }
+
+    /** Index of the first chain entry the title matches; lower is better, missing is last. */
+    private fun List<String>.typeRank(title: String): Int = indexOfFirst { title.contains(it, ignoreCase = true) }.let { if (it < 0) Int.MAX_VALUE else it }
 
     protected open fun buildTypeFallbackChain(type: String): List<String> = when (type) {
         "Sub" -> listOf("Sub", "H-Sub", "HSub")
@@ -826,6 +995,24 @@ abstract class AnikotoTheme(
     protected val prefType by preferences.delegate(PREF_TYPE_KEY, PREF_TYPE_DEFAULT)
     protected val scorePosition by preferences.delegate(PREF_SCORE_POSITION_KEY, PREF_SCORE_POSITION_DEFAULT)
 
+    protected val loadThumbnails by preferences.delegate(PREF_LOAD_THUMBNAILS_KEY, true)
+    protected val loadTitles by preferences.delegate(PREF_LOAD_TITLES_KEY, true)
+    protected val loadDescriptions by preferences.delegate(PREF_LOAD_DESCRIPTIONS_KEY, true)
+
+    protected val smartSearchEnabled by preferences.delegate(PREF_SMART_SEARCH_KEY, true)
+    protected val smartSearchPhrase by preferences.delegate(PREF_SMART_SEARCH_PHRASE_KEY, DEFAULT_SMART_SEARCH_PHRASE)
+    protected val copySmartSearchResponse by preferences.delegate(PREF_SMART_COPY_KEY, false)
+    protected val smartSearchEngineChoice by preferences.delegate(PREF_SMART_ENGINE_KEY, SmartSearch.Engine.AUTO)
+    protected val geminiApiKey by preferences.delegate(PREF_GEMINI_KEY, "")
+
+    private val geminiModel: String
+        get() {
+            val selected = preferences.getString(PREF_GEMINI_MODEL_KEY, PREF_GEMINI_MODEL_DEFAULT) ?: PREF_GEMINI_MODEL_DEFAULT
+            if (selected != PREF_GEMINI_MODEL_CUSTOM) return selected.ifBlank { PREF_GEMINI_MODEL_DEFAULT }
+            val custom = preferences.getString(PREF_GEMINI_CUSTOM_MODEL_KEY, "").orEmpty().trim()
+            return custom.ifBlank { PREF_GEMINI_MODEL_DEFAULT }
+        }
+
     // ============================== Preferences ===========================
 
     private fun SharedPreferences.clearOldPrefs(): SharedPreferences {
@@ -972,6 +1159,98 @@ abstract class AnikotoTheme(
             entryValues = typeValues
             setDefaultValue(emptySet<String>())
         }.also(screen::addPreference)
+
+        PreferenceCategory(screen.context).apply {
+            title = "Episode metadata"
+            screen.addPreference(this)
+
+            SwitchPreferenceCompat(screen.context).apply {
+                key = PREF_LOAD_THUMBNAILS_KEY
+                title = "Load episode thumbnails"
+                summaryOn = "Fetching preview images from external sources"
+                summaryOff = "Episode thumbnails disabled (faster episode list loading)"
+                setDefaultValue(true)
+            }.also { addPreference(it) }
+
+            SwitchPreferenceCompat(screen.context).apply {
+                key = PREF_LOAD_TITLES_KEY
+                title = "Load episode titles"
+                summaryOn = "Fetching episode titles from external sources"
+                summaryOff = "Using default episode numbers only"
+                setDefaultValue(true)
+            }.also { addPreference(it) }
+
+            SwitchPreferenceCompat(screen.context).apply {
+                key = PREF_LOAD_DESCRIPTIONS_KEY
+                title = "Load episode descriptions"
+                summaryOn = "Fetching episode descriptions from external sources"
+                summaryOff = "Episode descriptions disabled"
+                setDefaultValue(true)
+            }.also { addPreference(it) }
+        }
+
+        PreferenceCategory(screen.context).apply {
+            title = "Smart Search"
+            screen.addPreference(this)
+
+            SwitchPreferenceCompat(screen.context).apply {
+                key = PREF_SMART_SEARCH_KEY
+                title = "Smart Search"
+                summary = "Spelling correction and description based search through Google or Gemini"
+                setDefaultValue(true)
+            }.also { addPreference(it) }
+
+            ListPreference(screen.context).apply {
+                key = PREF_SMART_ENGINE_KEY
+                title = "AI engine"
+                entries = PREF_SMART_ENGINE_ENTRIES
+                entryValues = PREF_SMART_ENGINE_VALUES
+                setDefaultValue(SmartSearch.Engine.AUTO)
+                summary = "Currently: %s"
+            }.also { addPreference(it) }
+
+            EditTextPreference(screen.context).apply {
+                key = PREF_GEMINI_KEY
+                title = "Gemini API key"
+                dialogTitle = "Gemini API key"
+                setDefaultValue("")
+                summary = "Required by the Gemini engine; the Google engine needs no key"
+            }.also { addPreference(it) }
+
+            ListPreference(screen.context).apply {
+                key = PREF_GEMINI_MODEL_KEY
+                title = "Gemini model"
+                entries = PREF_GEMINI_MODEL_DISPLAY_ENTRIES
+                entryValues = PREF_GEMINI_MODEL_ENTRIES
+                setDefaultValue(PREF_GEMINI_MODEL_DEFAULT)
+                summary = "Currently: %s"
+            }.also { addPreference(it) }
+
+            EditTextPreference(screen.context).apply {
+                key = PREF_GEMINI_CUSTOM_MODEL_KEY
+                title = "Custom model ID"
+                dialogTitle = "Custom model ID"
+                setDefaultValue("")
+                summary = "Used when the Gemini model above is set to Custom"
+            }.also { addPreference(it) }
+
+            EditTextPreference(screen.context).apply {
+                key = PREF_SMART_SEARCH_PHRASE_KEY
+                title = "Activation phrase"
+                dialogTitle = "Activation phrase"
+                dialogMessage = "Type this at the start of a search to use AI. Case-insensitive, " +
+                    "must be followed by a space. Leave empty to use AI for every search."
+                setDefaultValue(DEFAULT_SMART_SEARCH_PHRASE)
+                summary = "Currently: %s"
+            }.also { addPreference(it) }
+
+            SwitchPreferenceCompat(screen.context).apply {
+                key = PREF_SMART_COPY_KEY
+                title = "Copy AI response"
+                summary = "Copies the query and the raw engine response, for troubleshooting"
+                setDefaultValue(false)
+            }.also { addPreference(it) }
+        }
     }
 
     companion object {
@@ -981,6 +1260,38 @@ abstract class AnikotoTheme(
         private val DATE_FORMATTER = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.ENGLISH)
 
         private const val INTERNAL_DATA_SEPARATOR = "\u0000"
+        private const val ENTRY_SEPARATOR = "\u0001"
+
+        private const val PREF_LOAD_THUMBNAILS_KEY = "pref_load_thumbnails"
+        private const val PREF_LOAD_TITLES_KEY = "pref_load_titles"
+        private const val PREF_LOAD_DESCRIPTIONS_KEY = "pref_load_descriptions"
+
+        private const val PREF_SMART_SEARCH_KEY = "pref_smart_search"
+        private const val PREF_SMART_SEARCH_PHRASE_KEY = "pref_smart_search_phrase"
+        private const val DEFAULT_SMART_SEARCH_PHRASE = "?"
+        private const val PREF_SMART_ENGINE_KEY = "pref_smart_engine"
+        private const val PREF_SMART_COPY_KEY = "pref_smart_copy_response"
+        private val PREF_SMART_ENGINE_ENTRIES = arrayOf("Automatic", "Google Gemini", "Google AI Search")
+        private val PREF_SMART_ENGINE_VALUES =
+            arrayOf(SmartSearch.Engine.AUTO, SmartSearch.Engine.GEMINI, SmartSearch.Engine.GOOGLE)
+
+        private const val PREF_GEMINI_KEY = "pref_gemini_key"
+        private const val PREF_GEMINI_MODEL_KEY = "pref_gemini_model"
+        private const val PREF_GEMINI_CUSTOM_MODEL_KEY = "pref_gemini_custom_model"
+        private const val PREF_GEMINI_MODEL_DEFAULT = "gemini-3.1-flash-lite"
+        private const val PREF_GEMINI_MODEL_CUSTOM = "custom"
+        private val PREF_GEMINI_MODEL_ENTRIES = arrayOf(
+            "gemini-3.1-flash-lite",
+            "gemini-3.5-flash-lite",
+            "gemini-3.8-flash",
+            PREF_GEMINI_MODEL_CUSTOM,
+        )
+        private val PREF_GEMINI_MODEL_DISPLAY_ENTRIES = arrayOf(
+            "Gemini 3.1 Flash Lite",
+            "Gemini 3.5 Flash Lite",
+            "Gemini 3.8 Flash",
+            "Custom model ID",
+        )
 
         private const val PREF_TITLE_LANG_KEY = "preferred_title_lang"
         private const val PREF_TITLE_LANG_DEFAULT = "English"
