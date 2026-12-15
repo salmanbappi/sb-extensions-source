@@ -17,6 +17,8 @@ import keiyoushi.annotation.Source
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.source.stream.StreamInterceptor
+import keiyoushi.utils.delegate
 import keiyoushi.utils.getPreferencesLazy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -45,6 +47,24 @@ abstract class CineplexBD :
 
     private val preferences by getPreferencesLazy()
     private val json: Json by injectLazy()
+    private val fastStream by preferences.delegate(PREF_FAST_STREAM_KEY, PREF_FAST_STREAM_DEFAULT)
+
+    @Volatile
+    private var streamCookies = ""
+
+    @Volatile
+    private var streamReferer = ""
+
+    private val cineplexStream by lazy {
+        CineplexStream(
+            client = network.client,
+            cookie = { streamCookies },
+            referer = { streamReferer.ifEmpty { baseUrl } },
+            enabled = { fastStream },
+        )
+    }
+
+    override val streamInterceptors: List<StreamInterceptor> = listOf(cineplexStream)
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         client.newCall(GET("$baseUrl/search.php?q=&year[]=2026&year[]=2025&page=$page")).execute().use { parsePopularResponse(it) }
@@ -611,8 +631,13 @@ abstract class CineplexBD :
             }
             .build()
 
+        // The player drops these on the segments and the AES key it requests itself
+        streamCookies = cookies
+        streamReferer = url
+
         if (url.endsWith(".mp4") || url.endsWith(".mkv") || url.contains("/Data/") || url.contains(".m3u8")) {
-            val finalUrl = transformVodUrl(url)
+            val transformed = transformVodUrl(url)
+            val finalUrl = if (transformed.startsWith("http")) transformed else "$baseUrl/${transformed.trimStart('/')}"
             val quality = if (finalUrl.contains(".m3u8")) "HLS" else "Direct"
             return listOf(Video(videoUrl = finalUrl, videoTitle = quality, headers = videoHeaders))
         }
@@ -741,10 +766,20 @@ abstract class CineplexBD :
             summary = "Show views and downloads in the episode list (takes effect on refresh)."
             setDefaultValue(PREF_STATS_DEFAULT)
         }.also { screen.addPreference(it) }
+
+        SwitchPreferenceCompat(screen.context).apply {
+            key = PREF_FAST_STREAM_KEY
+            title = "Fast stream (parallel connections)"
+            summary = "Downloads each stream over 8 connections. The server throttles a single " +
+                "connection below the 1080p bitrate, so playback buffers forever without this."
+            setDefaultValue(PREF_FAST_STREAM_DEFAULT)
+        }.also { screen.addPreference(it) }
     }
 
     companion object {
         private const val PREF_STATS_KEY = "show_episode_stats"
         private const val PREF_STATS_DEFAULT = true
+        private const val PREF_FAST_STREAM_KEY = "fast_stream"
+        private const val PREF_FAST_STREAM_DEFAULT = true
     }
 }
