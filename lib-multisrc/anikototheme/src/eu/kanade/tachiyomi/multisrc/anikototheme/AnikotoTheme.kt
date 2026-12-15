@@ -778,8 +778,7 @@ abstract class AnikotoTheme(
     }
 
     /** Index of the first chain entry the title matches; lower is better, missing is last. */
-    private fun List<String>.typeRank(title: String): Int =
-        indexOfFirst { title.contains(it, ignoreCase = true) }.let { if (it < 0) Int.MAX_VALUE else it }
+    private fun List<String>.typeRank(title: String): Int = indexOfFirst { title.contains(it, ignoreCase = true) }.let { if (it < 0) Int.MAX_VALUE else it }
 
     protected open fun buildTypeFallbackChain(type: String): List<String> = when (type) {
         "Sub" -> listOf("Sub", "H-Sub", "HSub")
