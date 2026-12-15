@@ -376,7 +376,6 @@ abstract class Anikura :
 
     // ============================== Episodes ==============================
     private fun parseEpisodeList(html: String, anime: SAnime): List<SEpisode> {
-
         val matches = Regex("""\\\"id\\\":(\d+),\\\"number\\\":(\d+),\\\"title\\\":\\\"([^\\\"]*)\\\"""").findAll(html)
         val epTitles = mutableMapOf<Int, String>()
 

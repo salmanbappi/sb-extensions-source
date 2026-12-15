@@ -233,6 +233,7 @@ abstract class Subdubanime :
         val updatedEpisodes = if (fetchEpisodes) {
             when {
                 entry == null -> emptyList()
+
                 type == "Movie" -> listOf(
                     SEpisode.create().apply {
                         url = "${anime.url}#movie"
@@ -241,6 +242,7 @@ abstract class Subdubanime :
                         scanlator = entry.language
                     },
                 )
+
                 else -> {
                     val seasons = entry.seasons ?: emptyMap()
                     val sortedSeasons = seasons.entries.sortedBy { it.key.toIntOrNull() ?: 0 }

@@ -43,11 +43,9 @@ abstract class Onemindrama :
     private val preferences by getPreferencesLazy()
     private val json: Json by injectLazy()
 
-    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder {
-        return rateLimit(permits = 5, period = 1.seconds)
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-    }
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 5, period = 1.seconds)
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
 
     private val playlistUtils by lazy { PlaylistUtils(client) }
 
