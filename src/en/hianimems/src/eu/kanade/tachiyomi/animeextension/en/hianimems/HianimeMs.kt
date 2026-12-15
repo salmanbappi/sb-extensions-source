@@ -392,9 +392,9 @@ abstract class HianimeMs :
 
     private suspend fun extractMegaPlayVideos(token: String, versions: List<String>): List<Video> = versions.parallelCatchingFlatMap { lang ->
         val streamUrl = "$baseUrl/stream/$token/$lang"
-        val resp = client.get(streamUrl, headers)
-        val finalUrl = resp.request.url.toString()
-        val html = resp.body.string()
+        val (finalUrl, html) = client.get(streamUrl, headers).use { resp ->
+            resp.request.url.toString() to resp.body.string()
+        }
         if (!finalUrl.contains("megaplay.buzz")) return@parallelCatchingFlatMap emptyList()
 
         val fileId = FILE_ID_REGEX.find(html)?.groupValues?.get(1)
@@ -408,8 +408,9 @@ abstract class HianimeMs :
             .set("X-Requested-With", "XMLHttpRequest")
             .build()
 
-        val sourcesResp = client.get(sourcesUrl, sourcesHeaders)
-        val sourcesJson = json.parseToJsonElement(sourcesResp.body.string()).jsonObject
+        val sourcesJson = client.get(sourcesUrl, sourcesHeaders).use { sourcesResp ->
+            json.parseToJsonElement(sourcesResp.body.string()).jsonObject
+        }
 
         val plainFile = sourcesJson["sources"]?.jsonObject?.get("file")?.jsonPrimitive?.contentOrNull
             ?.takeIf { it.startsWith("http") }
@@ -453,10 +454,10 @@ abstract class HianimeMs :
                 val resolved = runCatching {
                     val nonce = generateNonce()
                     val url = "$VIDNEST_API/hianime/anime/$aniListId/$epNum/$lang/$serverSlug?_n=${URLEncoder.encode(nonce, "UTF-8")}"
-                    val resp = client.newCall(GET(url, apiHeaders)).execute()
-                    if (!resp.isSuccessful) return@runCatching null
-
-                    val rawObj = json.parseToJsonElement(resp.body.string()).jsonObject
+                    val rawObj = client.newCall(GET(url, apiHeaders)).execute().use { resp ->
+                        if (!resp.isSuccessful) return@runCatching null
+                        json.parseToJsonElement(resp.body.string()).jsonObject
+                    }
                     val dataObj = if (rawObj["v"]?.jsonPrimitive?.intOrNull == 2 && rawObj["d"] != null && rawObj["n"] != null) {
                         val encData = rawObj["d"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null
                         val encNonce = rawObj["n"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null
