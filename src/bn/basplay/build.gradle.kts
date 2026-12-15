@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "Bas play"
-    className = "BasPlay"
     versionCode = 1440
     contentWarning = ContentWarning.SAFE
     libVersion = "16"

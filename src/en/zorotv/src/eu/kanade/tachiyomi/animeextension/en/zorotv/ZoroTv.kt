@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.en.zorotv
 
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -13,27 +14,22 @@ import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.network.GET
 import extensions.utils.asJsoup
-import keiyoushi.utils.Source
-import keiyoushi.utils.addListPreference
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
-import okhttp3.Headers
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
 import okhttp3.Response
-import java.lang.Exception
 
-class ZoroTv : Source() {
-
-    override val name = "ZoroTv"
-
-    override val baseUrl = "https://www.zorotv.se"
-
-    override val lang = "en"
+@Source
+abstract class ZoroTv :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
-
-    private fun okhttp3.Call.executeSafe(): Response = this.execute()
+    override val hasRelatedAnime = true
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
@@ -46,24 +42,21 @@ class ZoroTv : Source() {
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularAnime(page: Int): AnimesPage {
-        val response = client.newCall(GET("$baseUrl/anime/?page=$page&order=popular", headers)).executeSafe()
-        return parseAnimeListPage(response)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(GET("$baseUrl/anime/?page=$page&order=popular", headers)).execute().use(::parseAnimeListPage)
     }
 
     // ============================== Latest ================================
 
-    override suspend fun getLatestUpdates(page: Int): AnimesPage {
-        val response = client.newCall(GET("$baseUrl/anime/?page=$page&order=update", headers)).executeSafe()
-        return parseAnimeListPage(response)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(GET("$baseUrl/anime/?page=$page&order=update", headers)).execute().use(::parseAnimeListPage)
     }
 
     // =============================== Search ===============================
 
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
-        return if (query.isNotBlank()) {
-            val response = client.newCall(GET("$baseUrl/page/$page/?s=$query", headers)).executeSafe()
-            parseAnimeListPage(response)
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
+        if (query.isNotBlank()) {
+            client.newCall(GET("$baseUrl/page/$page/?s=$query", headers)).execute().use(::parseAnimeListPage)
         } else {
             val url = "$baseUrl/anime/page/$page/".toHttpUrl().newBuilder().apply {
                 filters.forEach { filter ->
@@ -110,8 +103,7 @@ class ZoroTv : Source() {
                     }
                 }
             }.build()
-            val response = client.newCall(GET(url, headers)).executeSafe()
-            return parseAnimeListPage(response)
+            client.newCall(GET(url, headers)).execute().use(::parseAnimeListPage)
         }
     }
 
@@ -139,85 +131,92 @@ class ZoroTv : Source() {
         return AnimesPage(animes, hasNextPage)
     }
 
-    // =========================== Anime Details ============================
+    // ==================== Anime Details & Episodes ========================
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val response = client.newCall(GET("$baseUrl${anime.url}", headers)).executeSafe()
-        val doc = response.asJsoup()
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = withContext(Dispatchers.IO) {
+        val doc = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().use { it.asJsoup() }
 
-        val infoDiv = doc.selectFirst("div.info-content")
-        val speSpan = infoDiv?.select("div.spe span")
+        val updatedAnime = if (fetchDetails) {
+            val infoDiv = doc.selectFirst("div.info-content")
+            val speSpan = infoDiv?.select("div.spe span")
 
-        val statusRaw = speSpan?.find { it.text().contains("Status", ignoreCase = true) }?.text()?.substringAfter(":")?.trim() ?: ""
-        val studioRaw = speSpan?.find { it.text().contains("Studio", ignoreCase = true) }?.selectFirst("a")?.text() ?: ""
-        val ratingValue = doc.selectFirst("div.rating-prc meta[itemprop=ratingValue]")?.attr("content")?.toDoubleOrNull()
-        val synopsis = doc.select("div.entry-content[itemprop=description] p").joinToString("\n") { it.text() }
-        val genres = doc.select("div.genxed a").joinToString { it.text() }
+            val statusRaw = speSpan?.find { it.text().contains("Status", ignoreCase = true) }?.text()?.substringAfter(":")?.trim() ?: ""
+            val studioRaw = speSpan?.find { it.text().contains("Studio", ignoreCase = true) }?.selectFirst("a")?.text() ?: ""
+            val ratingValue = doc.selectFirst("div.rating-prc meta[itemprop=ratingValue]")?.attr("content")?.toDoubleOrNull()
+            val synopsis = doc.select("div.entry-content[itemprop=description] p").joinToString("\n") { it.text() }
+            val genres = doc.select("div.genxed a").joinToString { it.text() }
 
-        return SAnime.create().apply {
-            title = anime.title
-            thumbnail_url = anime.thumbnail_url ?: doc.selectFirst("div.thumb img")?.attr("src")
-            genre = genres.ifBlank { null }
-            author = studioRaw.ifBlank { null }
-            status = when {
-                statusRaw.contains("Ongoing", ignoreCase = true) -> SAnime.ONGOING
-                statusRaw.contains("Completed", ignoreCase = true) -> SAnime.COMPLETED
-                statusRaw.contains("Upcoming", ignoreCase = true) -> SAnime.ONGOING
-                else -> SAnime.UNKNOWN
+            SAnime.create().apply {
+                url = anime.url
+                title = anime.title
+                thumbnail_url = anime.thumbnail_url ?: doc.selectFirst("div.thumb img")?.attr("src")
+                genre = genres.ifBlank { null }
+                author = studioRaw.ifBlank { null }
+                status = when {
+                    statusRaw.contains("Ongoing", ignoreCase = true) -> SAnime.ONGOING
+                    statusRaw.contains("Completed", ignoreCase = true) -> SAnime.COMPLETED
+                    statusRaw.contains("Upcoming", ignoreCase = true) -> SAnime.ONGOING
+                    else -> SAnime.UNKNOWN
+                }
+                description = buildString {
+                    if (ratingValue != null && ratingValue > 0.0) {
+                        val score = ratingValue
+                        val full = (score / 2).toInt().coerceIn(0, 5)
+                        append("${"★".repeat(full)}${"☆".repeat(5 - full)} ${"%.2f".format(score)}")
+                        append("\n\n")
+                    }
+                    if (synopsis.isNotBlank()) {
+                        append(synopsis)
+                    }
+                    if (statusRaw.isNotBlank()) append("\n\nStatus: $statusRaw")
+                    if (studioRaw.isNotBlank()) append("\nStudio: $studioRaw")
+                }.trim()
             }
-            description = buildString {
-                if (ratingValue != null && ratingValue > 0.0) {
-                    val score = ratingValue
-                    val full = (score / 2).toInt().coerceIn(0, 5)
-                    append("${"★".repeat(full)}${"☆".repeat(5 - full)} ${"%.2f".format(score)}")
-                    append("\n\n")
-                }
-                if (synopsis.isNotBlank()) {
-                    append(synopsis)
-                }
-                if (statusRaw.isNotBlank()) append("\n\nStatus: $statusRaw")
-                if (studioRaw.isNotBlank()) append("\nStudio: $studioRaw")
-            }.trim()
-            initialized = true
+        } else {
+            null
         }
-    }
 
-    // ============================== Episodes ==============================
+        val updatedEpisodes = if (fetchEpisodes) {
+            val epElements = doc.select("div.eplister ul li")
+            epElements.map { li ->
+                SEpisode.create().apply {
+                    val aTag = li.selectFirst("a")!!
+                    setUrlWithoutDomain(aTag.attr("href"))
+                    val epNumStr = li.selectFirst("div.epl-num")?.text() ?: ""
+                    episode_number = epNumStr.toFloatOrNull() ?: 1.0f
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val response = client.newCall(GET("$baseUrl${anime.url}", headers)).executeSafe()
-        val doc = response.asJsoup()
-        val epElements = doc.select("div.eplister ul li")
+                    val rawTitle = li.selectFirst("div.epl-title")?.text() ?: ""
+                    name = if (rawTitle.isNotBlank()) {
+                        rawTitle
+                    } else {
+                        "Episode $epNumStr"
+                    }
 
-        return epElements.map { li ->
-            SEpisode.create().apply {
-                val aTag = li.selectFirst("a")!!
-                setUrlWithoutDomain(aTag.attr("href"))
-                val epNumStr = li.selectFirst("div.epl-num")?.text() ?: ""
-                episode_number = epNumStr.toFloatOrNull() ?: 1.0f
+                    val isSub = aTag.attr("href").contains("subbed", ignoreCase = true) || name.contains("subbed", ignoreCase = true)
+                    val isDub = aTag.attr("href").contains("dubbed", ignoreCase = true) || name.contains("dubbed", ignoreCase = true)
+                    scanlator = when {
+                        isSub && isDub -> "Sub / Dub"
+                        isDub -> "Dub"
+                        isSub -> "Sub"
+                        else -> null
+                    }
 
-                val rawTitle = li.selectFirst("div.epl-title")?.text() ?: ""
-                name = if (rawTitle.isNotBlank()) {
-                    rawTitle
-                } else {
-                    "Episode $epNumStr"
-                }
-
-                val isSub = aTag.attr("href").contains("subbed", ignoreCase = true) || name.contains("subbed", ignoreCase = true)
-                val isDub = aTag.attr("href").contains("dubbed", ignoreCase = true) || name.contains("dubbed", ignoreCase = true)
-                scanlator = when {
-                    isSub && isDub -> "Sub / Dub"
-                    isDub -> "Dub"
-                    isSub -> "Sub"
-                    else -> null
-                }
-
-                val dateStr = li.selectFirst("div.epl-date")?.text() ?: ""
-                if (dateStr.isNotBlank()) {
-                    date_upload = parseEpisodeDate(dateStr)
+                    val dateStr = li.selectFirst("div.epl-date")?.text() ?: ""
+                    if (dateStr.isNotBlank()) {
+                        date_upload = parseEpisodeDate(dateStr)
+                    }
                 }
             }
+        } else {
+            null
         }
+
+        SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
     private fun parseEpisodeDate(dateStr: String): Long = try {
@@ -228,9 +227,8 @@ class ZoroTv : Source() {
 
     // ============================ Video Links =============================
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
-        val response = client.newCall(GET("$baseUrl${episode.url}", headers)).executeSafe()
-        val doc = response.asJsoup()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = withContext(Dispatchers.IO) {
+        val doc = client.newCall(GET("$baseUrl${episode.url}", headers)).execute().use { it.asJsoup() }
         val hosters = mutableListOf<Hoster>()
 
         val buttons = doc.select(".server-options .server-btn, .server-btn, [data-server]")
@@ -279,23 +277,23 @@ class ZoroTv : Source() {
             }
         }
 
-        return hosters
+        hosters
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
         var embedUrl = hoster.hosterUrl
         if (embedUrl.startsWith("//")) {
             embedUrl = "https:$embedUrl"
         }
-        return try {
+        try {
             if (embedUrl.contains("animesama.se/e/")) {
                 val embedId = embedUrl.substringAfterLast("/").substringBefore("?")
                 val actionUrl = "https://animesama.se/e/$embedId?action=get_source&id=$embedId"
                 val actionHeaders = headers.newBuilder()
-                    .set("Referer", "https://www.zorotv.se/")
+                    .set("Referer", "$baseUrl/")
                     .build()
                 val body = try {
-                    client.newCall(GET(actionUrl, actionHeaders)).executeSafe().body.string()
+                    client.newCall(GET(actionUrl, actionHeaders)).execute().use { it.body.string() }
                 } catch (e: Exception) {
                     ""
                 }
@@ -308,12 +306,11 @@ class ZoroTv : Source() {
                     .takeIf { it.startsWith("http") }
 
                 if (targetUrl.isNullOrBlank()) {
-                    val iframeResponse = try {
-                        client.newCall(GET(embedUrl, actionHeaders)).executeSafe()
+                    val iframeHtml = try {
+                        client.newCall(GET(embedUrl, actionHeaders)).execute().use { it.body.string() }
                     } catch (e: Exception) {
-                        null
+                        ""
                     }
-                    val iframeHtml = iframeResponse?.body?.string() ?: ""
                     val streamMatch = """STREAM\s*=\s*['"]([^'"]+)['"]""".toRegex().find(iframeHtml)
                     targetUrl = streamMatch?.groupValues?.get(1)?.replace("\\/", "/")?.takeIf { it.startsWith("http") }
                 }
@@ -384,12 +381,11 @@ class ZoroTv : Source() {
                 videoList
             } else if (embedUrl.contains("tamilembed.lol/embed/stream/")) {
                 val embedHeaders = headers.newBuilder()
-                    .set("Referer", "https://www.zorotv.se/")
+                    .set("Referer", "$baseUrl/")
                     .build()
                 var videos = emptyList<Video>()
                 try {
-                    val response = client.newCall(GET(embedUrl, embedHeaders)).executeSafe()
-                    val html = response.body.string()
+                    val html = client.newCall(GET(embedUrl, embedHeaders)).execute().use { it.body.string() }
                     val bloggerUrl = """src="([^"]*blogger\.com/video\.g[^"]*)"""".toRegex()
                         .find(html)?.groupValues?.get(1)
 
@@ -412,13 +408,13 @@ class ZoroTv : Source() {
             } else if (embedUrl.contains("kwik.cx/e/")) {
                 try {
                     val kwikExtractor = eu.kanade.tachiyomi.animeextension.en.zorotv.extractor.KwikExtractor(client, headers)
-                    listOf(kwikExtractor.getHlsVideo(embedUrl, "https://www.zorotv.se/", hoster.hosterName))
+                    listOf(kwikExtractor.getHlsVideo(embedUrl, "$baseUrl/", hoster.hosterName))
                 } catch (e: Exception) {
                     emptyList()
                 }
             } else {
                 val embedHeaders = headers.newBuilder()
-                    .set("Referer", "https://www.zorotv.se/")
+                    .set("Referer", "$baseUrl/")
                     .build()
                 universalExtractor.videosFromUrl(embedUrl, embedHeaders, prefix = hoster.hosterName)
             }
@@ -429,17 +425,18 @@ class ZoroTv : Source() {
 
     // ============================ Relation / Recommendations =============================
 
-    override fun relatedAnimeListRequest(anime: SAnime): Request = GET("$baseUrl${anime.url}", headers)
-
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
-        val document = response.asJsoup()
-        return document.select("div.bixbox:contains(Recommended) article.bs, div.bixbox:contains(recommend) article.bs").map { element ->
-            SAnime.create().apply {
-                title = element.selectFirst("a")?.attr("title") ?: element.selectFirst("h2")?.text() ?: ""
-                setUrlWithoutDomain(element.selectFirst("a")?.attr("href") ?: "")
-                thumbnail_url = element.selectFirst("img")?.attr("src")
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = withContext(Dispatchers.IO) {
+        val related = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().use { response ->
+            val document = response.asJsoup()
+            document.select("div.bixbox:contains(Recommended) article.bs, div.bixbox:contains(recommend) article.bs").map { element ->
+                SAnime.create().apply {
+                    title = element.selectFirst("a")?.attr("title") ?: element.selectFirst("h2")?.text() ?: ""
+                    setUrlWithoutDomain(element.selectFirst("a")?.attr("href") ?: "")
+                    thumbnail_url = element.selectFirst("img")?.attr("src")
+                }
             }
         }
+        if (related.isEmpty()) emptyList() else listOf(Related("Recommended", related))
     }
 
     // ============================== Settings ==============================

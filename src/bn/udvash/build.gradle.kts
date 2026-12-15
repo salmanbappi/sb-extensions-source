@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "Udvash"
-    className = "Udvash"
     versionCode = 29
     contentWarning = ContentWarning.SAFE
     libVersion = "16"

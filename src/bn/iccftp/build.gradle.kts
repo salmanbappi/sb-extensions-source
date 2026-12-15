@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "ICC FTP"
-    className = "IccFtp"
     versionCode = 1021
     contentWarning = ContentWarning.SAFE
     libVersion = "16"

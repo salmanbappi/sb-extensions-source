@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "2Dhive"
-    className = "TwoDHive"
     versionCode = 11
     contentWarning = ContentWarning.SAFE
     libVersion = "16"

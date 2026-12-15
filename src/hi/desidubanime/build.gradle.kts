@@ -6,14 +6,15 @@ plugins {
 
 yuzono {
     name = "DesiDubAnime"
-    className = "Desidubanime"
-    versionCode = 19
+    versionCode = 20
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "hi"
-        baseUrl = "https://www.desidubanime.me"
+        baseUrl {
+            custom("https://www.desidubanime.me")
+        }
     }
 }
 

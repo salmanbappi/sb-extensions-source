@@ -6,14 +6,15 @@ plugins {
 
 yuzono {
     name = "ANIMOTVSLASH"
-    className = "Animotvslash"
-    versionCode = 11
+    versionCode = 12
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "en"
-        baseUrl = "https://animotvslash.org"
+        baseUrl {
+            custom("https://animotvslash.org")
+        }
     }
 }
 

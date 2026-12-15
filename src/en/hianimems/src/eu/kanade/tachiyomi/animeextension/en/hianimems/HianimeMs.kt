@@ -1,9 +1,8 @@
 package eu.kanade.tachiyomi.animeextension.en.hianimems
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -11,34 +10,37 @@ import eu.kanade.tachiyomi.animesource.model.FetchType
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
-import eu.kanade.tachiyomi.animesource.model.ThumbnailInfo
-import eu.kanade.tachiyomi.animesource.model.TileInfo
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.interceptor.rateLimit
 import extensions.utils.asJsoup
-import keiyoushi.annotation.AnimiruOnly
+import keiyoushi.annotation.Source
 import keiyoushi.network.get
+import keiyoushi.network.rateLimit
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.source.model.VideoThumbnails
-import keiyoushi.utils.Source
 import keiyoushi.utils.addListPreference
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import uy.kohesive.injekt.injectLazy
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -49,21 +51,18 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.time.Duration.Companion.seconds
 
-class HianimeMs : Source() {
-
-    override val name = "HiAnime (ms)"
-
-    override val baseUrl = "https://hianime.ms"
-
-    override val lang = "en"
+@Source
+abstract class HianimeMs :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
+    override val hasRelatedAnime = true
 
-    override val client: OkHttpClient by lazy {
-        network.client.newBuilder()
-            .rateLimit(permits = 4, period = 1.seconds)
-            .build()
-    }
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 4, period = 1.seconds)
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
     private val proxyServer by lazy { HianimeMsProxyServer(client) }
@@ -79,19 +78,17 @@ class HianimeMs : Source() {
         .set("Referer", "$baseUrl/")
 
     // ============================== Popular ===============================
-    override suspend fun getPopularAnime(page: Int): AnimesPage {
-        val response = client.newCall(GET("$baseUrl/most-popular?page=$page", headers)).execute()
-        return parseAnimeListPage(response)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(GET("$baseUrl/most-popular?page=$page", headers)).execute().use(::parseAnimeListPage)
     }
 
     // ============================== Latest ================================
-    override suspend fun getLatestUpdates(page: Int): AnimesPage {
-        val response = client.newCall(GET("$baseUrl/updates?page=$page", headers)).execute()
-        return parseAnimeListPage(response)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(GET("$baseUrl/updates?page=$page", headers)).execute().use(::parseAnimeListPage)
     }
 
     // =============================== Search ===============================
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
         val url = if (query.isNotBlank()) {
             "$baseUrl/search".toHttpUrl().newBuilder()
                 .addQueryParameter("keyword", query)
@@ -101,8 +98,7 @@ class HianimeMs : Source() {
         } else {
             buildBrowseUrl(page, filters)
         }
-        val response = client.newCall(GET(url, headers)).execute()
-        return parseAnimeListPage(response)
+        client.newCall(GET(url, headers)).execute().use(::parseAnimeListPage)
     }
 
     private fun buildBrowseUrl(page: Int, filters: AnimeFilterList): String {
@@ -161,42 +157,102 @@ class HianimeMs : Source() {
         }
     }
 
-    // =========================== Anime Details ============================
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val doc = client.get("$baseUrl${anime.url}", headers).asJsoup()
+    // ==================== Anime Details & Episodes ========================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = withContext(Dispatchers.IO) {
+        val doc = client.get("$baseUrl${anime.url}", headers).use { it.asJsoup() }
 
-        val titleText = doc.selectFirst("h1.hk-title__h")?.text()?.trim() ?: anime.title
-        val coverImg = doc.selectFirst("div.hk-title__art img")?.attr("src") ?: anime.thumbnail_url
-        val synopsis = doc.selectFirst("div.hk-clamp[data-hk-clamp], div[itemprop=description]")?.text()?.trim() ?: ""
-        val genres = doc.select("div.hk-facts__genres a.hk-chip").joinToString { it.text().trim() }
-        val statusText = doc.selectFirst("span.hk-tag--live, div.hk-pfbar")?.text() ?: ""
+        val updatedAnime = if (fetchDetails) {
+            val titleText = doc.selectFirst("h1.hk-title__h")?.text()?.trim() ?: anime.title
+            val coverImg = doc.selectFirst("div.hk-title__art img")?.attr("src") ?: anime.thumbnail_url
+            val synopsis = doc.selectFirst("div.hk-clamp[data-hk-clamp], div[itemprop=description]")?.text()?.trim() ?: ""
+            val genres = doc.select("div.hk-facts__genres a.hk-chip").joinToString { it.text().trim() }
+            val statusText = doc.selectFirst("span.hk-tag--live, div.hk-pfbar")?.text() ?: ""
 
-        return SAnime.create().apply {
-            title = titleText
-            thumbnail_url = coverImg
-            description = synopsis
-            genre = genres
-            status = when {
-                statusText.contains("Airing", ignoreCase = true) || statusText.contains("RELEASING", ignoreCase = true) -> SAnime.ONGOING
-                statusText.contains("FINISHED", ignoreCase = true) || statusText.contains("Completed", ignoreCase = true) -> SAnime.COMPLETED
-                else -> SAnime.UNKNOWN
+            SAnime.create().apply {
+                url = anime.url
+                title = titleText
+                thumbnail_url = coverImg
+                description = synopsis
+                genre = genres
+                status = when {
+                    statusText.contains("Airing", ignoreCase = true) || statusText.contains("RELEASING", ignoreCase = true) -> SAnime.ONGOING
+                    statusText.contains("FINISHED", ignoreCase = true) || statusText.contains("Completed", ignoreCase = true) -> SAnime.COMPLETED
+                    else -> SAnime.UNKNOWN
+                }
             }
-            initialized = true
+        } else {
+            null
         }
+
+        val updatedEpisodes = if (fetchEpisodes) {
+            val epElements = doc.select("section#hk-episodes a.hk-ep")
+
+            if (epElements.isNotEmpty()) {
+                epElements.mapIndexed { idx, element ->
+                    SEpisode.create().apply {
+                        val rawHref = element.attr("href").trim()
+                        setUrlWithoutDomain(rawHref.ifBlank { "${anime.url}#ep=${idx + 1}" })
+
+                        val epNumRaw = element.attr("data-ep").trim()
+                        val epNum = epNumRaw.toFloatOrNull() ?: (idx + 1).toFloat()
+                        episode_number = epNum
+
+                        val epLabelNum = epNumRaw.ifBlank { (idx + 1).toString() }
+                        val rawTitle = element.attr("title").trim()
+                        val rawDataName = element.attr("data-name").trim()
+                        name = when {
+                            rawTitle.isNotBlank() -> rawTitle
+                            rawDataName.isNotBlank() -> "Episode $epLabelNum: $rawDataName"
+                            else -> "Episode $epLabelNum"
+                        }
+
+                        val isFiller = element.hasClass("hk-ep--filler")
+                        fillermark = isFiller
+                        val hasDub = element.selectFirst("span.hk-ep__dub") != null
+                        scanlator = when {
+                            isFiller && hasDub -> "Filler • Sub / Dub"
+                            isFiller -> "Filler"
+                            hasDub -> "Sub / Dub"
+                            else -> "Sub"
+                        }
+                    }
+                }.sortedByDescending { it.episode_number }
+            } else {
+                val movieBtn = doc.selectFirst("div.hk-title__cta a.hk-btn[href*=/watch-]")
+                if (movieBtn != null) {
+                    listOf(
+                        SEpisode.create().apply {
+                            setUrlWithoutDomain(movieBtn.attr("href").trim())
+                            name = "Movie"
+                            episode_number = 1F
+                        },
+                    )
+                } else {
+                    emptyList()
+                }
+            }
+        } else {
+            null
+        }
+
+        SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
     // =========================== Related Anime ============================
-    override fun relatedAnimeListRequest(anime: SAnime): Request = GET("$baseUrl${anime.url}", headers)
-
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
-        val doc = response.asJsoup()
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = withContext(Dispatchers.IO) {
+        val doc = client.get("$baseUrl${anime.url}", headers).use { it.asJsoup() }
         val seen = mutableSetOf<String>()
         val related = mutableListOf<SAnime>()
 
         doc.select("section.hk-seasons a.hk-season:not(.is-on)").forEach { element ->
             val href = element.attr("href").takeIf { it.isNotBlank() } ?: return@forEach
             val img = element.selectFirst("img")
-            val anime = SAnime.create().apply {
+            val relAnime = SAnime.create().apply {
                 title = element.selectFirst("span.hk-season__t")?.text()?.trim()
                     ?.takeIf { it.isNotBlank() }
                     ?: element.attr("title").trim()
@@ -204,81 +260,30 @@ class HianimeMs : Source() {
                 thumbnail_url = img?.attr("src")?.takeIf { it.isNotBlank() } ?: img?.attr("data-src")
                 fetch_type = FetchType.Episodes
             }
-            if (anime.title.isNotBlank() && seen.add(anime.url)) {
-                related.add(anime)
+            if (relAnime.title.isNotBlank() && seen.add(relAnime.url)) {
+                related.add(relAnime)
             }
         }
 
         doc.select("section[aria-labelledby=hk-recs-h] article.hk-tile").forEach { element ->
-            val anime = parseTile(element) ?: return@forEach
-            if (seen.add(anime.url)) {
-                related.add(anime)
+            val relAnime = parseTile(element) ?: return@forEach
+            if (seen.add(relAnime.url)) {
+                related.add(relAnime)
             }
         }
 
-        return related
-    }
-
-    // ============================== Episodes ==============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val doc = client.get("$baseUrl${anime.url}", headers).asJsoup()
-        val epElements = doc.select("section#hk-episodes a.hk-ep")
-
-        if (epElements.isNotEmpty()) {
-            return epElements.mapIndexed { idx, element ->
-                SEpisode.create().apply {
-                    val rawHref = element.attr("href").trim()
-                    setUrlWithoutDomain(rawHref.ifBlank { "${anime.url}#ep=${idx + 1}" })
-
-                    val epNumRaw = element.attr("data-ep").trim()
-                    val epNum = epNumRaw.toFloatOrNull() ?: (idx + 1).toFloat()
-                    episode_number = epNum
-
-                    val epLabelNum = epNumRaw.ifBlank { (idx + 1).toString() }
-                    val rawTitle = element.attr("title").trim()
-                    val rawDataName = element.attr("data-name").trim()
-                    name = when {
-                        rawTitle.isNotBlank() -> rawTitle
-                        rawDataName.isNotBlank() -> "Episode $epLabelNum: $rawDataName"
-                        else -> "Episode $epLabelNum"
-                    }
-
-                    val isFiller = element.hasClass("hk-ep--filler")
-                    fillermark = isFiller
-                    val hasDub = element.selectFirst("span.hk-ep__dub") != null
-                    scanlator = when {
-                        isFiller && hasDub -> "Filler • Sub / Dub"
-                        isFiller -> "Filler"
-                        hasDub -> "Sub / Dub"
-                        else -> "Sub"
-                    }
-                }
-            }.sortedByDescending { it.episode_number }
-        }
-
-        // Movie handling
-        val movieBtn = doc.selectFirst("div.hk-title__cta a.hk-btn[href*=/watch-]")
-        if (movieBtn != null) {
-            val ep = SEpisode.create().apply {
-                setUrlWithoutDomain(movieBtn.attr("href").trim())
-                name = "Movie"
-                episode_number = 1F
-            }
-            return listOf(ep)
-        }
-
-        return emptyList()
+        if (related.isEmpty()) emptyList() else listOf(Related("Related", related))
     }
 
     // ============================ Video Links =============================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
-        val doc = client.get("$baseUrl${episode.url}", headers).asJsoup()
-        val watchElement = doc.selectFirst("article.hk-watch") ?: return emptyList()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = withContext(Dispatchers.IO) {
+        val doc = client.get("$baseUrl${episode.url}", headers).use { it.asJsoup() }
+        val watchElement = doc.selectFirst("article.hk-watch") ?: return@withContext emptyList()
         val watchJsonRaw = watchElement.attr("data-hk-watch")
-        if (watchJsonRaw.isBlank()) return emptyList()
+        if (watchJsonRaw.isBlank()) return@withContext emptyList()
 
         val watchData = runCatching { json.parseToJsonElement(watchJsonRaw).jsonObject }.getOrNull()
-            ?: return emptyList()
+            ?: return@withContext emptyList()
 
         val token = watchData["token"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val aniListId = watchData["al"]?.jsonPrimitive?.intOrNull ?: 0
@@ -307,7 +312,7 @@ class HianimeMs : Source() {
         }
 
         val prefServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT) ?: PREF_SERVER_DEFAULT
-        return hosterList.sortedByDescending { it.hosterName.contains(prefServer, ignoreCase = true) }
+        hosterList.sortedByDescending { it.hosterName.contains(prefServer, ignoreCase = true) }
     }
 
     private fun extractVersions(doc: Document, serverKey: String): String = doc.select("button.hk-srv[data-server=$serverKey]")
@@ -316,7 +321,7 @@ class HianimeMs : Source() {
         .ifEmpty { listOf("sub", "dub") }
         .joinToString(",")
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val hosterUrl = hoster.hosterUrl
         val videos = when {
             hosterUrl.startsWith("megaplay://") -> {
@@ -546,31 +551,14 @@ class HianimeMs : Source() {
     }
 
     // ========================== Video Thumbnails ==========================
-    @Volatile
-    private var imageTileHeaders = emptyMap<String, Headers>()
-
-    @OptIn(AnimiruOnly::class)
-    override suspend fun getVideoThumbnails(video: Video): ThumbnailInfo? {
+    override suspend fun fetchVideoThumbnails(video: Video): VideoThumbnails? = withContext(Dispatchers.IO) {
         val internal = video.internalData
-        if (!internal.startsWith(THUMBNAILS_PREFIX)) return null
+        if (!internal.startsWith(THUMBNAILS_PREFIX)) return@withContext null
         val payload = internal.removePrefix(THUMBNAILS_PREFIX)
-        val vttUrl = payload.substringBefore('\n').toHttpUrlOrNull() ?: return null
+        val vttUrl = payload.substringBefore('\n').toHttpUrlOrNull() ?: return@withContext null
         val referer = payload.substringAfter('\n', "$MEGAPLAY_ORIGIN/")
         val vttHeaders = headers.newBuilder().set("Referer", referer).build()
-        val thumbnails = VideoThumbnails.fromVtt(client.get(vttUrl, vttHeaders)) ?: return null
-        imageTileHeaders = thumbnails.headers?.let { tileHeaders ->
-            thumbnails.imageUrls.associateWith { tileHeaders }
-        }.orEmpty()
-        return ThumbnailInfo(
-            tileInfo = thumbnails.tiles.map { TileInfo(it.imageIndex, it.timeMs, it.x, it.y, it.width, it.height) },
-            imageTileUrls = thumbnails.imageUrls,
-        )
-    }
-
-    @OptIn(AnimiruOnly::class)
-    override suspend fun getImageTile(url: String): Bitmap? {
-        val tileHeaders = imageTileHeaders[url] ?: headers
-        return client.get(url, tileHeaders).use { BitmapFactory.decodeStream(it.body.byteStream()) }
+        client.get(vttUrl, vttHeaders).use { VideoThumbnails.fromVtt(it) }
     }
 
     // ============================ Cryptography Helpers ====================

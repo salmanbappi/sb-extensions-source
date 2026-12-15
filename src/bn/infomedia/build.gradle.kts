@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "InfoMedia"
-    className = "InfoMedia"
     versionCode = 1013
     contentWarning = ContentWarning.SAFE
     libVersion = "16"

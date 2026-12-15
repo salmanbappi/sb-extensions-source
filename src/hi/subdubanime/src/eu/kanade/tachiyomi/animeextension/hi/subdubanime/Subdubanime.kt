@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.hi.subdubanime
 
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -9,30 +10,28 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import extensions.utils.addBaseUrlPreference
-import keiyoushi.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.network.rateLimit
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import kotlin.time.Duration.Companion.seconds
 
-class Subdubanime : Source() {
-
-    override val name = "SubDubAnime"
-
-    override val baseUrl: String
-        get() = preferences.getString(PREF_BASE_URL_KEY, PREF_BASE_URL_DEFAULT) ?: PREF_BASE_URL_DEFAULT
-
-    override val lang = "hi"
+@Source
+abstract class Subdubanime :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
-    override val client: OkHttpClient by lazy {
-        network.client.newBuilder()
-            .rateLimit(permits = 3, period = 1.seconds)
-            .build()
-    }
+    private val preferences by getPreferencesLazy()
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 3, period = 1.seconds)
 
     override fun headersBuilder() = super.headersBuilder()
         .add("Referer", "$baseUrl/")
@@ -48,8 +47,9 @@ class Subdubanime : Source() {
         catalogCache?.let {
             if (now - catalogCacheTime < cacheTtlMs) return it
         }
-        val response = client.newCall(GET(API_URL, headers)).execute()
-        val parsed = response.parseAs<BlakiteResponse>()
+        val parsed = client.newCall(GET(API_URL, headers)).execute().use {
+            it.parseAs<BlakiteResponse>()
+        }
         val data = parsed.data ?: BlakiteData()
         catalogCache = data
         catalogCacheTime = now
@@ -66,21 +66,21 @@ class Subdubanime : Source() {
     private fun Map.Entry<String, AnimeEntry>.toPair() = Pair(key, value)
 
     // ============================== Popular ===============================
-    override suspend fun getPopularAnime(page: Int): AnimesPage {
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         val entries = allEntries()
             .sortedByDescending { it.second.tmdbData?.rating?.toDoubleOrNull() ?: 0.0 }
-        return paginateEntries(entries, page)
+        paginateEntries(entries, page)
     }
 
     // ============================== Latest ================================
-    override suspend fun getLatestUpdates(page: Int): AnimesPage {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         val entries = allEntries()
             .sortedByDescending { it.second.updatedAt ?: it.second.createdAt ?: "" }
-        return paginateEntries(entries, page)
+        paginateEntries(entries, page)
     }
 
     // =============================== Search ===============================
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
         var entries = allEntries()
 
         // Apply text search
@@ -147,7 +147,7 @@ class Subdubanime : Source() {
             else -> entries
         }
 
-        return paginateEntries(entries, page)
+        paginateEntries(entries, page)
     }
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
@@ -177,95 +177,109 @@ class Subdubanime : Source() {
         thumbnail_url = entry.images?.poster ?: entry.images?.backdrop
     }
 
-    // =========================== Anime Details ============================
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val (tmdbId, type) = parseAnimeUrl(anime.url)
-        val data = fetchCatalog()
-        val entry = findEntry(data, tmdbId, type) ?: return anime.apply { initialized = true }
-        val tmdb = entry.tmdbData
-
-        return SAnime.create().apply {
-            title = entry.title ?: anime.title
-            url = anime.url
-            thumbnail_url = entry.images?.poster ?: entry.images?.backdrop ?: anime.thumbnail_url
-            genre = tmdb?.genres?.joinToString()
-            status = when {
-                entry.status?.contains("Completed", ignoreCase = true) == true -> SAnime.COMPLETED
-                entry.status?.contains("Released", ignoreCase = true) == true -> SAnime.COMPLETED
-                entry.status?.contains("Ongoing", ignoreCase = true) == true -> SAnime.ONGOING
-                entry.seasons?.values?.any { it.status?.contains("Ongoing", ignoreCase = true) == true } == true -> SAnime.ONGOING
-                entry.seasons?.values?.all { it.status?.contains("Completed", ignoreCase = true) == true } == true -> SAnime.COMPLETED
-                else -> SAnime.UNKNOWN
-            }
-            description = buildString {
-                val rating = tmdb?.rating?.toDoubleOrNull()
-                if (rating != null && rating > 0.0) {
-                    val stars = (rating / 2).toInt().coerceIn(0, 5)
-                    append("★".repeat(stars) + "☆".repeat(5 - stars) + " " + "%.1f".format(rating) + "\n\n")
-                }
-                entry.language?.let { append("Language: $it\n") }
-                entry.type?.let { append("Type: $it\n") }
-                val releaseDate = tmdb?.releaseDate
-                if (!releaseDate.isNullOrBlank()) append("Release: $releaseDate\n")
-                append("\n")
-                val synopsis = tmdb?.synopsis ?: tmdb?.overview
-                if (!synopsis.isNullOrBlank()) append(synopsis)
-            }.trim()
-            initialized = true
-        }
-    }
-
-    // ============================== Episodes ==============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
+    // ===================== Anime Details & Episodes =======================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = withContext(Dispatchers.IO) {
         val (tmdbId, type) = parseAnimeUrl(anime.url)
         val data = fetchCatalog()
         val entry = findEntry(data, tmdbId, type)
-            ?: return emptyList()
 
-        if (type == "Movie") {
-            return listOf(
-                SEpisode.create().apply {
-                    url = "${anime.url}#movie"
-                    name = entry.title ?: "Movie"
-                    episode_number = 1f
-                    scanlator = entry.language
-                },
-            )
+        val updatedAnime = if (fetchDetails) {
+            if (entry == null) {
+                SAnime.create().apply {
+                    url = anime.url
+                    title = anime.title
+                    thumbnail_url = anime.thumbnail_url
+                }
+            } else {
+                val tmdb = entry.tmdbData
+                SAnime.create().apply {
+                    title = entry.title ?: anime.title
+                    url = anime.url
+                    thumbnail_url = entry.images?.poster ?: entry.images?.backdrop ?: anime.thumbnail_url
+                    genre = tmdb?.genres?.joinToString()
+                    status = when {
+                        entry.status?.contains("Completed", ignoreCase = true) == true -> SAnime.COMPLETED
+                        entry.status?.contains("Released", ignoreCase = true) == true -> SAnime.COMPLETED
+                        entry.status?.contains("Ongoing", ignoreCase = true) == true -> SAnime.ONGOING
+                        entry.seasons?.values?.any { it.status?.contains("Ongoing", ignoreCase = true) == true } == true -> SAnime.ONGOING
+                        entry.seasons?.values?.all { it.status?.contains("Completed", ignoreCase = true) == true } == true -> SAnime.COMPLETED
+                        else -> SAnime.UNKNOWN
+                    }
+                    description = buildString {
+                        val rating = tmdb?.rating?.toDoubleOrNull()
+                        if (rating != null && rating > 0.0) {
+                            val stars = (rating / 2).toInt().coerceIn(0, 5)
+                            append("★".repeat(stars) + "☆".repeat(5 - stars) + " " + "%.1f".format(rating) + "\n\n")
+                        }
+                        entry.language?.let { append("Language: $it\n") }
+                        entry.type?.let { append("Type: $it\n") }
+                        val releaseDate = tmdb?.releaseDate
+                        if (!releaseDate.isNullOrBlank()) append("Release: $releaseDate\n")
+                        append("\n")
+                        val synopsis = tmdb?.synopsis ?: tmdb?.overview
+                        if (!synopsis.isNullOrBlank()) append(synopsis)
+                    }.trim()
+                }
+            }
+        } else {
+            null
         }
 
-        val episodes = mutableListOf<SEpisode>()
-        val seasons = entry.seasons ?: return emptyList()
-        val sortedSeasons = seasons.entries.sortedBy { it.key.toIntOrNull() ?: 0 }
-
-        for ((seasonKey, seasonInfo) in sortedSeasons) {
-            val seasonNum = seasonKey.toIntOrNull() ?: continue
-            val totalEps = seasonInfo.totalEpisodes ?: 0
-
-            for (epNum in 1..totalEps) {
-                episodes.add(
+        val updatedEpisodes = if (fetchEpisodes) {
+            when {
+                entry == null -> emptyList()
+                type == "Movie" -> listOf(
                     SEpisode.create().apply {
-                        url = "${anime.url}#season=$seasonNum&ep=$epNum"
-                        name = if (sortedSeasons.size > 1) {
-                            "Season $seasonNum - Episode $epNum"
-                        } else {
-                            "Episode $epNum"
-                        }
-                        episode_number = if (sortedSeasons.size > 1) {
-                            ((seasonNum - 1) * 100 + epNum).toFloat()
-                        } else {
-                            epNum.toFloat()
-                        }
+                        url = "${anime.url}#movie"
+                        name = entry.title ?: "Movie"
+                        episode_number = 1f
                         scanlator = entry.language
                     },
                 )
+                else -> {
+                    val seasons = entry.seasons ?: emptyMap()
+                    val sortedSeasons = seasons.entries.sortedBy { it.key.toIntOrNull() ?: 0 }
+                    val epList = mutableListOf<SEpisode>()
+                    for ((seasonKey, seasonInfo) in sortedSeasons) {
+                        val seasonNum = seasonKey.toIntOrNull() ?: continue
+                        val totalEps = seasonInfo.totalEpisodes ?: 0
+
+                        for (epNum in 1..totalEps) {
+                            epList.add(
+                                SEpisode.create().apply {
+                                    url = "${anime.url}#season=$seasonNum&ep=$epNum"
+                                    name = if (sortedSeasons.size > 1) {
+                                        "Season $seasonNum - Episode $epNum"
+                                    } else {
+                                        "Episode $epNum"
+                                    }
+                                    episode_number = if (sortedSeasons.size > 1) {
+                                        ((seasonNum - 1) * 100 + epNum).toFloat()
+                                    } else {
+                                        epNum.toFloat()
+                                    }
+                                    scanlator = entry.language
+                                },
+                            )
+                        }
+                    }
+                    epList.sortedByDescending { it.episode_number }
+                }
             }
+        } else {
+            null
         }
 
-        return episodes.sortedByDescending { it.episode_number }
+        SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
     // ============================ Hoster List =============================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> = listOf(
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = listOf(
         Hoster(
             hosterName = "SubDubAnime",
             hosterUrl = episode.url,
@@ -273,7 +287,7 @@ class Subdubanime : Source() {
     )
 
     // ============================ Video List =============================
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
         val url = hoster.hosterUrl
         val (tmdbId, type) = parseAnimeUrl(url.substringBefore("#"))
         val anchor = url.substringAfter("#", "")
@@ -289,17 +303,16 @@ class Subdubanime : Source() {
             "$SERVER_URL/api/get.php?id=$uniqueId&tmdbId=$tmdbId"
         }
 
-        val response = client.newCall(
+        val streamResponse = client.newCall(
             GET(apiUrl, headers.newBuilder().set("Referer", "$SERVER_URL/").build()),
-        ).execute()
-        val streamResponse = response.parseAs<StreamResponse>()
+        ).execute().use { it.parseAs<StreamResponse>() }
 
         if (streamResponse.success != true || streamResponse.data == null) {
-            return emptyList()
+            return@withContext emptyList()
         }
 
         val streamData = streamResponse.data
-        val dataId = streamData.dataId ?: return emptyList()
+        val dataId = streamData.dataId ?: return@withContext emptyList()
         val format = streamData.format ?: "M3U8"
 
         // Parse available qualities from ranges
@@ -358,7 +371,7 @@ class Subdubanime : Source() {
             )
         }
 
-        return videoList.sortVideos()
+        videoList.sortVideos()
     }
 
     override fun List<Video>.sortVideos(): List<Video> {
@@ -371,12 +384,6 @@ class Subdubanime : Source() {
 
     // ============================== Preferences ==============================
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
-        screen.addBaseUrlPreference(
-            preferences = preferences,
-            defaultUrl = PREF_BASE_URL_DEFAULT,
-            title = "Base URL",
-            key = PREF_BASE_URL_KEY,
-        )
         screen.addListPreference(
             key = PREF_QUALITY_KEY,
             title = "Preferred Quality",
@@ -416,8 +423,6 @@ class Subdubanime : Source() {
 
         private const val PAGE_SIZE = 24
 
-        private const val PREF_BASE_URL_KEY = "pref_base_url"
-        private const val PREF_BASE_URL_DEFAULT = "https://www.subdubanime.site"
         private const val PREF_QUALITY_KEY = "pref_quality"
         private const val PREF_QUALITY_DEFAULT = "1080p"
     }

@@ -1,7 +1,5 @@
 package eu.kanade.tachiyomi.animeextension.en.itachi
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.m3u8server.M3u8Integration
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
@@ -11,54 +9,56 @@ import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
-import eu.kanade.tachiyomi.animesource.model.ThumbnailInfo
-import eu.kanade.tachiyomi.animesource.model.TileInfo
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
-import extensions.utils.Source
-import keiyoushi.annotation.AnimiruOnly
+import keiyoushi.annotation.Source
 import keiyoushi.network.get
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.addSwitchPreference
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.parseAs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import okhttp3.Headers
+import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import uy.kohesive.injekt.injectLazy
 
-class Itachi :
-    Source(),
+@Source
+abstract class Itachi :
+    AniSource(),
     ConfigurableAnimeSource {
 
-    override val name = "Itachi"
-
-    override val baseUrl: String
-        get() = preferences.getString(PREF_DOMAIN_KEY, PREF_DOMAIN_DEFAULT) ?: PREF_DOMAIN_DEFAULT
-
-    override val lang = "en"
-
     override val supportsLatest = true
+    override val hasRelatedAnime = true
 
-    override val client: OkHttpClient = network.client
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
+
+    private val domainUrl: String
+        get() = preferences.getString(PREF_DOMAIN_KEY, PREF_DOMAIN_DEFAULT) ?: PREF_DOMAIN_DEFAULT
 
     private val m3u8Integration by lazy { M3u8Integration(client) }
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
     override fun headersBuilder() = super.headersBuilder()
-        .add("Referer", "$baseUrl/")
+        .add("Referer", "$domainUrl/")
 
     private fun graphQLRequest(query: String, variables: GraphQLVariables): Request {
         val body = json.encodeToString(GraphQLRequest(query = query, variables = variables))
@@ -68,13 +68,13 @@ class Itachi :
 
     // ============================== Popular / Latest ==============================
 
-    override fun popularAnimeRequest(page: Int): Request = graphQLRequest(POPULAR_QUERY, GraphQLVariables(page = page))
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(graphQLRequest(POPULAR_QUERY, GraphQLVariables(page = page))).execute().use(::parseSearchAnime)
+    }
 
-    override fun popularAnimeParse(response: Response): AnimesPage = searchAnimeParse(response)
-
-    override fun latestUpdatesRequest(page: Int): Request {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis() / 1000
-        return graphQLRequest(
+        val req = graphQLRequest(
             LATEST_QUERY,
             GraphQLVariables(
                 page = page,
@@ -82,28 +82,27 @@ class Itachi :
                 airingAtLesser = now + 259200,
             ),
         )
-    }
+        client.newCall(req).execute().use { response ->
+            val anilistRes = response.parseAs<AnilistGraphQLResponse>()
+            val schedule = anilistRes.data?.Page?.airingSchedules ?: emptyList()
+            if (schedule.isEmpty()) {
+                return@withContext AnimesPage(emptyList(), false)
+            }
 
-    override fun latestUpdatesParse(response: Response): AnimesPage {
-        val anilistRes = response.parseAs<AnilistGraphQLResponse>()
-        val schedule = anilistRes.data?.Page?.airingSchedules ?: emptyList()
-        if (schedule.isEmpty()) {
-            return AnimesPage(emptyList(), false)
+            val seen = mutableSetOf<Int>()
+            val animeList = schedule.mapNotNull { entry ->
+                val media = entry.media ?: return@mapNotNull null
+                val mediaId = media.id ?: return@mapNotNull null
+                if (!seen.add(mediaId)) return@mapNotNull null
+                media.toSAnime()
+            }
+            AnimesPage(animeList, animeList.size == 24)
         }
-
-        val seen = mutableSetOf<Int>()
-        val animeList = schedule.mapNotNull { entry ->
-            val media = entry.media ?: return@mapNotNull null
-            val mediaId = media.id ?: return@mapNotNull null
-            if (!seen.add(mediaId)) return@mapNotNull null
-            media.toSAnime()
-        }
-        return AnimesPage(animeList, animeList.size == 24)
     }
 
     // ============================== Search ==============================
 
-    override fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
         var selectedSort = listOf("TRENDING_DESC")
         var selectedGenres: List<String>? = null
         var selectedFormats: List<String>? = null
@@ -144,7 +143,7 @@ class Itachi :
             }
         }
 
-        return graphQLRequest(
+        val req = graphQLRequest(
             SEARCH_QUERY,
             GraphQLVariables(
                 page = page,
@@ -157,9 +156,10 @@ class Itachi :
                 seasonYear = selectedYear,
             ),
         )
+        client.newCall(req).execute().use(::parseSearchAnime)
     }
 
-    override fun searchAnimeParse(response: Response): AnimesPage {
+    private fun parseSearchAnime(response: Response): AnimesPage {
         val anilistRes = response.parseAs<AnilistGraphQLResponse>()
         val pageInfo = anilistRes.data?.Page
         if (pageInfo == null || pageInfo.media.isEmpty()) {
@@ -186,41 +186,103 @@ class Itachi :
         }
     }
 
-    // ============================== Anime Details ==============================
+    // ===================== Anime Details & Episodes =============================
 
-    override fun animeDetailsRequest(anime: SAnime): Request {
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = withContext(Dispatchers.IO) {
         val anilistId = anime.url.substringAfter("/anime/").toInt()
-        return graphQLRequest(DETAILS_QUERY, GraphQLVariables(id = anilistId))
-    }
-
-    override fun animeDetailsParse(response: Response): SAnime {
-        val anilistRes = response.parseAs<AnilistGraphQLResponse>()
-        val media = anilistRes.data?.Media ?: throw Exception("Anime details not found")
-
-        return SAnime.create().apply {
-            initialized = true
-            val titleLang = preferences.getString(PREF_TITLE_LANG_KEY, "english") ?: "english"
-            title = when (titleLang) {
-                "romaji" -> media.title?.romaji ?: media.title?.english ?: media.title?.native ?: "Unknown Title"
-                "native" -> media.title?.native ?: media.title?.english ?: media.title?.romaji ?: "Unknown Title"
-                else -> media.title?.english ?: media.title?.romaji ?: media.title?.native ?: "Unknown Title"
+        val media = client.newCall(graphQLRequest(DETAILS_QUERY, GraphQLVariables(id = anilistId)))
+            .execute().use { response ->
+                if (!response.isSuccessful) throw Exception("Failed to fetch anime details")
+                val anilistRes = response.parseAs<AnilistGraphQLResponse>()
+                anilistRes.data?.Media ?: throw Exception("Anime not found on AniList")
             }
-            thumbnail_url = media.coverImage?.extraLarge ?: media.coverImage?.large
-            genre = media.genres?.joinToString() ?: ""
-            status = when (media.status) {
-                "FINISHED" -> SAnime.COMPLETED
-                "RELEASING" -> SAnime.ONGOING
-                "NOT_YET_RELEASED" -> SAnime.UNKNOWN
-                "CANCELLED" -> SAnime.CANCELLED
-                "HIATUS" -> SAnime.ON_HIATUS
-                else -> SAnime.UNKNOWN
-            }
-            author = media.studios?.nodes?.firstOrNull()?.name
 
-            val scorePosition = preferences.getString(PREF_SCORE_POSITION_KEY, "top") ?: "top"
-            val scoreVal = media.averageScore?.toDouble()?.let { it / 10.0 }
-            description = buildDescription(media.description, scoreVal, scorePosition)
+        val updatedAnime = if (fetchDetails) {
+            SAnime.create().apply {
+                url = anime.url
+                val titleLang = preferences.getString(PREF_TITLE_LANG_KEY, "english") ?: "english"
+                title = when (titleLang) {
+                    "romaji" -> media.title?.romaji ?: media.title?.english ?: media.title?.native ?: "Unknown Title"
+                    "native" -> media.title?.native ?: media.title?.english ?: media.title?.romaji ?: "Unknown Title"
+                    else -> media.title?.english ?: media.title?.romaji ?: media.title?.native ?: "Unknown Title"
+                }
+                thumbnail_url = media.coverImage?.extraLarge ?: media.coverImage?.large
+                genre = media.genres?.joinToString() ?: ""
+                status = when (media.status) {
+                    "FINISHED" -> SAnime.COMPLETED
+                    "RELEASING" -> SAnime.ONGOING
+                    "NOT_YET_RELEASED" -> SAnime.UNKNOWN
+                    "CANCELLED" -> SAnime.CANCELLED
+                    "HIATUS" -> SAnime.ON_HIATUS
+                    else -> SAnime.UNKNOWN
+                }
+                author = media.studios?.nodes?.firstOrNull()?.name
+
+                val scorePosition = preferences.getString(PREF_SCORE_POSITION_KEY, "top") ?: "top"
+                val scoreVal = media.averageScore?.toDouble()?.let { it / 10.0 }
+                description = buildDescription(media.description, scoreVal, scorePosition)
+            }
+        } else {
+            null
         }
+
+        val updatedEpisodes = if (fetchEpisodes) {
+            val airedEps = media.nextAiringEpisode?.episode?.let { it - 1 } ?: media.episodes ?: 0
+            val totalEps = if (airedEps > 0) airedEps else media.episodes ?: 0
+
+            if (totalEps <= 0) {
+                emptyList()
+            } else {
+                val showThumbnails = preferences.getBoolean(PREF_SHOW_THUMBNAILS_KEY, true)
+                val streamingEps = media.streamingEpisodes ?: emptyList()
+                val list = mutableListOf<SEpisode>()
+
+                for (i in 1..totalEps) {
+                    val streamEp = if (streamingEps.size == totalEps) {
+                        streamingEps[i - 1]
+                    } else {
+                        streamingEps.find { ep ->
+                            val title = ep.title?.lowercase() ?: ""
+                            title.startsWith("episode $i ") ||
+                                title.startsWith("episode $i:") ||
+                                title.startsWith("episode $i -") ||
+                                title == "episode $i" ||
+                                title.contains("ep $i ") ||
+                                title.contains("ep. $i ") ||
+                                title.contains("episode ${"%02d".format(i)}")
+                        }
+                    }
+
+                    list.add(
+                        SEpisode.create().apply {
+                            url = "/watch/$anilistId/$i"
+                            val epTitle = streamEp?.title?.replace(Regex("(?i)^Episode $i\\s*-\\s*"), "")
+                                ?.replace(Regex("(?i)^Episode $i\\s*:\\s*"), "")?.trim() ?: ""
+                            name = if (epTitle.isNotBlank() && !epTitle.equals("Episode $i", ignoreCase = true)) {
+                                "Episode $i: $epTitle"
+                            } else {
+                                "Episode $i"
+                            }
+                            episode_number = i.toFloat()
+                            date_upload = 0L
+                            preview_url = if (showThumbnails) streamEp?.thumbnail else null
+                            scanlator = "Sub, Dub"
+                        },
+                    )
+                }
+
+                list.reversed()
+            }
+        } else {
+            null
+        }
+
+        SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
     private fun formatScore(score: Double?): String? {
@@ -245,92 +307,27 @@ class Itachi :
 
     // ============================== Related Anime ==============================
 
-    override fun relatedAnimeListRequest(anime: SAnime): Request {
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = withContext(Dispatchers.IO) {
         val anilistId = anime.url.substringAfter("/anime/").toInt()
-        return graphQLRequest(RELATIONS_QUERY, GraphQLVariables(id = anilistId))
-    }
-
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
-        val anilistRes = response.parseAs<AnilistGraphQLResponse>()
-        val edges = anilistRes.data?.Media?.relations?.edges ?: return emptyList()
-        val seen = mutableSetOf<Int>()
-        return edges.mapNotNull { edge ->
-            val node = edge.node ?: return@mapNotNull null
-            if (node.type != "ANIME") return@mapNotNull null
-            val mediaId = node.id ?: return@mapNotNull null
-            if (!seen.add(mediaId)) return@mapNotNull null
-            node.toSAnime()
-        }
-    }
-
-    // ============================== Episode List ==============================
-
-    override fun episodeListRequest(anime: SAnime): Request = animeDetailsRequest(anime)
-
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val anilistId = anime.url.substringAfter("/anime/").toInt()
-        val response = client.newCall(graphQLRequest(DETAILS_QUERY, GraphQLVariables(id = anilistId))).execute()
-        if (!response.isSuccessful) {
-            response.close()
-            throw Exception("Failed to fetch episodes list")
-        }
-
-        val anilistRes = response.parseAs<AnilistGraphQLResponse>()
-        val media = anilistRes.data?.Media ?: throw Exception("Anime not found on AniList")
-
-        val airedEps = media.nextAiringEpisode?.episode?.let { it - 1 } ?: media.episodes ?: 0
-        val totalEps = if (airedEps > 0) airedEps else media.episodes ?: 0
-
-        if (totalEps <= 0) {
-            return emptyList()
-        }
-
-        val showThumbnails = preferences.getBoolean(PREF_SHOW_THUMBNAILS_KEY, true)
-        val streamingEps = media.streamingEpisodes ?: emptyList()
-        val list = mutableListOf<SEpisode>()
-
-        for (i in 1..totalEps) {
-            val streamEp = if (streamingEps.size == totalEps) {
-                streamingEps[i - 1]
-            } else {
-                streamingEps.find { ep ->
-                    val title = ep.title?.lowercase() ?: ""
-                    title.startsWith("episode $i ") ||
-                        title.startsWith("episode $i:") ||
-                        title.startsWith("episode $i -") ||
-                        title == "episode $i" ||
-                        title.contains("ep $i ") ||
-                        title.contains("ep. $i ") ||
-                        title.contains("episode ${"%02d".format(i)}")
+        val related = client.newCall(graphQLRequest(RELATIONS_QUERY, GraphQLVariables(id = anilistId)))
+            .execute().use { response ->
+                val anilistRes = response.parseAs<AnilistGraphQLResponse>()
+                val edges = anilistRes.data?.Media?.relations?.edges ?: return@use emptyList()
+                val seen = mutableSetOf<Int>()
+                edges.mapNotNull { edge ->
+                    val node = edge.node ?: return@mapNotNull null
+                    if (node.type != "ANIME") return@mapNotNull null
+                    val mediaId = node.id ?: return@mapNotNull null
+                    if (!seen.add(mediaId)) return@mapNotNull null
+                    node.toSAnime()
                 }
             }
-
-            list.add(
-                SEpisode.create().apply {
-                    url = "/watch/$anilistId/$i"
-                    val epTitle = streamEp?.title?.replace(Regex("(?i)^Episode $i\\s*-\\s*"), "")
-                        ?.replace(Regex("(?i)^Episode $i\\s*:\\s*"), "")?.trim() ?: ""
-                    name = if (epTitle.isNotBlank() && !epTitle.equals("Episode $i", ignoreCase = true)) {
-                        "Episode $i: $epTitle"
-                    } else {
-                        "Episode $i"
-                    }
-                    episode_number = i.toFloat()
-                    date_upload = 0L
-                    preview_url = if (showThumbnails) streamEp?.thumbnail else null
-                    scanlator = "Sub, Dub"
-                },
-            )
-        }
-
-        return list.reversed()
+        if (related.isEmpty()) emptyList() else listOf(Related("Related", related))
     }
-
-    override fun episodeListParse(response: Response): List<SEpisode> = emptyList()
 
     // ============================== Video / Hoster List ==============================
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val parts = episode.url.split("/")
         val anilistId = parts[2]
         val episodeNumber = parts[3]
@@ -340,9 +337,9 @@ class Itachi :
         )
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
         val urlPath = hoster.hosterUrl
-        if (urlPath.isBlank()) return emptyList()
+        if (urlPath.isBlank()) return@withContext emptyList()
 
         val audioTypes = listOf("sub", "dub")
         val excludedServers = preferences.getStringSet(PREF_EXCLUDE_SERVERS_KEY, emptySet()) ?: emptySet()
@@ -359,11 +356,12 @@ class Itachi :
                     if (hosterType == "fast") {
                         val resolvedUrl = "https://megaplay.buzz/stream/ani/$anilistId/$episodeNumber/$type"
                         val reqHeaders = headersBuilder()
-                            .set("Referer", "$baseUrl/")
+                            .set("Referer", "$domainUrl/")
                             .build()
-                        val response = client.newCall(GET(resolvedUrl, reqHeaders)).execute()
-                        if (response.isSuccessful) {
-                            val pageHtml = response.body.string()
+                        val pageHtml = client.newCall(GET(resolvedUrl, reqHeaders)).execute().use { response ->
+                            if (response.isSuccessful) response.body.string() else null
+                        }
+                        if (pageHtml != null) {
                             val streamId = Regex("""<title>File (\d+)""").find(pageHtml)?.groupValues?.get(1)
                                 ?: Regex("""data-id="(\d+)""").find(pageHtml)?.groupValues?.get(1)
                             if (streamId != null) {
@@ -372,50 +370,45 @@ class Itachi :
                                     .set("Referer", resolvedUrl)
                                     .add("X-Requested-With", "XMLHttpRequest")
                                     .build()
-                                val sourcesResponse = client.newCall(GET(sourcesUrl, sourcesHeaders)).execute()
-                                if (sourcesResponse.isSuccessful) {
-                                    val sourcesJson = sourcesResponse.parseAs<FastSourcesResponse>()
-                                    val masterUrl = sourcesJson.sources?.file
-                                    if (masterUrl != null) {
-                                        val refHeaders = headersBuilder()
-                                            .set("Referer", "https://megaplay.buzz/")
-                                            .build()
-                                        val tracks = sourcesJson.tracks
-                                            ?.filter { it.kind == "captions" && !it.file.isNullOrBlank() && !it.label.isNullOrBlank() }
-                                            ?.map { Track(it.file!!, it.label!!) }
-                                            ?: emptyList()
-                                        val thumbnailUrl = sourcesJson.tracks
-                                            ?.firstOrNull { it.kind.equals("thumbnails", ignoreCase = true) && !it.file.isNullOrBlank() }
-                                            ?.file
-                                        val rawVideos = playlistUtils.extractFromHls(
-                                            masterUrl,
-                                            referer = "https://megaplay.buzz/",
-                                            videoNameGen = { quality -> "Fast (MegaPlay) - $quality (${type.uppercase()})" },
-                                            subtitleList = tracks,
-                                        ).map { v ->
-                                            Video(
-                                                videoUrl = v.videoUrl,
-                                                videoTitle = v.videoTitle,
-                                                headers = refHeaders,
-                                                subtitleTracks = v.subtitleTracks,
-                                                audioTracks = v.audioTracks,
-                                            )
-                                        }
-                                        val processedVideos = m3u8Integration.processVideoList(rawVideos)
-                                        val finalVideos = if (!thumbnailUrl.isNullOrBlank()) {
-                                            val internal = "$THUMBNAILS_PREFIX$thumbnailUrl\nhttps://megaplay.buzz/"
-                                            processedVideos.map { it.copy(internalData = internal) }
-                                        } else {
-                                            processedVideos
-                                        }
-                                        videoList.addAll(finalVideos)
+                                val sourcesJson = client.newCall(GET(sourcesUrl, sourcesHeaders)).execute().use { sourcesResponse ->
+                                    if (sourcesResponse.isSuccessful) sourcesResponse.parseAs<FastSourcesResponse>() else null
+                                }
+                                val masterUrl = sourcesJson?.sources?.file
+                                if (masterUrl != null) {
+                                    val refHeaders = headersBuilder()
+                                        .set("Referer", "https://megaplay.buzz/")
+                                        .build()
+                                    val tracks = sourcesJson.tracks
+                                        ?.filter { it.kind == "captions" && !it.file.isNullOrBlank() && !it.label.isNullOrBlank() }
+                                        ?.map { Track(it.file!!, it.label!!) }
+                                        ?: emptyList()
+                                    val thumbnailUrl = sourcesJson.tracks
+                                        ?.firstOrNull { it.kind.equals("thumbnails", ignoreCase = true) && !it.file.isNullOrBlank() }
+                                        ?.file
+                                    val rawVideos = playlistUtils.extractFromHls(
+                                        masterUrl,
+                                        referer = "https://megaplay.buzz/",
+                                        videoNameGen = { quality -> "Fast (MegaPlay) - $quality (${type.uppercase()})" },
+                                        subtitleList = tracks,
+                                    ).map { v ->
+                                        Video(
+                                            videoUrl = v.videoUrl,
+                                            videoTitle = v.videoTitle,
+                                            headers = refHeaders,
+                                            subtitleTracks = v.subtitleTracks,
+                                            audioTracks = v.audioTracks,
+                                        )
                                     }
-                                } else {
-                                    sourcesResponse.close()
+                                    val processedVideos = m3u8Integration.processVideoList(rawVideos)
+                                    val finalVideos = if (!thumbnailUrl.isNullOrBlank()) {
+                                        val internal = "$THUMBNAILS_PREFIX$thumbnailUrl\nhttps://megaplay.buzz/"
+                                        processedVideos.map { it.copy(internalData = internal) }
+                                    } else {
+                                        processedVideos
+                                    }
+                                    videoList.addAll(finalVideos)
                                 }
                             }
-                        } else {
-                            response.close()
                         }
                     } else if (hosterType == "vidnest") {
                         val embedUrl = "https://vidnest.fun/anime/$anilistId/$episodeNumber/$type"
@@ -437,40 +430,23 @@ class Itachi :
                 }
                 videoList
             }
-            return videos.filter { video ->
+            return@withContext videos.filter { video ->
                 !excludedServers.any { video.videoTitle.contains(it, ignoreCase = true) }
             }
         }
-        return emptyList()
+        emptyList()
     }
 
     // ============================== Video Thumbnails ==============================
 
-    @Volatile
-    private var imageTileHeaders = emptyMap<String, Headers>()
-
-    @OptIn(AnimiruOnly::class)
-    override suspend fun getVideoThumbnails(video: Video): ThumbnailInfo? {
+    override suspend fun fetchVideoThumbnails(video: Video): VideoThumbnails? = withContext(Dispatchers.IO) {
         val internal = video.internalData
-        if (!internal.startsWith(THUMBNAILS_PREFIX)) return null
+        if (!internal.startsWith(THUMBNAILS_PREFIX)) return@withContext null
         val payload = internal.removePrefix(THUMBNAILS_PREFIX)
-        val vttUrl = payload.substringBefore('\n').toHttpUrlOrNull() ?: return null
+        val vttUrl = payload.substringBefore('\n').toHttpUrlOrNull() ?: return@withContext null
         val referer = payload.substringAfter('\n', "https://megaplay.buzz/")
         val vttHeaders = headersBuilder().set("Referer", referer).build()
-        val thumbnails = VideoThumbnails.fromVtt(client.get(vttUrl, vttHeaders)) ?: return null
-        imageTileHeaders = thumbnails.headers?.let { tileHeaders ->
-            thumbnails.imageUrls.associateWith { tileHeaders }
-        }.orEmpty()
-        return ThumbnailInfo(
-            tileInfo = thumbnails.tiles.map { TileInfo(it.imageIndex, it.timeMs, it.x, it.y, it.width, it.height) },
-            imageTileUrls = thumbnails.imageUrls,
-        )
-    }
-
-    @OptIn(AnimiruOnly::class)
-    override suspend fun getImageTile(url: String): Bitmap? {
-        val tileHeaders = imageTileHeaders[url] ?: headers
-        return client.get(url, tileHeaders).use { BitmapFactory.decodeStream(it.body.byteStream()) }
+        client.get(vttUrl, vttHeaders).use { VideoThumbnails.fromVtt(it) }
     }
 
     // ============================== Video Sorting ==============================

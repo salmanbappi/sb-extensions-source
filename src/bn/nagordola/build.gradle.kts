@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "Nagordola"
-    className = "Nagordola"
     versionCode = 1034
     contentWarning = ContentWarning.SAFE
     libVersion = "16"

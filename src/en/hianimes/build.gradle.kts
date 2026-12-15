@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "Hianimes"
-    className = "Hianimes"
     versionCode = 5
     contentWarning = ContentWarning.SAFE
     libVersion = "16"

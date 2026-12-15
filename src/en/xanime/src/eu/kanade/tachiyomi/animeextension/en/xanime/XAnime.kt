@@ -17,6 +17,7 @@ import eu.kanade.tachiyomi.animeextension.en.xanime.Filters.TYPE_MAP
 import eu.kanade.tachiyomi.animeextension.en.xanime.Filters.TypeFilter
 import eu.kanade.tachiyomi.animeextension.en.xanime.Filters.YearFromFilter
 import eu.kanade.tachiyomi.animeextension.en.xanime.Filters.YearToFilter
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -27,21 +28,33 @@ import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import keiyoushi.network.rateLimit
-import keiyoushi.utils.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.firstInstanceOrNull
+import keiyoushi.utils.getPreferencesLazy
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import uy.kohesive.injekt.injectLazy
 
 @keiyoushi.annotation.Source
-abstract class XAnime : Source() {
+abstract class XAnime :
+    AniSource(),
+    ConfigurableAnimeSource {
     override val supportsLatest = true
+    override val hasRelatedAnime = true
+    override val relatedAnimeBySearch = false
+
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
 
     private val cryptoClient by lazy {
         client.newBuilder()
@@ -85,7 +98,7 @@ abstract class XAnime : Source() {
             if (id.isBlank()) return AnimesPage(emptyList(), false)
             val anime = SAnime.create().apply { this.url = id }
             return runCatching {
-                val details = getAnimeDetails(anime)
+                val details = fetchAnimeUpdate(anime, emptyList(), fetchDetails = true, fetchEpisodes = false).anime
                 if (details.title.isBlank()) throw Exception("Anime not found")
                 listOf(details)
             }.getOrElse { emptyList() }
@@ -157,12 +170,48 @@ abstract class XAnime : Source() {
         ),
     )
 
-    // =========================== Anime Details ============================
+    // =================== Anime Details & Episodes =========================
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val node = api.getAnimeDetails(anime.url) ?: throw Exception("Anime not found")
-        rememberSlug(anime.url, node.slug)
-        return node.toSAnimeDetails(baseUrl)
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = coroutineScope {
+        val detailsDeferred = if (fetchDetails) {
+            async {
+                val node = api.getAnimeDetails(anime.url) ?: throw Exception("Anime not found")
+                rememberSlug(anime.url, node.slug)
+                node.toSAnimeDetails(baseUrl)
+            }
+        } else {
+            null
+        }
+
+        val episodesDeferred = if (fetchEpisodes) {
+            async {
+                val firstPage = api.getEpisodes(anime.url, 1).episodesData ?: return@async emptyList()
+                val pages = firstPage.paging?.pages ?: 1
+                val semaphore = Semaphore(4)
+
+                val remainingPages = (2..pages)
+                    .map { page ->
+                        async { semaphore.withPermit { api.getEpisodes(anime.url, page).episodesData?.items } }
+                    }
+                    .awaitAll()
+                    .filterNotNull()
+
+                (listOf(firstPage.items) + remainingPages)
+                    .flatten()
+                    .distinctBy { it.epId }
+                    .map { item -> item.toSEpisode().also { rememberEpSlug(item.epId, item.epSlug) } }
+                    .sortedByDescending { it.episode_number }
+            }
+        } else {
+            null
+        }
+
+        SAnimeUpdate(detailsDeferred?.await(), episodesDeferred?.await())
     }
 
     override fun getAnimeUrl(anime: SAnime): String {
@@ -172,41 +221,19 @@ abstract class XAnime : Source() {
 
     // ============================== Related Anime ==============================
 
-    override val disableRelatedAnimesBySearch = true
-
-    override suspend fun fetchRelatedAnimeList(anime: SAnime): List<SAnime> {
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
         val res = api.getRelatedAnime(anime.url)
         val node = res.node ?: return emptyList()
         val currentId = node.data?.aniId
 
-        return buildList {
+        val related = buildList {
             node.relations.forEach { rel ->
                 val aniId = rel.aniId?.takeIf { it.isNotBlank() } ?: return@forEach
                 if (aniId == currentId || any { it.url == aniId }) return@forEach
                 add(rel.toSAnime(aniId, baseUrl))
             }
         }
-    }
-
-    // ============================== Episodes ==============================
-
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> = coroutineScope {
-        val firstPage = api.getEpisodes(anime.url, 1).episodesData ?: return@coroutineScope emptyList()
-        val pages = firstPage.paging?.pages ?: 1
-        val semaphore = Semaphore(4)
-
-        val remainingPages = (2..pages)
-            .map { page ->
-                async { semaphore.withPermit { api.getEpisodes(anime.url, page).episodesData?.items } }
-            }
-            .awaitAll()
-            .filterNotNull()
-
-        (listOf(firstPage.items) + remainingPages)
-            .flatten()
-            .distinctBy { it.epId }
-            .map { item -> item.toSEpisode().also { rememberEpSlug(item.epId, item.epSlug) } }
-            .sortedByDescending { it.episode_number }
+        return if (related.isEmpty()) emptyList() else listOf(Related("Related", related))
     }
 
     override fun getEpisodeUrl(episode: SEpisode): String {
@@ -219,7 +246,7 @@ abstract class XAnime : Source() {
 
     // =========================== Hosters & Videos ==========================
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val epId = episode.url.substringAfter("/")
         val res = api.getVideoUrl(epId)
         val sources = res.videoUrlData?.data?.sourcesList ?: return emptyList()
@@ -273,15 +300,11 @@ abstract class XAnime : Source() {
             }
         }
 
-        return hosterList
-    }
-
-    override fun List<Hoster>.sortHosters(): List<Hoster> {
         val preferredType = preferences.getString(PREF_TYPE_KEY, PREF_TYPE_DEFAULT) ?: PREF_TYPE_DEFAULT
-        return sortedByDescending { it.hosterName.startsWith(preferredType, ignoreCase = true) }
+        return hosterList.sortedByDescending { it.hosterName.startsWith(preferredType, ignoreCase = true) }
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val hosterData = runCatching { json.decodeFromString<HosterData>(hoster.internalData) }.getOrNull()
         val streamUrl = hosterData?.url ?: hoster.hosterUrl
         if (streamUrl.isBlank()) return emptyList()

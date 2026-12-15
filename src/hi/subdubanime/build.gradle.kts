@@ -6,14 +6,15 @@ plugins {
 
 yuzono {
     name = "SubDubAnime"
-    className = "Subdubanime"
-    versionCode = 7
+    versionCode = 8
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "hi"
-        baseUrl = "https://blakiteapi.xyz"
+        baseUrl {
+            custom("https://blakiteapi.xyz")
+        }
     }
 }
 

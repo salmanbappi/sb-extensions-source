@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "Cineplexbd"
-    className = "CineplexBD"
     versionCode = 1069
     contentWarning = ContentWarning.SAFE
     libVersion = "16"

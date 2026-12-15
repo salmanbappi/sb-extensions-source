@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "Mango Live TV"
-    className = "MangoLiveTV"
     versionCode = 6
     contentWarning = ContentWarning.SAFE
     libVersion = "16"

@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "BDIX Live TV"
-    className = "BDIXLiveTV"
     versionCode = 6
     contentWarning = ContentWarning.SAFE
     libVersion = "16"

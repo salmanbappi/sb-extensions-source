@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "Roar zone tv"
-    className = "RoarZoneTV"
     versionCode = 6
     contentWarning = ContentWarning.SAFE
     libVersion = "16"

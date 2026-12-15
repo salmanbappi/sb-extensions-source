@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.animeextension.en.zanora
 
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.m3u8server.M3u8Integration
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -15,24 +16,34 @@ import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.network.GET
 import extensions.utils.asJsoup
-import keiyoushi.utils.Source
+import keiyoushi.annotation.Source
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
+import keiyoushi.utils.getPreferencesLazy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.Request
 import okhttp3.Response
+import uy.kohesive.injekt.injectLazy
 
-class Zanora : Source() {
-
-    override val name = "Zanora"
-
-    override val baseUrl = "https://zanora.lol"
-
-    override val lang = "en"
+@Source
+abstract class Zanora :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
+    override val hasRelatedAnime = true
+
+    private val preferences by getPreferencesLazy()
+    private val json: Json by injectLazy()
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
@@ -54,52 +65,50 @@ class Zanora : Source() {
 
     // ============================== Popular ===============================
 
-    override suspend fun getPopularAnime(page: Int): AnimesPage {
-        val response = client.newCall(GET("$baseUrl/most-popular?page=$page", headers)).execute()
-        return parseAnimeListPage(response)
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(GET("$baseUrl/most-popular?page=$page", headers)).execute().use(::parseAnimeListPage)
     }
 
     // ============================== Latest ================================
 
-    override suspend fun getLatestUpdates(page: Int): AnimesPage {
-        val response = client.newCall(GET("$baseUrl/home?page=$page", headers)).execute()
-        return parseAnimeListPage(response)
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(GET("$baseUrl/home?page=$page", headers)).execute().use(::parseAnimeListPage)
     }
 
     // =============================== Search ===============================
 
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = if (query.isNotBlank()) {
-        val response = client.newCall(GET("$baseUrl/search?keyword=$query&page=$page", headers)).execute()
-        parseAnimeListPage(response)
-    } else {
-        val urlBuilder = "$baseUrl/filter".toHttpUrl().newBuilder()
-        filters.forEach { filter ->
-            when (filter) {
-                is Filters.TypeFilter -> if (!filter.isDefault()) urlBuilder.addQueryParameter("type", filter.toUriPart())
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
+        if (query.isNotBlank()) {
+            client.newCall(GET("$baseUrl/search?keyword=$query&page=$page", headers)).execute().use(::parseAnimeListPage)
+        } else {
+            val urlBuilder = "$baseUrl/filter".toHttpUrl().newBuilder()
+            filters.forEach { filter ->
+                when (filter) {
+                    is Filters.TypeFilter -> if (!filter.isDefault()) urlBuilder.addQueryParameter("type", filter.toUriPart())
 
-                is Filters.StatusFilter -> if (!filter.isDefault()) urlBuilder.addQueryParameter("status", filter.toUriPart())
+                    is Filters.StatusFilter -> if (!filter.isDefault()) urlBuilder.addQueryParameter("status", filter.toUriPart())
 
-                is Filters.RatedFilter -> if (!filter.isDefault()) urlBuilder.addQueryParameter("rated", filter.toUriPart())
+                    is Filters.RatedFilter -> if (!filter.isDefault()) urlBuilder.addQueryParameter("rated", filter.toUriPart())
 
-                is Filters.SeasonFilter -> if (!filter.isDefault()) urlBuilder.addQueryParameter("season", filter.toUriPart())
+                    is Filters.SeasonFilter -> if (!filter.isDefault()) urlBuilder.addQueryParameter("season", filter.toUriPart())
 
-                is Filters.LanguageFilter -> if (!filter.isDefault()) urlBuilder.addQueryParameter("language", filter.toUriPart())
+                    is Filters.LanguageFilter -> if (!filter.isDefault()) urlBuilder.addQueryParameter("language", filter.toUriPart())
 
-                is Filters.SortFilter -> if (!filter.isDefault()) urlBuilder.addQueryParameter("sort", filter.toUriPart())
+                    is Filters.SortFilter -> if (!filter.isDefault()) urlBuilder.addQueryParameter("sort", filter.toUriPart())
 
-                is Filters.GenreFilter -> {
-                    val selectedGenres = filter.toQueries()
-                    if (selectedGenres.isNotEmpty()) {
-                        urlBuilder.addQueryParameter("genre", selectedGenres.joinToString(","))
+                    is Filters.GenreFilter -> {
+                        val selectedGenres = filter.toQueries()
+                        if (selectedGenres.isNotEmpty()) {
+                            urlBuilder.addQueryParameter("genre", selectedGenres.joinToString(","))
+                        }
                     }
-                }
 
-                else -> {}
+                    else -> {}
+                }
             }
+            urlBuilder.addQueryParameter("page", page.toString())
+            client.newCall(GET(urlBuilder.build(), headers)).execute().use(::parseAnimeListPage)
         }
-        urlBuilder.addQueryParameter("page", page.toString())
-        val response = client.newCall(GET(urlBuilder.build(), headers)).execute()
-        parseAnimeListPage(response)
     }
 
     override fun getFilterList() = AnimeFilterList(
@@ -152,47 +161,7 @@ class Zanora : Source() {
         return AnimesPage(animeList, hasNextPage)
     }
 
-    // =========================== Anime Details ============================
-
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val response = client.newCall(GET("$baseUrl${anime.url}", headers)).execute()
-        val doc = response.asJsoup()
-
-        val synopsis = doc.selectFirst("div.anid-info div.text, div.film-description div.text, div.description")?.text()?.trim().orEmpty()
-        val genres = doc.select("div.anid-info a[href*=/genre/], div.genres a").joinToString { it.text().trim() }
-
-        val statusText = doc.select("div.anid-info:contains(Status), div.film-stats:contains(Status), div.fd-infor").text()
-        val animeStatus = when {
-            statusText.contains("Currently Airing", ignoreCase = true) || statusText.contains("Airing", ignoreCase = true) -> SAnime.ONGOING
-            statusText.contains("Finished Airing", ignoreCase = true) || statusText.contains("Completed", ignoreCase = true) -> SAnime.COMPLETED
-            else -> SAnime.UNKNOWN
-        }
-
-        val studio = doc.select("div.anid-info:contains(Studios) a, div.anid-info:contains(Studio) a").text().trim()
-        val imgEl = doc.selectFirst("div.film-poster img, div.anid-poster img")
-        val thumbnail = imgEl?.attr("abs:data-src")?.ifBlank { null }
-            ?: imgEl?.attr("data-src")?.ifBlank { null }
-            ?: imgEl?.attr("abs:src")?.ifBlank { null }
-            ?: imgEl?.attr("src")?.ifBlank { null }
-            ?: anime.thumbnail_url
-
-        return SAnime.create().apply {
-            title = anime.title
-            thumbnail_url = thumbnail
-            genre = genres.ifBlank { null }
-            author = studio.ifBlank { null }
-            status = animeStatus
-            initialized = true
-
-            description = buildString {
-                if (synopsis.isNotBlank()) append(synopsis)
-                if (statusText.isNotBlank()) append("\n\n").append(statusText)
-                if (studio.isNotBlank()) append("\nStudio: ").append(studio)
-            }.trim()
-        }
-    }
-
-    // ============================== Episodes ==============================
+    // ==================== Anime Details & Episodes ========================
 
     @Serializable
     private data class EpisodeResponseDto(
@@ -200,35 +169,89 @@ class Zanora : Source() {
         val html: String = "",
     )
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val movieId = anime.url.substringAfterLast("/").substringBefore("?")
-        if (movieId.isBlank()) return emptyList()
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = withContext(Dispatchers.IO) {
+        coroutineScope {
+            val detailsDeferred = if (fetchDetails) {
+                async {
+                    val doc = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().use { it.asJsoup() }
+                    val synopsis = doc.selectFirst("div.anid-info div.text, div.film-description div.text, div.description")?.text()?.trim().orEmpty()
+                    val genres = doc.select("div.anid-info a[href*=/genre/], div.genres a").joinToString { it.text().trim() }
 
-        val epListUrl = "$baseUrl/ajax/v2/episode/list/$movieId"
-        val req = GET(epListUrl, ajaxHeaders("$baseUrl/watch/$movieId"))
-        val response = client.newCall(req).execute().body.string()
+                    val statusText = doc.select("div.anid-info:contains(Status), div.film-stats:contains(Status), div.fd-infor").text()
+                    val animeStatus = when {
+                        statusText.contains("Currently Airing", ignoreCase = true) || statusText.contains("Airing", ignoreCase = true) -> SAnime.ONGOING
+                        statusText.contains("Finished Airing", ignoreCase = true) || statusText.contains("Completed", ignoreCase = true) -> SAnime.COMPLETED
+                        else -> SAnime.UNKNOWN
+                    }
 
-        val dto = runCatching {
-            json.decodeFromString<EpisodeResponseDto>(response)
-        }.getOrNull() ?: return emptyList()
+                    val studio = doc.select("div.anid-info:contains(Studios) a, div.anid-info:contains(Studio) a").text().trim()
+                    val imgEl = doc.selectFirst("div.film-poster img, div.anid-poster img")
+                    val thumbnail = imgEl?.attr("abs:data-src")?.ifBlank { null }
+                        ?: imgEl?.attr("data-src")?.ifBlank { null }
+                        ?: imgEl?.attr("abs:src")?.ifBlank { null }
+                        ?: imgEl?.attr("src")?.ifBlank { null }
+                        ?: anime.thumbnail_url
 
-        if (!dto.status || dto.html.isBlank()) return emptyList()
-
-        val doc = org.jsoup.Jsoup.parse(dto.html)
-        val epElements = doc.select("a.ep-item")
-
-        return epElements.mapIndexed { index, element ->
-            val epId = element.attr("data-id")
-            val epNumStr = element.attr("data-number")
-            val epName = element.attr("title").ifBlank { element.text().trim() }
-            val epNum = epNumStr.toFloatOrNull() ?: (index + 1).toFloat()
-
-            SEpisode.create().apply {
-                name = "Episode $epNumStr: $epName".removeSuffix(":")
-                episode_number = epNum
-                setUrlWithoutDomain("/watch/$movieId?ep=$epId")
+                    SAnime.create().apply {
+                        url = anime.url
+                        title = anime.title
+                        thumbnail_url = thumbnail
+                        genre = genres.ifBlank { null }
+                        author = studio.ifBlank { null }
+                        status = animeStatus
+                        description = buildString {
+                            if (synopsis.isNotBlank()) append(synopsis)
+                            if (statusText.isNotBlank()) append("\n\n").append(statusText)
+                            if (studio.isNotBlank()) append("\nStudio: ").append(studio)
+                        }.trim()
+                    }
+                }
+            } else {
+                null
             }
-        }.reversed()
+
+            val episodesDeferred = if (fetchEpisodes) {
+                async {
+                    val movieId = anime.url.substringAfterLast("/").substringBefore("?")
+                    if (movieId.isBlank()) return@async emptyList()
+
+                    val epListUrl = "$baseUrl/ajax/v2/episode/list/$movieId"
+                    val req = GET(epListUrl, ajaxHeaders("$baseUrl/watch/$movieId"))
+                    val body = client.newCall(req).execute().use { it.body.string() }
+
+                    val dto = runCatching {
+                        json.decodeFromString<EpisodeResponseDto>(body)
+                    }.getOrNull() ?: return@async emptyList()
+
+                    if (!dto.status || dto.html.isBlank()) return@async emptyList()
+
+                    val doc = org.jsoup.Jsoup.parse(dto.html)
+                    val epElements = doc.select("a.ep-item")
+
+                    epElements.mapIndexed { index, element ->
+                        val epId = element.attr("data-id")
+                        val epNumStr = element.attr("data-number")
+                        val epName = element.attr("title").ifBlank { element.text().trim() }
+                        val epNum = epNumStr.toFloatOrNull() ?: (index + 1).toFloat()
+
+                        SEpisode.create().apply {
+                            name = "Episode $epNumStr: $epName".removeSuffix(":")
+                            episode_number = epNum
+                            setUrlWithoutDomain("/watch/$movieId?ep=$epId")
+                        }
+                    }.reversed()
+                }
+            } else {
+                null
+            }
+
+            SAnimeUpdate(detailsDeferred?.await(), episodesDeferred?.await())
+        }
     }
 
     // ============================ Video Links =============================
@@ -254,20 +277,20 @@ class Zanora : Source() {
         val kind: String = "",
     )
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = withContext(Dispatchers.IO) {
         val animeId = episode.url.substringAfter("/watch/").substringBefore("?")
         val epId = episode.url.substringAfter("?ep=", "")
-        if (animeId.isBlank() || epId.isBlank()) return emptyList()
+        if (animeId.isBlank() || epId.isBlank()) return@withContext emptyList()
 
         val serversUrl = "$baseUrl/ajax/v2/episode/servers?episodeId=$animeId-$epId"
         val req = GET(serversUrl, ajaxHeaders("$baseUrl/watch/$animeId?ep=$epId"))
-        val response = client.newCall(req).execute().body.string()
+        val response = client.newCall(req).execute().use { it.body.string() }
 
         val dto = runCatching {
             json.decodeFromString<ServerResponseDto>(response)
-        }.getOrNull() ?: return emptyList()
+        }.getOrNull() ?: return@withContext emptyList()
 
-        if (!dto.status || dto.html.isBlank()) return emptyList()
+        if (!dto.status || dto.html.isBlank()) return@withContext emptyList()
 
         val doc = org.jsoup.Jsoup.parse(dto.html)
         val serverElements = doc.select("div.server-item")
@@ -300,15 +323,15 @@ class Zanora : Source() {
             )
         }
 
-        return sortHostersByPreference(hosters)
+        sortHostersByPreference(hosters)
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
         val parts = hoster.hosterUrl.split("|")
         val hostName = parts.getOrNull(0) ?: hoster.hosterName
-        val animeId = parts.getOrNull(1) ?: return emptyList()
-        val epId = parts.getOrNull(2) ?: return emptyList()
-        val payload = parts.getOrNull(3) ?: return emptyList()
+        val animeId = parts.getOrNull(1) ?: return@withContext emptyList()
+        val epId = parts.getOrNull(2) ?: return@withContext emptyList()
+        val payload = parts.getOrNull(3) ?: return@withContext emptyList()
 
         val serverPairs = payload.split(",").mapNotNull { p ->
             val subParts = p.split(":")
@@ -323,7 +346,7 @@ class Zanora : Source() {
 
             val sourceUrl = "$baseUrl/ajax/v2/episode/sources?id=$serverDataId"
             val srcReq = GET(sourceUrl, ajaxHeaders("$baseUrl/watch/$animeId?ep=$epId"))
-            val srcRespStr = runCatching { client.newCall(srcReq).execute().body.string() }.getOrNull() ?: return@forEach
+            val srcRespStr = runCatching { client.newCall(srcReq).execute().use { it.body.string() } }.getOrNull() ?: return@forEach
 
             val srcDto = runCatching { json.decodeFromString<SourceResponseDto>(srcRespStr) }.getOrNull() ?: return@forEach
             if (!srcDto.success || srcDto.link.isBlank()) return@forEach
@@ -339,7 +362,7 @@ class Zanora : Source() {
                     // Fallback: the embed page wraps an iframe — scrape that iframe for subtitle tracks
                     val embedPageHtml = runCatching {
                         val embedReq = GET(embedUrl, headers.newBuilder().set("Referer", "$baseUrl/").build())
-                        client.newCall(embedReq).execute().body.string()
+                        client.newCall(embedReq).execute().use { it.body.string() }
                     }.getOrNull() ?: ""
 
                     val iframeUrl = Regex("""<iframe[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
@@ -350,7 +373,7 @@ class Zanora : Source() {
                     val pageToScrape = if (!iframeUrl.isNullOrBlank()) {
                         runCatching {
                             val iframeReq = GET(iframeUrl, headers.newBuilder().set("Referer", embedUrl).build())
-                            client.newCall(iframeReq).execute().body.string()
+                            client.newCall(iframeReq).execute().use { it.body.string() }
                         }.getOrNull() ?: ""
                     } else {
                         embedPageHtml
@@ -402,7 +425,7 @@ class Zanora : Source() {
         val sorted = videos.sortVideos()
 
         // Pass Aika and Levi stream URLs through 127.0.0.1 NanoHTTPD proxy using fragment tag #.m3u8 to prevent CDN 404/500 errors
-        return if (hostName.equals("Aika", ignoreCase = true) || hostName.equals("Levi", ignoreCase = true)) {
+        if (hostName.equals("Aika", ignoreCase = true) || hostName.equals("Levi", ignoreCase = true)) {
             sorted.map { video ->
                 val proxyInputUrl = if (video.videoUrl.contains(".m3u8", ignoreCase = true)) {
                     video.videoUrl
@@ -437,12 +460,10 @@ class Zanora : Source() {
 
     // ============================ Recommendations =============================
 
-    override fun relatedAnimeListRequest(anime: SAnime): Request = GET("$baseUrl${anime.url}", headers)
-
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
-        val doc = response.asJsoup()
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = withContext(Dispatchers.IO) {
+        val doc = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().use { it.asJsoup() }
         val relatedElements = doc.select("div.film-related div.flw-item, div.related-anime a, div.flw-item")
-        return relatedElements.mapNotNull { el ->
+        val related = relatedElements.mapNotNull { el ->
             val linkEl = el.selectFirst("a.film-poster-ahref, a[href]") ?: el
             val titleEl = el.selectFirst("h3.film-name, div.film-name") ?: linkEl
             val rawHref = linkEl.attr("href")
@@ -465,6 +486,7 @@ class Zanora : Source() {
                 thumbnail_url = thumbnail
             }
         }.distinctBy { it.url }
+        if (related.isEmpty()) emptyList() else listOf(Related("Recommended", related))
     }
 
     // ============================== Settings ==============================

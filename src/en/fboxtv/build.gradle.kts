@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "FboxTV"
-    className = "Fboxtv"
     versionCode = 5
     contentWarning = ContentWarning.SAFE
     libVersion = "16"

@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "Fullraces"
-    className = "Fullraces"
     versionCode = 12
     contentWarning = ContentWarning.SAFE
     libVersion = "16"

@@ -6,8 +6,7 @@ plugins {
 
 yuzono {
     name = "Itachi"
-    className = "Itachi"
-    versionCode = 14
+    versionCode = 15
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

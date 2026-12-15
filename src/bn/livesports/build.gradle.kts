@@ -6,7 +6,6 @@ plugins {
 
 yuzono {
     name = "Live Sports"
-    className = "LiveSports"
     versionCode = 6
     contentWarning = ContentWarning.SAFE
     libVersion = "16"

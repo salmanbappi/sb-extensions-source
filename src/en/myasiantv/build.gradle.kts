@@ -6,12 +6,12 @@ plugins {
 
 yuzono {
     name = "Myasiantv"
-    className = "Myasiantv"
     versionCode = 11
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
+        name = "MyAsianTV"
         lang = "en"
         baseUrl {
             custom("https://myasiantv.com.lv")

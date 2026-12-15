@@ -1,9 +1,8 @@
 package eu.kanade.tachiyomi.animeextension.en.anikura
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.m3u8server.M3u8Integration
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -11,28 +10,28 @@ import eu.kanade.tachiyomi.animesource.model.FetchType
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
-import eu.kanade.tachiyomi.animesource.model.ThumbnailInfo
-import eu.kanade.tachiyomi.animesource.model.TileInfo
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.interceptor.rateLimit
-import extensions.utils.UrlUtils
 import extensions.utils.asJsoup
-import keiyoushi.annotation.AnimiruOnly
+import keiyoushi.annotation.Source
 import keiyoushi.network.get
+import keiyoushi.network.rateLimit
+import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
+import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.source.model.VideoThumbnails
-import keiyoushi.utils.Source
+import keiyoushi.utils.UrlUtils
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSwitchPreference
+import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMap
-import okhttp3.Headers
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.nodes.Document
@@ -42,9 +41,12 @@ import java.net.URLEncoder
 import java.util.Locale
 import kotlin.time.Duration.Companion.seconds
 
-class Anikura : Source() {
+@Source
+abstract class Anikura :
+    AniSource(),
+    ConfigurableAnimeSource {
 
-    override val name = "Anikura"
+    private val preferences by getPreferencesLazy()
 
     private val isTrialExpired: Boolean
         get() = System.currentTimeMillis() >= TRIAL_EXPIRATION_TIMESTAMP
@@ -52,15 +54,10 @@ class Anikura : Source() {
     override val baseUrl: String
         get() = if (isTrialExpired) EXPIRED_BASE_URL else MAIN_BASE_URL
 
-    override val lang = "en"
-
     override val supportsLatest = true
+    override val hasRelatedAnime = true
 
-    override val client: OkHttpClient by lazy {
-        network.client.newBuilder()
-            .rateLimit(permits = 4, period = 1.seconds)
-            .build()
-    }
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 4, period = 1.seconds)
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .add("Referer", "$MAIN_BASE_URL/")
@@ -70,29 +67,29 @@ class Anikura : Source() {
     private val m3u8Integration by lazy { M3u8Integration(client) }
 
     // ============================== Popular ===============================
-    override suspend fun getPopularAnime(page: Int): AnimesPage {
-        if (isTrialExpired) return getTrialExpiredPage()
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        if (isTrialExpired) return@withContext getTrialExpiredPage()
 
-        val response = client.get("$baseUrl/browse?sort=popular&page=$page", headers)
-        return parseAnimeListPage(response.asJsoup(), page)
+        val doc = client.get("$baseUrl/browse?sort=popular&page=$page", headers).use { it.asJsoup() }
+        parseAnimeListPage(doc, page)
     }
 
     // ============================== Latest ================================
-    override suspend fun getLatestUpdates(page: Int): AnimesPage {
-        if (isTrialExpired) return getTrialExpiredPage()
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        if (isTrialExpired) return@withContext getTrialExpiredPage()
 
-        val response = client.get("$baseUrl/browse?sort=trending&page=$page", headers)
-        return parseAnimeListPage(response.asJsoup(), page)
+        val doc = client.get("$baseUrl/browse?sort=trending&page=$page", headers).use { it.asJsoup() }
+        parseAnimeListPage(doc, page)
     }
 
     // =============================== Search ===============================
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
-        if (isTrialExpired) return getTrialExpiredPage()
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
+        if (isTrialExpired) return@withContext getTrialExpiredPage()
 
         if (query.isNotBlank()) {
             val encodedQuery = URLEncoder.encode(query, "UTF-8")
-            val response = client.get("$baseUrl/search?q=$encodedQuery", headers)
-            return parseAnimeListPage(response.asJsoup(), page)
+            val doc = client.get("$baseUrl/search?q=$encodedQuery", headers).use { it.asJsoup() }
+            return@withContext parseAnimeListPage(doc, page)
         }
 
         val urlBuilder = "$baseUrl/browse".toHttpUrl().newBuilder().apply {
@@ -122,8 +119,8 @@ class Anikura : Source() {
             }
         }
 
-        val response = client.get(urlBuilder.build().toString(), headers)
-        return parseAnimeListPage(response.asJsoup(), page)
+        val doc = client.get(urlBuilder.build().toString(), headers).use { it.asJsoup() }
+        parseAnimeListPage(doc, page)
     }
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
@@ -180,77 +177,97 @@ class Anikura : Source() {
         return AnimesPage(listOf(expiredAnime), false)
     }
 
-    // =========================== Anime Details ============================
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
+    // ===================== Anime Details & Episodes =======================
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = withContext(Dispatchers.IO) {
         if (isTrialExpired || anime.url == "#trial-expired") {
-            return anime.apply {
-                title = "Trial Period Expired"
-                thumbnail_url = EXPIRED_BASE_URL
-                description = "The 5-day trial period has ended. The base URL is now set to $EXPIRED_BASE_URL"
-                status = SAnime.COMPLETED
-                initialized = true
+            val expiredAnime = if (fetchDetails) {
+                SAnime.create().apply {
+                    url = anime.url
+                    title = "Trial Period Expired"
+                    thumbnail_url = EXPIRED_BASE_URL
+                    description = "The 5-day trial period has ended. The base URL is now set to $EXPIRED_BASE_URL"
+                    status = SAnime.COMPLETED
+                }
+            } else {
+                null
             }
+            val expiredEpisodes = if (fetchEpisodes) emptyList<SEpisode>() else null
+            return@withContext SAnimeUpdate(expiredAnime, expiredEpisodes)
         }
 
-        val html = client.get("$baseUrl${anime.url}", headers).body.string()
-        val doc = org.jsoup.Jsoup.parse(html)
+        val html = client.get("$baseUrl${anime.url}", headers).use { it.body.string() }
 
-        val title = Regex("""<meta[^>]+property="og:title"[^>]+content="([^"]+)"""").find(html)?.groupValues?.get(1)
-            ?.let { Parser.unescapeEntities(it, false) }
-            ?: doc.selectFirst("h1 span.sr-only, h1")?.text()?.trim()
-            ?: anime.title
+        val updatedAnime = if (fetchDetails) {
+            val doc = org.jsoup.Jsoup.parse(html)
 
-        val poster = Regex("""\\\"poster\\\":\\\"([^\\\"]+)\\\"""").find(html)?.groupValues?.get(1)
-            ?: extractImageUrl(doc.selectFirst("img.poster-image, div.poster-frame img")?.attr("src"))
-            ?: anime.thumbnail_url
+            val title = Regex("""<meta[^>]+property="og:title"[^>]+content="([^"]+)"""").find(html)?.groupValues?.get(1)
+                ?.let { Parser.unescapeEntities(it, false) }
+                ?: doc.selectFirst("h1 span.sr-only, h1")?.text()?.trim()
+                ?: anime.title
 
-        val statusRaw = Regex("""\\\"status\\\":\\\"([^\\\"]+)\\\"""").find(html)?.groupValues?.get(1)
-            ?: doc.selectFirst("span.status")?.text()?.trim()
+            val poster = Regex("""\\\"poster\\\":\\\"([^\\\"]+)\\\"""").find(html)?.groupValues?.get(1)
+                ?: extractImageUrl(doc.selectFirst("img.poster-image, div.poster-frame img")?.attr("src"))
+                ?: anime.thumbnail_url
 
-        val genresRaw = Regex("""\\\"genres\\\":\[([^\]]+)\]""").find(html)?.groupValues?.get(1)
-            ?.replace(Regex("""[\\"]"""), "")
+            val statusRaw = Regex("""\\\"status\\\":\\\"([^\\\"]+)\\\"""").find(html)?.groupValues?.get(1)
+                ?: doc.selectFirst("span.status")?.text()?.trim()
 
-        val studiosRaw = Regex("""\\\"studios\\\":\[([^\]]+)\]""").find(html)?.groupValues?.get(1)
-            ?.replace(Regex("""[\\"]"""), "")
+            val genresRaw = Regex("""\\\"genres\\\":\[([^\]]+)\]""").find(html)?.groupValues?.get(1)
+                ?.replace(Regex("""[\\"]"""), "")
 
-        val score = Regex("""\\\"score\\\":\\\"([^\\\"]+)\\\"""").find(html)?.groupValues?.get(1)?.toDoubleOrNull()
+            val studiosRaw = Regex("""\\\"studios\\\":\[([^\]]+)\]""").find(html)?.groupValues?.get(1)
+                ?.replace(Regex("""[\\"]"""), "")
 
-        val descriptionRaw = extractDescription(html, doc)
+            val score = Regex("""\\\"score\\\":\\\"([^\\\"]+)\\\"""").find(html)?.groupValues?.get(1)?.toDoubleOrNull()
 
-        return anime.apply {
-            this.title = title
-            this.thumbnail_url = poster
-            this.genre = genresRaw?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.joinToString(", ")
-            this.author = studiosRaw?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.joinToString(", ")
-            this.status = when {
-                statusRaw == null -> SAnime.UNKNOWN
-                statusRaw.contains("Ongoing", ignoreCase = true) || statusRaw.contains("Airing", ignoreCase = true) || statusRaw.contains("RELEASING", ignoreCase = true) -> SAnime.ONGOING
-                statusRaw.contains("Finished", ignoreCase = true) || statusRaw.contains("COMPLETED", ignoreCase = true) -> SAnime.COMPLETED
-                else -> SAnime.UNKNOWN
+            val descriptionRaw = extractDescription(html, doc)
+
+            SAnime.create().apply {
+                url = anime.url
+                this.title = title
+                this.thumbnail_url = poster
+                this.genre = genresRaw?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.joinToString(", ")
+                this.author = studiosRaw?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.joinToString(", ")
+                this.status = when {
+                    statusRaw == null -> SAnime.UNKNOWN
+                    statusRaw.contains("Ongoing", ignoreCase = true) || statusRaw.contains("Airing", ignoreCase = true) || statusRaw.contains("RELEASING", ignoreCase = true) -> SAnime.ONGOING
+                    statusRaw.contains("Finished", ignoreCase = true) || statusRaw.contains("COMPLETED", ignoreCase = true) -> SAnime.COMPLETED
+                    else -> SAnime.UNKNOWN
+                }
+                this.description = buildString {
+                    if (score != null && score > 0.0) {
+                        append("★ %.1f / 10\n\n".format(Locale.US, score))
+                    }
+                    if (!descriptionRaw.isNullOrBlank()) {
+                        append(descriptionRaw)
+                    }
+                }.trim()
             }
-            this.description = buildString {
-                if (score != null && score > 0.0) {
-                    append("★ %.1f / 10\n\n".format(Locale.US, score))
-                }
-                if (!descriptionRaw.isNullOrBlank()) {
-                    append(descriptionRaw)
-                }
-            }.trim()
-            this.initialized = true
+        } else {
+            null
         }
+
+        val updatedEpisodes = if (fetchEpisodes) {
+            parseEpisodeList(html, anime)
+        } else {
+            null
+        }
+
+        SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
     // =========================== Related Anime ============================
-    override fun relatedAnimeListRequest(anime: SAnime): Request {
-        val url = if (isTrialExpired || anime.url == "#trial-expired") EXPIRED_BASE_URL else "$baseUrl${anime.url}"
-        return GET(url, headers)
-    }
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = withContext(Dispatchers.IO) {
+        if (isTrialExpired || anime.url == "#trial-expired") return@withContext emptyList()
 
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
-        if (isTrialExpired) return emptyList()
-
-        val html = response.body.string()
-        val currentPath = response.request.url.encodedPath
+        val (html, currentPath) = client.get("$baseUrl${anime.url}", headers).use { response ->
+            response.body.string() to response.request.url.encodedPath
+        }
         val seen = mutableSetOf(currentPath)
         val related = mutableListOf<SAnime>()
 
@@ -315,7 +332,7 @@ class Anikura : Source() {
             }
         }
 
-        return related
+        if (related.isEmpty()) emptyList() else listOf(Related("Related", related))
     }
 
     private fun extractEscapedJsonArray(html: String, keyMarker: String, fromIndex: Int = 0): JSONArray? {
@@ -358,12 +375,7 @@ class Anikura : Source() {
     }
 
     // ============================== Episodes ==============================
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        if (isTrialExpired || anime.url == "#trial-expired") {
-            return emptyList()
-        }
-
-        val html = client.get("$baseUrl${anime.url}", headers).body.string()
+    private fun parseEpisodeList(html: String, anime: SAnime): List<SEpisode> {
 
         val matches = Regex("""\\\"id\\\":(\d+),\\\"number\\\":(\d+),\\\"title\\\":\\\"([^\\\"]*)\\\"""").findAll(html)
         val epTitles = mutableMapOf<Int, String>()
@@ -466,10 +478,10 @@ class Anikura : Source() {
     }
 
     // ============================ Video Links =============================
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
-        if (isTrialExpired) return emptyList()
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = withContext(Dispatchers.IO) {
+        if (isTrialExpired) return@withContext emptyList()
 
-        val animeId = Regex("""/anime/(\d+)""").find(episode.url)?.groupValues?.get(1) ?: return emptyList()
+        val animeId = Regex("""/anime/(\d+)""").find(episode.url)?.groupValues?.get(1) ?: return@withContext emptyList()
         val epNum = Regex("""#ep=(\d+)""").find(episode.url)?.groupValues?.get(1) ?: "1"
         val animeSlug = episode.url.substringAfter("/anime/$animeId/").substringBefore("#").ifBlank { "stream" }
 
@@ -480,8 +492,7 @@ class Anikura : Source() {
                 .set("Referer", "$MAIN_BASE_URL/watch/$animeId/$animeSlug?ep=$epNum&lang=$lang")
                 .build()
 
-            val res = client.get(apiUrl, streamReqHeaders)
-            val body = res.body.string()
+            val body = client.get(apiUrl, streamReqHeaders).use { it.body.string() }
             val json = JSONObject(body)
             val streams = json.optJSONArray("streams") ?: return@parallelCatchingFlatMap emptyList()
             buildList {
@@ -514,10 +525,10 @@ class Anikura : Source() {
         }
 
         val prefServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT) ?: PREF_SERVER_DEFAULT
-        return hosters.sortedByDescending { it.hosterName.contains(prefServer, ignoreCase = true) }
+        hosters.sortedByDescending { it.hosterName.contains(prefServer, ignoreCase = true) }
     }
 
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         if (isTrialExpired) return emptyList()
 
         val hosterData = try {
@@ -628,29 +639,12 @@ class Anikura : Source() {
     }
 
     // ============================ Seek Previews ===========================
-    @Volatile
-    private var imageTileHeaders = emptyMap<String, Headers>()
-
-    @OptIn(AnimiruOnly::class)
-    override suspend fun getVideoThumbnails(video: Video): ThumbnailInfo? {
+    override suspend fun fetchVideoThumbnails(video: Video): VideoThumbnails? = withContext(Dispatchers.IO) {
         val internal = video.internalData
-        if (!internal.startsWith(THUMBNAILS_PREFIX)) return null
-        val vttUrl = internal.removePrefix(THUMBNAILS_PREFIX).toHttpUrlOrNull() ?: return null
+        if (!internal.startsWith(THUMBNAILS_PREFIX)) return@withContext null
+        val vttUrl = internal.removePrefix(THUMBNAILS_PREFIX).toHttpUrlOrNull() ?: return@withContext null
         val vttHeaders = headersBuilder().set("Referer", "$MAIN_BASE_URL/").build()
-        val thumbnails = VideoThumbnails.fromVtt(network.client.get(vttUrl, vttHeaders)) ?: return null
-        imageTileHeaders = thumbnails.headers?.let { tileHeaders ->
-            thumbnails.imageUrls.associateWith { tileHeaders }
-        }.orEmpty()
-        return ThumbnailInfo(
-            tileInfo = thumbnails.tiles.map { TileInfo(it.imageIndex, it.timeMs, it.x, it.y, it.width, it.height) },
-            imageTileUrls = thumbnails.imageUrls,
-        )
-    }
-
-    @OptIn(AnimiruOnly::class)
-    override suspend fun getImageTile(url: String): Bitmap? {
-        val tileHeaders = imageTileHeaders[url] ?: headers
-        return network.client.get(url, tileHeaders).use { BitmapFactory.decodeStream(it.body.byteStream()) }
+        network.client.get(vttUrl, vttHeaders).use { VideoThumbnails.fromVtt(it) }
     }
 
     override fun List<Video>.sortVideos(): List<Video> {
