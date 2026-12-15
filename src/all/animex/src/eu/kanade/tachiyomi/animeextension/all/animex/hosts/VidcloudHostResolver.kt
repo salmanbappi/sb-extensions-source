@@ -19,7 +19,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import java.io.ByteArrayOutputStream
 import java.math.BigInteger
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -280,7 +279,7 @@ private object VidcloudNativeResolver {
         }.array()
 
         val iv = ByteArray(12).also { random.nextBytes(it) }
-        val nonce = ByteByte16()
+        val nonce = randomBytes16()
         val nowWithOffset = System.currentTimeMillis() / 1000L + (serverTime - System.currentTimeMillis() / 1000L)
         val plaintext = ByteBuffer.allocate(1 + 8 + 8 + 16 + 2 + originBytes.size + challenge.size).apply {
             put(1.toByte())
@@ -347,7 +346,7 @@ private object VidcloudNativeResolver {
         emptyList()
     }
 
-    private fun ByteByte16(): ByteArray = ByteArray(16).also { random.nextBytes(it) }
+    private fun randomBytes16(): ByteArray = ByteArray(16).also { random.nextBytes(it) }
 
     private fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray =
         Mac.getInstance("HmacSHA256").run {
