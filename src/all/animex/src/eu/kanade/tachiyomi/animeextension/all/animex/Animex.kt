@@ -482,6 +482,35 @@ abstract class Animex :
         }
     }
 
+    private fun episodeListParseWithSlug(response: Response, slug: String, anime: SAnime? = null): List<SEpisode> {
+        if (!response.isSuccessful) {
+            response.close()
+            return emptyList()
+        }
+        val restEpisodes = json.decodeFromString<List<RestEpisode>>(response.body.string())
+
+        val animePath = anime?.url?.substringAfter("/anime/")?.substringBefore("?")
+        val titleSlug = animePath?.substringBeforeLast("-") ?: slug.substringBeforeLast("-")
+        val anilistId = animePath?.substringAfterLast("-") ?: ""
+
+        return restEpisodes.map { episode ->
+            val num = episode.number ?: 0f
+            SEpisode.create().apply {
+                val numStr = if (num % 1f == 0f) num.toInt().toString() else num.toString()
+                name = "Episode $numStr${episode.titles?.en?.let { ": $it" } ?: ""}"
+                episode_number = num
+                preview_url = episode.img?.takeIf { it.isNotBlank() }
+                summary = episode.description?.takeIf { it.isNotBlank() }
+                fillermark = episode.isFiller == true
+                url = if (anilistId.isNotEmpty()) {
+                    "/watch/$titleSlug-$anilistId-episode-$numStr?id=$slug"
+                } else {
+                    "/watch/$slug/$numStr"
+                }
+            }
+        }.sortedByDescending { it.episode_number }
+    }
+
     // ============================== 2-TIER HOSTER LIST ==============================
 
     private class ServerHolder(

@@ -51,11 +51,11 @@ abstract class TwoDHive :
     // ============================== Popular ==============================
     override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         client.newCall(GET("$baseUrl/?list=top&page=$page#anime-list", headers)).execute().use {
-            popularAnimeParse(it)
+            parsePopularResponse(it)
         }
     }
 
-    private fun popularAnimeParse(response: Response): AnimesPage {
+    private fun parsePopularResponse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animeList = document.select("a[href^=/anime?anime=], a[href*=/anime?anime=]")
             .distinctBy { it.attr("href") }
@@ -82,16 +82,16 @@ abstract class TwoDHive :
     // ============================== Latest ==============================
     override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         client.newCall(GET("$baseUrl/?list=latest&page=$page#anime-list", headers)).execute().use {
-            popularAnimeParse(it)
+            parsePopularResponse(it)
         }
     }
 
     // ============================== Search ==============================
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
-        client.newCall(searchAnimeRequest(page, query, filters)).execute().use { searchAnimeParse(it) }
+        client.newCall(buildSearchRequest(page, query, filters)).execute().use { parseSearchResponse(it) }
     }
 
-    private fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun buildSearchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         if (query.isNotBlank()) {
             val encodedQuery = URLEncoder.encode(query, "UTF-8")
             return GET("$baseUrl/api/search?q=$encodedQuery", headers)
@@ -117,7 +117,7 @@ abstract class TwoDHive :
         }
     }
 
-    private fun searchAnimeParse(response: Response): AnimesPage {
+    private fun parseSearchResponse(response: Response): AnimesPage {
         val contentType = response.header("Content-Type") ?: ""
         if (contentType.contains("application/json") || response.request.url.encodedPath.contains("/api/search")) {
             val searchDto = runCatching { response.parseAs<SearchResponseDto>() }.getOrNull()
@@ -136,7 +136,7 @@ abstract class TwoDHive :
             return AnimesPage(animeList, false)
         }
 
-        return popularAnimeParse(response)
+        return parsePopularResponse(response)
     }
 
     // ============================== Details & Episodes ==============================

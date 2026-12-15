@@ -25,6 +25,7 @@ import keiyoushi.utils.parallelCatchingFlatMapBlocking
 import keiyoushi.utils.parallelMapNotNullBlocking
 import keiyoushi.utils.parseAs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -158,17 +159,17 @@ abstract class AniLab :
 
     // ============================== Popular ===============================
 
-    private fun popularAnimeRequest(page: Int): Request = if (page == 1) {
+    private fun buildPopularRequest(page: Int): Request = if (page == 1) {
         GET("$baseUrl/home", headers)
     } else {
         GET("$baseUrl/category?id=1&page=$page", headers)
     }
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
-        client.newCall(popularAnimeRequest(page)).execute().use { popularAnimeParse(it) }
+        client.newCall(buildPopularRequest(page)).execute().use { parsePopularResponse(it) }
     }
 
-    private fun popularAnimeParse(response: Response): AnimesPage {
+    private fun parsePopularResponse(response: Response): AnimesPage {
         val requestUrl = response.request.url.toString()
         val posts = if (requestUrl.endsWith("/home")) {
             val homeData = response.parseAs<HomeResponseDto>()
@@ -187,13 +188,13 @@ abstract class AniLab :
 
     // ============================== Latest ================================
 
-    private fun latestUpdatesRequest(page: Int): Request = GET("$baseUrl/latest?page=$page", headers)
+    private fun buildLatestRequest(page: Int): Request = GET("$baseUrl/latest?page=$page", headers)
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
-        client.newCall(latestUpdatesRequest(page)).execute().use { latestUpdatesParse(it) }
+        client.newCall(buildLatestRequest(page)).execute().use { parseLatestResponse(it) }
     }
 
-    private fun latestUpdatesParse(response: Response): AnimesPage {
+    private fun parseLatestResponse(response: Response): AnimesPage {
         val data = response.parseAs<PostsResponseDto>()
         val posts = data.posts ?: emptyList()
         return parsePosts(posts, hasNextPage = posts.isNotEmpty())
@@ -201,7 +202,7 @@ abstract class AniLab :
 
     // =============================== Search ===============================
 
-    private fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun buildSearchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val categoryFilter = filters.filterIsInstance<Filters.CategoryFilter>().firstOrNull()
         return when {
             query.isNotBlank() -> {
@@ -219,7 +220,12 @@ abstract class AniLab :
         }
     }
 
-    override suspend fun getSearchAnime(page: Int, query: Int): AnimesPage = throw UnsupportedOperationException()
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
+        client.newCall(buildSearchRequest(page, query, filters)).execute().use { response ->
+            val posts = response.parseAs<PostsResponseDto>().posts ?: emptyList()
+            parsePosts(posts, hasNextPage = posts.isNotEmpty())
+        }
+    }
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
         Filters.CategoryFilter(),
@@ -227,10 +233,38 @@ abstract class AniLab :
 
     // =========================== Anime Details ============================
 
-    override suspend fun getAnimeDetails(anime: SAnime): SAnime {
-        val details = super.getAnimeDetails(anime)
-        details.initialized = true
+    override suspend fun fetchAnimeUpdate(
+        anime: SAnime,
+        episodes: List<SEpisode>,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
+    ): SAnimeUpdate = withContext(Dispatchers.IO) {
+        if (!fetchDetails && !fetchEpisodes) {
+            return@withContext SAnimeUpdate(anime, episodes)
+        }
 
+        val detailsDeferred = if (fetchDetails) {
+            async {
+                val details = client.newCall(buildDetailsRequest(anime)).execute().use { parseDetailsResponse(it) }
+                enrichDetails(details)
+            }
+        } else {
+            null
+        }
+
+        val episodesDeferred = if (fetchEpisodes) {
+            async { loadEpisodes(anime) }
+        } else {
+            null
+        }
+
+        SAnimeUpdate(
+            anime = detailsDeferred?.await() ?: anime,
+            episodes = episodesDeferred?.await() ?: episodes,
+        )
+    }
+
+    private suspend fun enrichDetails(details: SAnime): SAnime {
         val loadDescriptions = preferences.getBoolean(PREF_LOAD_DESCRIPTIONS_KEY, PREF_LOAD_DESCRIPTIONS_DEFAULT)
         if (loadDescriptions) {
             runCatching {
@@ -276,9 +310,9 @@ abstract class AniLab :
         return details
     }
 
-    override fun animeDetailsRequest(anime: SAnime): Request = GET("$baseUrl/post?id=${anime.url.toPostId()}", headers)
+    private fun buildDetailsRequest(anime: SAnime): Request = GET("$baseUrl/post?id=${anime.url.toPostId()}", headers)
 
-    override fun animeDetailsParse(response: Response): SAnime {
+    private fun parseDetailsResponse(response: Response): SAnime {
         val data = response.parseAs<PostDetailsDto>()
         val isMovie = data.type?.contains("movie", ignoreCase = true) == true
         val seasonsCount = data.seasons?.size?.let { if (it > 0) it + 1 else null }
@@ -310,9 +344,14 @@ abstract class AniLab :
 
     // =========================== Related Anime ============================
 
-    override fun relatedAnimeListRequest(anime: SAnime): Request = animeDetailsRequest(anime)
+    override val hasRelatedAnime = true
 
-    override fun relatedAnimeListParse(response: Response): List<SAnime> {
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = withContext(Dispatchers.IO) {
+        val animes = client.newCall(buildDetailsRequest(anime)).execute().use { parseRelatedAnime(it) }
+        if (animes.isEmpty()) emptyList() else listOf(Related("Related", animes))
+    }
+
+    private fun parseRelatedAnime(response: Response): List<SAnime> {
         val data = response.parseAs<PostDetailsDto>()
         val seen = mutableSetOf<Long>()
         data.id?.let { seen.add(it) }
@@ -337,9 +376,12 @@ abstract class AniLab :
 
     // ============================== Episodes ==============================
 
-    override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> {
-        val episodes = super.getEpisodeList(anime)
+    private suspend fun loadEpisodes(anime: SAnime): List<SEpisode> {
+        val episodes = client.newCall(buildEpisodeListRequest(anime)).execute().use { parseEpisodeListResponse(it) }
+        return enrichEpisodes(anime, episodes)
+    }
 
+    private suspend fun enrichEpisodes(anime: SAnime, episodes: List<SEpisode>): List<SEpisode> {
         val loadThumbnails = preferences.getBoolean(PREF_LOAD_THUMBNAILS_KEY, PREF_LOAD_THUMBNAILS_DEFAULT)
         val loadTitles = preferences.getBoolean(PREF_LOAD_TITLES_KEY, PREF_LOAD_TITLES_DEFAULT)
         val loadDescriptions = preferences.getBoolean(PREF_LOAD_DESCRIPTIONS_KEY, PREF_LOAD_DESCRIPTIONS_DEFAULT)
@@ -390,7 +432,7 @@ abstract class AniLab :
         }.getOrDefault(episodes)
     }
 
-    override fun episodeListRequest(anime: SAnime): Request {
+    private fun buildEpisodeListRequest(anime: SAnime): Request {
         val postId = anime.url.toPostId().toString()
         val body = FormBody.Builder()
             .add("id", postId)
@@ -399,7 +441,7 @@ abstract class AniLab :
         return Request.Builder().url("${KyotoInterceptor.PLAY_URL}/episodes").post(body).build()
     }
 
-    override fun episodeListParse(response: Response): List<SEpisode> {
+    private fun parseEpisodeListResponse(response: Response): List<SEpisode> {
         val postId = (response.request.body as? FormBody)?.let { form ->
             (0 until form.size).firstOrNull { form.name(it) == "id" }?.let { form.value(it) }
         }.orEmpty()
@@ -452,7 +494,7 @@ abstract class AniLab :
 
     // ============================== Hosters (2-Tier Folders) ==============================
 
-    override suspend fun getHosterList(episode: SEpisode): List<Hoster> {
+    override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val (postId, epId) = parseEpisodeUrl(episode.url)
         val servers = serverCache[episode.url]
             ?: serverCache["$postId#$epId"]

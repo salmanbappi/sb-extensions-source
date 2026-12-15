@@ -47,20 +47,20 @@ abstract class CineplexBD :
     private val json: Json by injectLazy()
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
-        client.newCall(GET("$baseUrl/search.php?q=&year[]=2026&year[]=2025&page=$page")).execute().use { popularAnimeParse(it) }
+        client.newCall(GET("$baseUrl/search.php?q=&year[]=2026&year[]=2025&page=$page")).execute().use { parsePopularResponse(it) }
     }
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
-        client.newCall(GET("$baseUrl/search.php?q=&page=$page")).execute().use { popularAnimeParse(it) }
+        client.newCall(GET("$baseUrl/search.php?q=&page=$page")).execute().use { parsePopularResponse(it) }
     }
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
-        client.newCall(searchAnimeRequest(page, query, filters)).execute().use { searchAnimeParse(it) }
+        client.newCall(buildSearchRequest(page, query, filters)).execute().use { parseSearchResponse(it) }
     }
 
-    private fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/search.php?q=&year[]=2026&year[]=2025&page=$page")
+    private fun buildPopularRequest(page: Int): Request = GET("$baseUrl/search.php?q=&year[]=2026&year[]=2025&page=$page")
 
-    private fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun buildSearchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val hasSearchFilter = filters.any {
             (it is YearFilter && it.state.any { y -> y.state }) ||
                 (it is GenreFilter && it.state.any { g -> g.state })
@@ -122,11 +122,11 @@ abstract class CineplexBD :
             }
         }
 
-        return popularAnimeRequest(page)
+        return buildPopularRequest(page)
     }
 
-    private fun popularAnimeParse(response: Response): AnimesPage {
-        val page = searchAnimeParse(response)
+    private fun parsePopularResponse(response: Response): AnimesPage {
+        val page = parseSearchResponse(response)
         val filtered = page.animes.filterNot {
             val title = it.title.lowercase()
             val genre = it.genre?.lowercase() ?: ""
@@ -136,7 +136,7 @@ abstract class CineplexBD :
         return AnimesPage(filtered, page.hasNextPage)
     }
 
-    private fun searchAnimeParse(response: Response): AnimesPage {
+    private fun parseSearchResponse(response: Response): AnimesPage {
         val doc = response.asJsoup()
         val animeList = mutableListOf<SAnime>()
 

@@ -22,7 +22,6 @@ import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.getPreferencesLazy
-import keiyoushi.utils.injectLazy
 import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parseAs
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +33,7 @@ import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import uy.kohesive.injekt.injectLazy
 import java.net.URLEncoder
 import java.net.UnknownHostException
 import kotlin.time.Duration.Companion.seconds
@@ -223,7 +223,7 @@ abstract class Anilight :
         }
 
         val episodesDeferred = if (fetchEpisodes) {
-            async {
+            async<List<SEpisode>> {
                 val dto = client.newCall(GET("$API_BASE/watch/$slug", headers)).execute().use {
                     it.parseAs<WatchResponseDto>(json)
                 }
@@ -325,7 +325,7 @@ abstract class Anilight :
             .takeIf { it in PROVIDER_VALUES } ?: PREF_SERVER_DEFAULT
         val excludedServers = preferences.getStringSet(PREF_EXCLUDE_KEY, emptySet())?.toSet().orEmpty()
 
-        return providerMap
+        providerMap
             .filterKeys { it !in excludedServers }
             .map { (providerId, types) ->
                 val displayName = if (providerId == MEG_PROVIDER) "AniLight" else providerId.replaceFirstChar { it.uppercase() }

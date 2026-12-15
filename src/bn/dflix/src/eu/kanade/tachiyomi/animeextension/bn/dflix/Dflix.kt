@@ -123,7 +123,7 @@ abstract class Dflix : AniSource() {
         } else {
             val url = Filters.getUrl(query, filters, page)
             client.newCall(GET(fixUrl(url), headers)).execute().use { response ->
-                popularAnimeParse(response)
+                parsePopularResponse(response)
             }
         }
     }
@@ -184,12 +184,12 @@ abstract class Dflix : AniSource() {
     }
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
-        client.newCall(GET("$baseUrl/m/recent/$page", headers)).execute().use { popularAnimeParse(it) }
+        client.newCall(GET("$baseUrl/m/recent/$page", headers)).execute().use { parsePopularResponse(it) }
     }
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage = getPopularAnime(page)
 
-    private fun popularAnimeParse(response: Response): AnimesPage {
+    private fun parsePopularResponse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animeList = document.select("div.card a.cfocus, a:has(div.fcard), a:has(div.card), div.moviesearchiteam a")
             .map { animeFromElement(it) }

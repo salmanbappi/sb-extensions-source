@@ -160,7 +160,7 @@ abstract class Nagordola :
     // ============================== Popular ===============================
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
-        client.newCall(searchAnimeRequest(page, "", getFilterList())).execute().use { searchAnimeParse(it) }
+        client.newCall(buildSearchRequest(page, "", getFilterList())).execute().use { parseSearchResponse(it) }
     }.also { enrichAnimes(it.animes) }
 
     // =============================== Latest ===============================
@@ -176,7 +176,7 @@ abstract class Nagordola :
         }
         val req = POST("$baseUrl/api/fs/list", headers, payload.toString().toRequestBody(JSON_MEDIA_TYPE))
         return withContext(Dispatchers.IO) {
-            client.newCall(req).execute().use { searchAnimeParse(it) }
+            client.newCall(req).execute().use { parseSearchResponse(it) }
         }.also { enrichAnimes(it.animes) }
     }
 
@@ -193,14 +193,14 @@ abstract class Nagordola :
             }
             POST("$baseUrl/api/fs/search", headers, payload.toString().toRequestBody(JSON_MEDIA_TYPE))
         } else {
-            searchAnimeRequest(page, query, filters)
+            buildSearchRequest(page, query, filters)
         }
         return withContext(Dispatchers.IO) {
-            client.newCall(request).execute().use { searchAnimeParse(it) }
+            client.newCall(request).execute().use { parseSearchResponse(it) }
         }.also { enrichAnimes(it.animes) }
     }
 
-    private fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun buildSearchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val filterPath = filters.filterIsInstance<CategoryFilter>().firstOrNull()?.let {
             categories[it.state].path
         } ?: "/movies/movies-english"
@@ -213,7 +213,7 @@ abstract class Nagordola :
         return POST("$baseUrl/api/fs/list", headers, payload.toString().toRequestBody(JSON_MEDIA_TYPE))
     }
 
-    private fun searchAnimeParse(response: Response): AnimesPage {
+    private fun parseSearchResponse(response: Response): AnimesPage {
         val body = response.body.string()
         if (response.request.url.encodedPath.endsWith("search")) {
             val res = json.decodeFromString<AListResponse<AListSearchResponse>>(body)

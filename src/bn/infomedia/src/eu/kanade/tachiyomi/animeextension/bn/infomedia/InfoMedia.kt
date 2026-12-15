@@ -43,23 +43,23 @@ abstract class InfoMedia : AniSource() {
     private val seriesRegex = Regex("""(.+)\s+S(\d+)E(\d+).*""", RegexOption.IGNORE_CASE)
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
-        client.newCall(popularAnimeRequest(page)).execute().use { popularAnimeParse(it) }
+        client.newCall(buildPopularRequest(page)).execute().use { parsePopularResponse(it) }
     }
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
-        client.newCall(latestUpdatesRequest(page)).execute().use { popularAnimeParse(it) }
+        client.newCall(buildLatestRequest(page)).execute().use { parsePopularResponse(it) }
     }
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
-        client.newCall(searchAnimeRequest(page, query, filters)).execute().use { popularAnimeParse(it) }
+        client.newCall(buildSearchRequest(page, query, filters)).execute().use { parsePopularResponse(it) }
     }
 
-    private fun popularAnimeRequest(page: Int): Request {
+    private fun buildPopularRequest(page: Int): Request {
         val pagePath = if (page == 1) "" else "page/$page/"
         return GET("$baseUrl$subDir/index.php/categories/movies/$pagePath?orderby=views&order=DESC")
     }
 
-    private fun popularAnimeParse(response: Response): AnimesPage {
+    private fun parsePopularResponse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val elements = document.select("div.post-item")
 
@@ -100,12 +100,12 @@ abstract class InfoMedia : AniSource() {
         return AnimesPage(animeList, hasNextPage)
     }
 
-    private fun latestUpdatesRequest(page: Int): Request {
+    private fun buildLatestRequest(page: Int): Request {
         val pagePath = if (page == 1) "" else "page/$page/"
         return GET("$baseUrl$subDir/index.php/categories/movies/$pagePath?orderby=date&order=DESC")
     }
 
-    private fun searchAnimeRequest(page: Int, query: String, filters: AnimeFilterList): Request {
+    private fun buildSearchRequest(page: Int, query: String, filters: AnimeFilterList): Request {
         val pagePath = if (page == 1) "" else "page/$page/"
         return if (query.isNotEmpty()) {
             GET("$baseUrl$subDir/index.php/$pagePath?s=${URLEncoder.encode(query, "UTF-8")}")

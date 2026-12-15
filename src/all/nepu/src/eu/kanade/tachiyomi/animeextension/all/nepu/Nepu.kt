@@ -126,7 +126,7 @@ abstract class Nepu :
 
     // ============================== Popular ===============================
 
-    private fun popularAnimeRequest(page: Int): Request {
+    private fun buildPopularRequest(page: Int): Request {
         val url = "$baseUrl/discovery".toHttpUrl().newBuilder().apply {
             addQueryParameter("filter", "null")
             addQueryParameter("page", page.toString())
@@ -135,7 +135,7 @@ abstract class Nepu :
     }
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
-        client.newCall(popularAnimeRequest(page)).execute().use { popularAnimeParse(it) }
+        client.newCall(buildPopularRequest(page)).execute().use { parsePopularResponse(it) }
     }
 
     private fun popularAnimeSelector(): String = ".list-movie, .list-episode"
@@ -155,7 +155,7 @@ abstract class Nepu :
 
     private fun popularAnimeNextPageSelector(): String? = "ul.pagination a.page-link:contains(Next)"
 
-    private fun popularAnimeParse(response: Response): AnimesPage {
+    private fun parsePopularResponse(response: Response): AnimesPage {
         val document = response.asJsoup()
         val animes = document.select(popularAnimeSelector()).map { popularAnimeFromElement(it) }
         val hasNextPage = document.selectFirst("ul.pagination a.page-link:contains(Next)") != null
@@ -164,7 +164,7 @@ abstract class Nepu :
 
     // =============================== Latest ===============================
 
-    private fun latestUpdatesRequest(page: Int): Request {
+    private fun buildLatestRequest(page: Int): Request {
         val filterJson = JSONObject().apply {
             put("sorting", "newest")
         }
@@ -176,7 +176,7 @@ abstract class Nepu :
     }
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
-        client.newCall(latestUpdatesRequest(page)).execute().use { popularAnimeParse(it) }
+        client.newCall(buildLatestRequest(page)).execute().use { parsePopularResponse(it) }
     }
 
     // =============================== Search ===============================
@@ -204,7 +204,7 @@ abstract class Nepu :
                 .build()
 
             val pageResults = withContext(Dispatchers.IO) {
-                client.newCall(searchRequest).execute().use { popularAnimeParse(it) }
+                client.newCall(searchRequest).execute().use { parsePopularResponse(it) }
             }
 
             val filteredList = pageResults.animes.sortedByDescending {
@@ -277,7 +277,7 @@ abstract class Nepu :
         }.build()
 
         return withContext(Dispatchers.IO) {
-            client.newCall(GET(url, headers)).execute().use { popularAnimeParse(it) }
+            client.newCall(GET(url, headers)).execute().use { parsePopularResponse(it) }
         }
     }
 

@@ -409,7 +409,7 @@ abstract class Pornhub :
                 null
             }
 
-            SAnimeUpdate(updatedAnime, updatedEpisodes)
+            SAnimeUpdate(updatedAnime ?: anime, updatedEpisodes ?: episodes)
         }
     }
 
