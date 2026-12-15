@@ -12,14 +12,14 @@ object Filters {
         fun isDefault() = state == 0
     }
 
-    class LanguageFilter :
+    class SortFilter :
         UriPartFilter(
-            "Language",
+            "Sort by",
             arrayOf(
-                Pair("All", ""),
-                Pair("German Dub (Ger)", "Ger"),
-                Pair("German Sub (GerSub)", "GerSub"),
-                Pair("English Sub (EngSub)", "EngSub"),
+                Pair("Popularity", "POPULARITY_DESC"),
+                Pair("Trending", "TRENDING_DESC"),
+                Pair("Average Score", "SCORE_DESC"),
+                Pair("Release Date", "START_DATE_DESC"),
             ),
         )
 
@@ -36,44 +36,28 @@ object Filters {
     }
 
     val GENRES = arrayOf(
-        "Abenteuer",
         "Action",
-        "Actiondrama",
-        "Actionkomödie",
-        "Alltagsdrama",
-        "Alltagsleben",
-        "Boys Love",
+        "Adventure",
+        "Comedy",
         "Drama",
         "Ecchi",
-        "EngSub",
-        "Erotik",
         "Fantasy",
-        "Fighting-Shounen",
-        "Ganbatte",
-        "Geistergeschichten",
-        "Ger",
-        "GerSub",
-        "Harem",
         "Horror",
-        "Komödie",
-        "Krimi",
-        "Liebesdrama",
-        "Magical Girl",
+        "Mahou Shoujo",
         "Mecha",
+        "Music",
         "Mystery",
-        "Nonsense-Komödie",
-        "Psychodrama",
-        "Romantische Komödie",
-        "Romanze",
-        "Scifi",
-        "Sport",
+        "Psychological",
+        "Romance",
+        "Sci-Fi",
+        "Slice of Life",
+        "Sports",
+        "Supernatural",
         "Thriller",
-        "Yuri",
-        "Übermäßige Gewaltdarstellung",
     )
 
     fun getFilterList(): AnimeFilterList = AnimeFilterList(
-        LanguageFilter(),
+        SortFilter(),
         YearFilter(),
         AnimeFilter.Separator(),
         GenreFilter(),
