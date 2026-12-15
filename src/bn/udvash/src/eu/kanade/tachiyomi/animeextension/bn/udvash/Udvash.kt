@@ -96,7 +96,7 @@ abstract class Udvash :
 
     // ============================== Popular ===============================
 
-    private fun popularAnimeRequest(page: Int): Request {
+    private fun buildPopularAnimeRequest(page: Int): Request {
         val courseUrl = preferences.getString(PREF_LAST_COURSE_URL, "")
         val url = if (courseUrl.isNullOrEmpty()) {
             val courses = getMyCourses()
@@ -114,7 +114,7 @@ abstract class Udvash :
         return GET("$baseUrl$url", headers)
     }
 
-    private fun popularAnimeParse(response: Response): AnimesPage {
+    private fun parsePopularAnimeResponse(response: Response): AnimesPage {
         val doc = Jsoup.parse(response.body.string())
         val items = doc.select("a[href*=subjectId=]").map { element ->
             SAnime.create().apply {
@@ -127,7 +127,7 @@ abstract class Udvash :
     }
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
-        client.newCall(popularAnimeRequest(page)).execute().use { popularAnimeParse(it) }
+        client.newCall(buildPopularAnimeRequest(page)).execute().use { parsePopularAnimeResponse(it) }
     }
 
     // =============================== Search ===============================

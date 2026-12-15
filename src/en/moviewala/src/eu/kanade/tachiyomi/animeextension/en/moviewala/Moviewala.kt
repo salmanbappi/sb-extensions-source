@@ -191,7 +191,7 @@ abstract class Moviewala :
                 }
             }
         } else {
-            null
+            anime
         }
 
         val updatedEpisodes = if (fetchEpisodes) {
@@ -239,7 +239,7 @@ abstract class Moviewala :
                 )
             }
         } else {
-            null
+            episodes
         }
 
         SAnimeUpdate(updatedAnime, updatedEpisodes)

@@ -407,7 +407,7 @@ abstract class CastleTv :
         return SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
-    private suspend fun fetchMovieDetails(movieId: String): MovieDetailsData? {
+    private suspend fun fetchMovieDetails(movieId: String): MovieDetails? {
         val securityKey = getSecurityKey() ?: return null
         val detailsUrl = "$baseUrl/film-api/v1.9.9/movie?channel=IndiaA&clientType=1&lang=en-US&movieId=$movieId&packageName=$clientPackage"
         val encryptedData = client.newCall(GET(detailsUrl)).execute().use { it.body.string() }
@@ -417,7 +417,7 @@ abstract class CastleTv :
         return decryptedJson.parseAs<MovieDetailsResponse>().data
     }
 
-    private fun parseAnimeDetails(anime: SAnime, details: MovieDetailsData): SAnime = SAnime.create().apply {
+    private fun parseAnimeDetails(anime: SAnime, details: MovieDetails): SAnime = SAnime.create().apply {
         url = anime.url
         title = details.title ?: anime.title
         thumbnail_url = details.coverVerticalImage ?: details.coverHorizontalImage ?: anime.thumbnail_url
@@ -432,7 +432,7 @@ abstract class CastleTv :
         artist = details.actors?.joinToString(", ") { p -> p.name ?: "" }
     }
 
-    private suspend fun parseEpisodeList(details: MovieDetailsData): List<SEpisode> {
+    private suspend fun parseEpisodeList(details: MovieDetails): List<SEpisode> {
         val securityKey = getSecurityKey() ?: return emptyList()
         val episodes = mutableListOf<SEpisode>()
 

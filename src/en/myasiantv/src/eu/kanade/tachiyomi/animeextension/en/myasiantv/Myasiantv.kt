@@ -184,7 +184,7 @@ abstract class Myasiantv :
                 }.trim()
             }
         } else {
-            null
+            anime
         }
 
         val updatedEpisodes = if (fetchEpisodes) {
@@ -220,7 +220,7 @@ abstract class Myasiantv :
                 }
             }.sortedByDescending { it.episode_number }
         } else {
-            null
+            episodes
         }
 
         SAnimeUpdate(updatedAnime, updatedEpisodes)
