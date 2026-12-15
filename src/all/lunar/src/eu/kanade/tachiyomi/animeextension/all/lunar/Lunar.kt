@@ -996,15 +996,22 @@ class Lunar : Source() {
                     val (op, arg) = prog[pIdx]
                     x = when (op) {
                         0 -> x xor arg
+
                         1 -> x - arg
+
                         2 -> {
                             val sh = (arg and 7).let { if (it == 0) 1 else it }
                             ((x and 0xFF) ushr sh) or ((x and 0xFF) shl (8 - sh))
                         }
+
                         3 -> ((x and 15) shl 4) or ((x and 0xFF) ushr 4)
+
                         4 -> x xor state
+
                         5 -> x xor ((idx * (1 or arg) + arg) and 0xFF)
+
                         6 -> x.inv()
+
                         else -> arg - x
                     } and 0xFF
                 }
@@ -1032,11 +1039,17 @@ class Lunar : Source() {
             if (c == '\\' && i + 1 < s.length) {
                 when (val next = s[i + 1]) {
                     '"' -> sb.append('"')
+
                     '\\' -> sb.append('\\')
+
                     '/' -> sb.append('/')
+
                     'n' -> sb.append('\n')
+
                     'r' -> sb.append('\r')
+
                     't' -> sb.append('\t')
+
                     'u' -> {
                         if (i + 5 < s.length) {
                             val hex = s.substring(i + 2, i + 6).toIntOrNull(16)
@@ -1048,6 +1061,7 @@ class Lunar : Source() {
                         }
                         sb.append(c).append(next)
                     }
+
                     else -> sb.append(next)
                 }
                 i += 2
@@ -1130,12 +1144,14 @@ class Lunar : Source() {
                                 videos.addAll(playlistUtils.extractFromHls(playerUrl, videoNameGen = { q -> dubPrefix + q }))
                                 videos.addAll(playlistUtils.extractFromHls(playerUrl, videoNameGen = { q -> subPrefix + q }))
                             }
+
                             else -> {
                                 videos.addAll(universalExtractor.videosFromUrl(playerUrl, headers, prefix = dubPrefix))
                                 videos.addAll(universalExtractor.videosFromUrl(playerUrl, headers, prefix = subPrefix))
                             }
                         }
                     }
+
                     "dub" -> {
                         val prefix = if (showProvider) "[Dub] [$serverName] " else "[Dub] "
                         when {
@@ -1143,6 +1159,7 @@ class Lunar : Source() {
                             else -> videos.addAll(universalExtractor.videosFromUrl(playerUrl, headers, prefix = prefix))
                         }
                     }
+
                     "hsub" -> {
                         val prefix = if (showProvider) "[HSub] [$serverName] " else "[HSub] "
                         when {
@@ -1150,6 +1167,7 @@ class Lunar : Source() {
                             else -> videos.addAll(universalExtractor.videosFromUrl(playerUrl, headers, prefix = prefix))
                         }
                     }
+
                     else -> {
                         val prefix = if (showProvider) "[Sub] [$serverName] " else "[Sub] "
                         when {
@@ -1562,23 +1580,33 @@ class Lunar : Source() {
 
         return when {
             rawHoster == "vidmoly" || uri.contains("vidmoly") -> vidMolyExtractor.videosFromUrl(uri, prefix = prefix)
+
             rawHoster == "voe" || uri.contains("voe.") -> voeExtractor.videosFromUrl(uri, prefix = prefix)
+
             rawHoster == "filemoon" || uri.contains("filemoon") -> filemoonExtractor.videosFromUrl(uri, prefix = prefix)
+
             rawHoster == "doodstream" || rawHoster == "dood" || uri.contains("dood") || uri.contains("ds2play") || uri.contains("bysezejataos") ->
                 doodExtractor.videosFromUrl(uri, quality = "${prefix}DoodStream")
+
             rawHoster == "streamtape" || uri.contains("streamtape") ->
                 streamTapeExtractor.videosFromUrl(uri, quality = "${prefix}StreamTape")
+
             rawHoster == "luluvdo" || rawHoster == "lulu" || uri.contains("luluvdo") ->
                 luluExtractor.videosFromUrl(uri, prefix = prefix)
+
             rawHoster == "streamwish" || uri.contains("streamwish") || uri.contains("wishembed") || uri.contains("swish") ->
                 streamWishExtractor.videosFromUrl(uri, prefix = prefix)
+
             rawHoster == "vidguard" || uri.contains("vidguard") || uri.contains("vgfplay") || uri.contains("vembed") ->
                 vidGuardExtractor.videosFromUrl(uri, prefix = prefix)
+
             rawHoster == "flixcloud" || rawHoster == "megacloud" || uri.contains("flixcloud") || uri.contains("megacloud") -> {
                 val flixVids = extractFlixCloud(uri, hosterDisplayName, lang, showProvider)
                 if (flixVids.isNotEmpty()) flixVids else universalExtractor.videosFromUrl(uri, headers, prefix = prefix)
             }
+
             uri.contains(".m3u8") -> playlistUtils.extractFromHls(uri, videoNameGen = { q -> prefix + q })
+
             else -> universalExtractor.videosFromUrl(uri, headers, prefix = prefix)
         }
     }
