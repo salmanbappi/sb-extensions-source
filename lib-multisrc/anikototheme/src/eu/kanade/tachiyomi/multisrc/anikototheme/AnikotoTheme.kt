@@ -296,10 +296,10 @@ abstract class AnikotoTheme(
         }
 
         val stripped = smartSearch.stripPhrase(query, smartSearchPhrase)
-        if (stripped.isBlank()) return searchAnimes(page, query, filters)
+        if (stripped.isBlank()) return searchAnimes(page, stripped, filters)
 
         val resolvedTitle = smartSearch.getCachedTitle(stripped, page) ?: when (
-            val resolved = smartSearch.resolve(stripped, smartSearchEngine, geminiApiKey, geminiModel)
+            val resolved = smartSearch.resolve(stripped, smartSearchEngineChoice, geminiApiKey, geminiModel)
         ) {
             is SmartSearch.ResolveResult.Success -> {
                 smartSearch.cacheTitle(stripped, resolved.title)
@@ -315,7 +315,7 @@ abstract class AnikotoTheme(
                     if (copyToClipboard(payload)) message += " (response copied to clipboard)"
                 }
                 showToast(message)
-                return searchAnimes(page, query, filters)
+                return searchAnimes(page, stripped, filters)
             }
         }
 
@@ -326,7 +326,12 @@ abstract class AnikotoTheme(
                 .take(3)
                 .joinToString(" ")
             if (shortTitle.isNotEmpty() && shortTitle != resolvedTitle) {
-                results = searchAnimes(page, shortTitle, filters)
+                val retried = searchAnimes(page, shortTitle, filters)
+                if (retried.animes.isNotEmpty()) {
+                    // Keep pagination on the title that actually returns results
+                    smartSearch.cacheTitle(stripped, shortTitle)
+                    results = retried
+                }
             }
         }
         return results
@@ -545,17 +550,21 @@ abstract class AnikotoTheme(
             if (metadata.isEmpty()) return episodes
 
             episodes.map { episode ->
-                val meta = metadata[episode.episode_number.toInt()] ?: return@map episode
+                val number = episode.episode_number
+                // MAL keys episodes by whole number: a fractional episode would take its neighbour's data
+                if (number % 1f != 0f) return@map episode
+                val meta = metadata[number.toInt()] ?: return@map episode
                 episode.apply {
                     if (loadThumbnails && !meta.thumbnailUrl.isNullOrEmpty()) preview_url = meta.thumbnailUrl
                     if (loadDescriptions && !meta.description.isNullOrEmpty()) summary = meta.description
-                    if (loadTitles && !meta.title.isNullOrBlank()) {
-                        val number = episode_number
-                        val shown = if (number % 1f == 0f) "${number.toInt()}" else "$number"
-                        name = "Episode $shown: ${meta.title}"
+                    // The site's own title wins over the external one
+                    if (loadTitles && !meta.title.isNullOrBlank() && !name.contains(':')) {
+                        name = "Episode ${number.toInt()}: ${meta.title}"
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             episodes
         }
@@ -739,9 +748,11 @@ abstract class AnikotoTheme(
         val sortType = buildTypeFallbackChain(prefType)
 
         return sortedWith(
-            compareByDescending<Hoster> { hoster ->
+            compareBy<Hoster> { hoster ->
                 val types = hoster.internalData.substringBefore(INTERNAL_DATA_SEPARATOR).split(',')
-                sortType.any { preferred -> types.any { it.equals(preferred, ignoreCase = true) } }
+                sortType.withIndex()
+                    .firstOrNull { (_, preferred) -> types.any { it.equals(preferred, ignoreCase = true) } }
+                    ?.index ?: Int.MAX_VALUE
             }.thenByDescending { hoster ->
                 when {
                     hoster.hosterName.equals(preferredServer, ignoreCase = true) -> 2
@@ -760,13 +771,15 @@ abstract class AnikotoTheme(
         val typeChain = buildTypeFallbackChain(prefType)
 
         return sortedWith(
-            compareByDescending<Video> { video ->
-                typeChain.any { video.videoTitle.contains(it, ignoreCase = true) }
-            }
+            compareBy<Video> { video -> typeChain.typeRank(video.videoTitle) }
                 .thenByDescending { it.videoTitle.contains(quality) }
                 .thenByDescending { video -> qualitiesList.indexOfLast { video.videoTitle.contains(it) } },
         )
     }
+
+    /** Index of the first chain entry the title matches; lower is better, missing is last. */
+    private fun List<String>.typeRank(title: String): Int =
+        indexOfFirst { title.contains(it, ignoreCase = true) }.let { if (it < 0) Int.MAX_VALUE else it }
 
     protected open fun buildTypeFallbackChain(type: String): List<String> = when (type) {
         "Sub" -> listOf("Sub", "H-Sub", "HSub")
@@ -992,12 +1005,6 @@ abstract class AnikotoTheme(
     protected val copySmartSearchResponse by preferences.delegate(PREF_SMART_COPY_KEY, false)
     protected val smartSearchEngineChoice by preferences.delegate(PREF_SMART_ENGINE_KEY, SmartSearch.Engine.AUTO)
     protected val geminiApiKey by preferences.delegate(PREF_GEMINI_KEY, "")
-
-    private val smartSearchEngine: String
-        get() = when (val engine = smartSearchEngineChoice) {
-            SmartSearch.Engine.AUTO -> if (geminiApiKey.isNotBlank()) SmartSearch.Engine.GEMINI else SmartSearch.Engine.GOOGLE
-            else -> engine
-        }
 
     private val geminiModel: String
         get() {

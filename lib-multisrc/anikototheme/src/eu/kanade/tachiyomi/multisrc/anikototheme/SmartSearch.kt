@@ -102,7 +102,8 @@ class SmartSearch(
             return ResolveResult.Failure("Smart search: empty query")
         }
 
-        Log.i(tag, "SmartSearch: resolving (engine=$engine) query: \"$query\"")
+        // The query itself is private: log only its size
+        Log.i(tag, "SmartSearch: resolving (engine=$engine) queryLength=${query.length}")
 
         return when (engine) {
             Engine.GEMINI -> resolveWithGemini(query, geminiApiKey, geminiModel)
