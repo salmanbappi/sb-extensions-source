@@ -1,6 +1,8 @@
 package eu.kanade.tachiyomi.animeextension.en.bingr
 
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.AnimeSource
+import eu.kanade.tachiyomi.animesource.AnimeSourceFactory
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -9,10 +11,10 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
-import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
+import keiyoushi.source.MirrorPreferences
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.extractNextJs
@@ -20,7 +22,12 @@ import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonString
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -30,17 +37,31 @@ import java.io.IOException
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
-@Source
-abstract class Bingr :
-    AniSource(),
+class BingrFactory : AnimeSourceFactory {
+    override fun createSources(): List<AnimeSource> = listOf(
+        BingrAnime(),
+        BingrMedia(),
+    )
+}
+
+abstract class BingrBase(
+    override val name: String,
+    private val serversList: List<String>,
+    private val defaultServer: String,
+) : AniSource(),
     ConfigurableAnimeSource {
 
+    override val lang = "en"
     override val supportsLatest = true
 
     private val preferences by getPreferencesLazy()
+    private val mirrorPrefs by lazy { MirrorPreferences(preferences, MIRRORS, "Mirror") }
+
+    override val baseUrl: String
+        get() = mirrorPrefs.baseUrl
 
     /** The site's API lives on the `api.` subdomain of whichever domain it is served from. */
-    private val apiUrl get() = "https://api.${baseUrl.toHttpUrl().host}/api"
+    protected val apiUrl get() = "https://api.${baseUrl.toHttpUrl().host}/api"
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(4)
 
@@ -48,43 +69,11 @@ abstract class Bingr :
         .set("Referer", "$baseUrl/")
         .build()
 
-    private val apiHeaders get() = siteHeaders.newBuilder()
+    protected val apiHeaders get() = siteHeaders.newBuilder()
         .set("Origin", baseUrl)
         .build()
 
     private val playlistUtils get() = PlaylistUtils(client, apiHeaders)
-
-    override suspend fun getPopularAnime(page: Int): AnimesPage = fetchAnimesPage("$apiUrl/anime/trending?page=$page")
-
-    override suspend fun getLatestUpdates(page: Int): AnimesPage = fetchAnimesPage("$apiUrl/anime/discover?page=$page&sort=START_DATE_DESC")
-
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
-        val url = if (query.isNotBlank()) {
-            "$apiUrl/anime/search".toHttpUrl().newBuilder()
-                .addQueryParameter("q", query)
-                .addQueryParameter("page", page.toString())
-                .build()
-        } else {
-            "$apiUrl/anime/discover".toHttpUrl().newBuilder().apply {
-                addQueryParameter("page", page.toString())
-                filters.filterIsInstance<Filters.UriPartFilter>().forEach { filter ->
-                    val value = filter.toUriPart()
-                    if (value.isNotEmpty()) addQueryParameter(filter.parameter, value)
-                }
-            }.build()
-        }
-        return fetchAnimesPage(url.toString())
-    }
-
-    private suspend fun fetchAnimesPage(url: String): AnimesPage = client.get(url, apiHeaders).parseAs<AnimePageDto>().toAnimesPage()
-
-    override fun getFilterList() = AnimeFilterList(
-        Filters.SortFilter(),
-        Filters.FormatFilter(),
-        Filters.StatusFilter(),
-        Filters.SeasonFilter(),
-        Filters.GenreFilter(),
-    )
 
     override suspend fun fetchAnimeUpdate(
         anime: SAnime,
@@ -96,24 +85,9 @@ abstract class Bingr :
         episodes = if (fetchEpisodes) fetchEpisodes(anime) else episodes,
     )
 
-    private suspend fun fetchDetails(anime: SAnime): SAnime = client.get("$apiUrl/anime/${anime.url}", apiHeaders).parseAs<AnimeDto>().toSAnime()
+    protected abstract suspend fun fetchDetails(anime: SAnime): SAnime
 
-    private suspend fun fetchEpisodes(anime: SAnime): List<SEpisode> {
-        val episodes = mutableListOf<SEpisode>()
-        var season: Int? = null
-        for (chunk in 1..MAX_EPISODE_CHUNKS) {
-            val dto = client.get("$apiUrl/anime/${anime.url}/episodes?chunk=$chunk", apiHeaders).parseAs<EpisodesDto>()
-            val chunkSeason = season ?: dto.season ?: 1
-            season = chunkSeason
-            dto.episodes.mapTo(episodes) { it.toSEpisode(anime.url, chunkSeason) }
-            if (!dto.hasNextPage || dto.episodes.isEmpty()) break
-        }
-        return episodes.sortedByDescending { it.episode_number }
-    }
-
-    override fun getAnimeUrl(anime: SAnime): String = "$baseUrl/anime/${anime.url}"
-
-    override fun getEpisodeUrl(episode: SEpisode): String = "$baseUrl/watch/anime/${episode.url}"
+    protected abstract suspend fun fetchEpisodes(anime: SAnime): List<SEpisode>
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val episodeUrl = getEpisodeUrl(episode)
@@ -199,7 +173,7 @@ abstract class Bingr :
     }
 
     override fun List<Hoster>.sortHosters(): List<Hoster> {
-        val server = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT)!!
+        val server = preferences.getString(PREF_SERVER_KEY, defaultServer)!!
         return sortedByDescending { it.hosterName.equals(server, ignoreCase = true) }
     }
 
@@ -212,13 +186,14 @@ abstract class Bingr :
     }
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
+        mirrorPrefs.setupPreferenceScreen(screen)
         screen.addListPreference(
             key = PREF_SERVER_KEY,
-            default = PREF_SERVER_DEFAULT,
+            default = defaultServer,
             title = "Preferred server",
             summary = "%s",
-            entries = SERVERS,
-            entryValues = SERVERS,
+            entries = serversList,
+            entryValues = serversList,
         )
         screen.addListPreference(
             key = PREF_QUALITY_KEY,
@@ -231,20 +206,212 @@ abstract class Bingr :
     }
 
     companion object {
-        private const val MAX_EPISODE_CHUNKS = 100
+        private val MIRRORS = arrayOf(
+            "bingr.ac" to "https://bingr.ac",
+            "bingr.st" to "https://bingr.st",
+        )
 
         private val SOURCES_RETRY_DELAYS = listOf(800.milliseconds, 2.seconds, 4.seconds)
 
-        private const val CHECK_MESSAGE = "Open the anime in WebView, start an episode, reload that page and complete Bingr's check, then retry"
+        private const val CHECK_MESSAGE = "Open the title in WebView, start playback, reload that page and complete Bingr's check, then retry"
 
         private val QUALITY_REGEX = Regex("""(\d{3,4})p""")
 
         private const val PREF_SERVER_KEY = "preferred_server_label"
-        private val SERVERS = listOf("Katana Sub", "Katana Dub", "Katana Multi", "Ronin", "Shogun", "Ninja", "Orbit Sub", "Orbit Dub")
-        private const val PREF_SERVER_DEFAULT = "Katana Sub"
-
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private val QUALITIES = listOf("1080p", "720p", "480p", "360p")
         private const val PREF_QUALITY_DEFAULT = "1080p"
+    }
+}
+
+class BingrAnime :
+    BingrBase(
+        name = "Bingr (Anime)",
+        serversList = SERVERS,
+        defaultServer = DEFAULT_SERVER,
+    ) {
+
+    override suspend fun getPopularAnime(page: Int): AnimesPage = fetchAnimesPage("$apiUrl/anime/trending?page=$page")
+
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = fetchAnimesPage("$apiUrl/anime/discover?page=$page&sort=START_DATE_DESC")
+
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        val url = if (query.isNotBlank()) {
+            "$apiUrl/anime/search".toHttpUrl().newBuilder()
+                .addQueryParameter("q", query)
+                .addQueryParameter("page", page.toString())
+                .build()
+        } else {
+            "$apiUrl/anime/discover".toHttpUrl().newBuilder().apply {
+                addQueryParameter("page", page.toString())
+                filters.filterIsInstance<Filters.UriPartFilter>().forEach { filter ->
+                    val value = filter.toUriPart()
+                    if (value.isNotEmpty()) addQueryParameter(filter.parameter, value)
+                }
+            }.build()
+        }
+        return fetchAnimesPage(url.toString())
+    }
+
+    private suspend fun fetchAnimesPage(url: String): AnimesPage = client.get(url, apiHeaders).parseAs<AnimePageDto>().toAnimesPage()
+
+    override fun getFilterList() = AnimeFilterList(
+        Filters.SortFilter(),
+        Filters.FormatFilter(),
+        Filters.StatusFilter(),
+        Filters.SeasonFilter(),
+        Filters.GenreFilter(),
+    )
+
+    override suspend fun fetchDetails(anime: SAnime): SAnime = client.get("$apiUrl/anime/${anime.url}", apiHeaders).parseAs<AnimeDto>().toSAnime()
+
+    override suspend fun fetchEpisodes(anime: SAnime): List<SEpisode> {
+        val episodes = mutableListOf<SEpisode>()
+        var season: Int? = null
+        for (chunk in 1..MAX_EPISODE_CHUNKS) {
+            val dto = client.get("$apiUrl/anime/${anime.url}/episodes?chunk=$chunk", apiHeaders).parseAs<EpisodesDto>()
+            val chunkSeason = season ?: dto.season ?: 1
+            season = chunkSeason
+            dto.episodes.mapTo(episodes) { it.toSEpisode(anime.url, chunkSeason) }
+            if (!dto.hasNextPage || dto.episodes.isEmpty()) break
+        }
+        return episodes.sortedByDescending { it.episode_number }
+    }
+
+    override fun getAnimeUrl(anime: SAnime): String = "$baseUrl/anime/${anime.url}"
+
+    override fun getEpisodeUrl(episode: SEpisode): String = "$baseUrl/watch/anime/${episode.url}"
+
+    companion object {
+        private const val MAX_EPISODE_CHUNKS = 100
+        private val SERVERS = listOf("Katana Sub", "Katana Dub", "Katana Multi", "Ronin", "Shogun", "Ninja", "Orbit Sub", "Orbit Dub")
+        private const val DEFAULT_SERVER = "Katana Sub"
+    }
+}
+
+class BingrMedia :
+    BingrBase(
+        name = "Bingr (Movies & TV)",
+        serversList = SERVERS,
+        defaultServer = DEFAULT_SERVER,
+    ) {
+
+    override suspend fun getPopularAnime(page: Int): AnimesPage = fetchMediaPage("$apiUrl/trending/all?page=$page")
+
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = fetchCombinedDiscover(page, AnimeFilterList())
+
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        val typeFilter = filters.filterIsInstance<Filters.MediaTypeFilter>().firstOrNull()?.toUriPart() ?: "multi"
+        if (query.isNotBlank()) {
+            val url = "$apiUrl/search".toHttpUrl().newBuilder()
+                .addQueryParameter("q", query)
+                .addQueryParameter("type", typeFilter)
+                .addQueryParameter("page", page.toString())
+                .build()
+            return fetchMediaPage(url.toString())
+        }
+
+        val otherFilters = filters.filterIsInstance<Filters.UriPartFilter>().filter { it !is Filters.MediaTypeFilter }
+        val hasCustomFilters = otherFilters.any { filter ->
+            val value = filter.toUriPart()
+            value.isNotEmpty() && !(filter is Filters.MediaSortFilter && value == "popularity.desc")
+        }
+
+        return when (typeFilter) {
+            "movie", "tv" -> fetchDiscover(typeFilter, page, otherFilters)
+            else -> if (hasCustomFilters) {
+                fetchCombinedDiscover(page, filters)
+            } else {
+                fetchMediaPage("$apiUrl/trending/all?page=$page")
+            }
+        }
+    }
+
+    private suspend fun fetchDiscover(type: String, page: Int, filters: List<Filters.UriPartFilter>): AnimesPage {
+        val url = "$apiUrl/discover/$type".toHttpUrl().newBuilder().apply {
+            addQueryParameter("page", page.toString())
+            filters.forEach { filter ->
+                val value = filter.toUriPart()
+                if (value.isNotEmpty()) addQueryParameter(filter.parameter, value)
+            }
+        }.build()
+        return fetchMediaPage(url.toString())
+    }
+
+    private suspend fun fetchCombinedDiscover(page: Int, filters: AnimeFilterList): AnimesPage = coroutineScope {
+        val otherFilters = filters.filterIsInstance<Filters.UriPartFilter>().filter { it !is Filters.MediaTypeFilter }
+        val moviesDeferred = async { fetchDiscover("movie", page, otherFilters) }
+        val tvDeferred = async { fetchDiscover("tv", page, otherFilters) }
+        val movies = moviesDeferred.await()
+        val tv = tvDeferred.await()
+
+        val merged = buildList {
+            val maxSize = maxOf(movies.animes.size, tv.animes.size)
+            for (i in 0 until maxSize) {
+                if (i < movies.animes.size) add(movies.animes[i])
+                if (i < tv.animes.size) add(tv.animes[i])
+            }
+        }
+        AnimesPage(merged, movies.hasNextPage || tv.hasNextPage)
+    }
+
+    private suspend fun fetchMediaPage(url: String): AnimesPage = client.get(url, apiHeaders).parseAs<AnimePageDto>().toAnimesPage(isMediaSource = true)
+
+    override fun getFilterList() = AnimeFilterList(
+        Filters.MediaTypeFilter(),
+        Filters.MediaSortFilter(),
+        Filters.MediaGenreFilter(),
+    )
+
+    override suspend fun fetchDetails(anime: SAnime): SAnime = client.get("$apiUrl/details/${anime.url}", apiHeaders).parseAs<AnimeDto>().toSAnime(isMediaSource = true)
+
+    override suspend fun fetchEpisodes(anime: SAnime): List<SEpisode> {
+        val parts = anime.url.split("/", limit = 2)
+        val type = parts.getOrNull(0) ?: "movie"
+        val id = parts.getOrNull(1) ?: anime.url
+
+        if (type == "movie") {
+            return listOf(
+                SEpisode.create().apply {
+                    url = "movie/$id"
+                    name = "Movie"
+                    episode_number = 1f
+                },
+            )
+        }
+
+        val details = client.get("$apiUrl/details/tv/$id", apiHeaders).parseAs<AnimeDto>()
+        val seasons = details.seasons.orEmpty()
+            .filter { it.season > 0 }
+            .ifEmpty { details.seasons.orEmpty() }
+            .sortedBy { it.season }
+
+        val semaphore = Semaphore(4)
+        val seasonEpisodes = coroutineScope {
+            seasons.map { season ->
+                async {
+                    semaphore.withPermit {
+                        val dto = client.get("$apiUrl/episodes/$id/${season.season}", apiHeaders).parseAs<EpisodesDto>()
+                        season.season to dto.episodes
+                    }
+                }
+            }.awaitAll()
+        }
+
+        var counter = 1f
+        return seasonEpisodes.flatMap { (seasonNum, eps) ->
+            eps.map { ep ->
+                ep.toMediaSEpisode(id, seasonNum, counter++)
+            }
+        }.reversed()
+    }
+
+    override fun getAnimeUrl(anime: SAnime): String = "$baseUrl/${anime.url}"
+
+    override fun getEpisodeUrl(episode: SEpisode): String = "$baseUrl/watch/${episode.url}"
+
+    companion object {
+        private val SERVERS = listOf("Edge", "Prism", "Zephyr", "Comet", "Nimbus", "Flux", "Citadel", "Ember")
+        private const val DEFAULT_SERVER = "Edge"
     }
 }

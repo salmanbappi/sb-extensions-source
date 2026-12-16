@@ -19,9 +19,14 @@ class AnimePageDto(
     @SerialName("total_pages") private val totalPages: Int? = null,
     private val results: List<AnimeDto> = emptyList(),
 ) {
-    fun toAnimesPage(): AnimesPage {
+    fun toAnimesPage(isMediaSource: Boolean = false): AnimesPage {
         val hasNextPage = if (page != null && totalPages != null) page < totalPages else results.size >= PAGE_SIZE
-        return AnimesPage(results.map { it.toSAnime() }, hasNextPage)
+        val items = if (isMediaSource) {
+            results.filter { it.type == "movie" || it.type == "tv" }
+        } else {
+            results
+        }
+        return AnimesPage(items.map { it.toSAnime(isMediaSource) }, hasNextPage)
     }
 
     companion object {
@@ -32,39 +37,59 @@ class AnimePageDto(
 @Serializable
 class AnimeDto(
     private val id: Long,
+    val type: String? = null,
     private val title: String,
     private val poster: String? = null,
     private val rating: Float? = null,
     private val overview: String? = null,
-    private val year: Int? = null,
+    private val year: JsonPrimitive? = null,
     private val format: String? = null,
     private val season: String? = null,
     private val status: String? = null,
+    private val runtime: Int? = null,
     private val genres: List<String>? = null,
     private val studios: List<String>? = null,
+    val seasons: List<SeasonDto>? = null,
+    private val cast: List<CastDto>? = null,
 ) {
-    fun toSAnime() = SAnime.create().apply {
-        url = id.toString()
+    fun toSAnime(isMediaSource: Boolean = false) = SAnime.create().apply {
+        val mediaType = type?.takeIf { it == "movie" || it == "tv" } ?: "movie"
+        url = if (isMediaSource) "$mediaType/$id" else id.toString()
         title = this@AnimeDto.title
         thumbnail_url = poster
         description = buildString {
             overview?.let { append(it) }
             rating?.let { append("\n\nRating: $it/10") }
-            year?.let { append("\nYear: $it") }
+            year?.contentOrNull?.takeIf { it.isNotBlank() }?.let { append("\nYear: $it") }
+            runtime?.let { append("\nRuntime: ${it}m") }
             format?.let { append("\nFormat: $it") }
             season?.let { append("\nSeason: $it") }
         }.trim()
         genre = genres?.joinToString()
         author = studios?.takeIf { it.isNotEmpty() }?.joinToString()
-        status = when (this@AnimeDto.status?.uppercase()) {
-            "RELEASING", "AIRING", "ONGOING" -> SAnime.ONGOING
-            "FINISHED", "COMPLETED" -> SAnime.COMPLETED
-            "CANCELLED" -> SAnime.CANCELLED
-            "HIATUS" -> SAnime.ON_HIATUS
-            else -> SAnime.UNKNOWN
+            ?: cast?.take(5)?.takeIf { it.isNotEmpty() }?.joinToString { it.name }
+        status = when {
+            isMediaSource && mediaType == "movie" -> SAnime.COMPLETED
+            else -> when (this@AnimeDto.status?.uppercase()) {
+                "RELEASING", "AIRING", "ONGOING" -> SAnime.ONGOING
+                "FINISHED", "COMPLETED" -> SAnime.COMPLETED
+                "CANCELLED" -> SAnime.CANCELLED
+                "HIATUS" -> SAnime.ON_HIATUS
+                else -> SAnime.UNKNOWN
+            }
         }
     }
 }
+
+@Serializable
+class SeasonDto(
+    val season: Int,
+)
+
+@Serializable
+class CastDto(
+    val name: String,
+)
 
 @Serializable
 class EpisodesDto(
@@ -85,6 +110,16 @@ class EpisodeDto(
             if (title.isNullOrBlank() || title.equals(base, ignoreCase = true)) base else "$base: $title"
         }
         episode_number = episode.toFloat()
+        date_upload = DATE_FORMAT.tryParse(airDate)
+    }
+
+    fun toMediaSEpisode(showId: String, season: Int, globalNumber: Float) = SEpisode.create().apply {
+        url = "tv/$showId/$season/$episode"
+        name = "S$season E$episode".let { base ->
+            if (title.isNullOrBlank() || title.equals("Episode $episode", ignoreCase = true)) base else "$base: $title"
+        }
+        scanlator = "Season $season"
+        episode_number = globalNumber
         date_upload = DATE_FORMAT.tryParse(airDate)
     }
 

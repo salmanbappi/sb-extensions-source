@@ -92,4 +92,54 @@ object Filters {
                 "Thriller" to "Thriller",
             ),
         )
+
+    class MediaTypeFilter :
+        UriPartFilter(
+            "Type",
+            "type",
+            arrayOf(
+                "All" to "multi",
+                "Movies" to "movie",
+                "TV Series" to "tv",
+            ),
+        )
+
+    class MediaSortFilter :
+        UriPartFilter(
+            "Sort By",
+            "sort",
+            arrayOf(
+                "Popularity" to "popularity.desc",
+                "Top Rated" to "vote_average.desc",
+                "Release Date" to "primary_release_date.desc",
+                "Revenue" to "revenue.desc",
+            ),
+        )
+
+    class MediaGenreFilter :
+        UriPartFilter(
+            "Genre",
+            "genre",
+            arrayOf(
+                "All" to "",
+                "Action" to "28",
+                "Adventure" to "12",
+                "Animation" to "16",
+                "Comedy" to "35",
+                "Crime" to "80",
+                "Documentary" to "99",
+                "Drama" to "18",
+                "Family" to "10751",
+                "Fantasy" to "14",
+                "History" to "36",
+                "Horror" to "27",
+                "Music" to "10402",
+                "Mystery" to "9648",
+                "Romance" to "10749",
+                "Sci-Fi" to "878",
+                "Thriller" to "53",
+                "War" to "10752",
+                "Western" to "37",
+            ),
+        )
 }

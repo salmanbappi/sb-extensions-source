@@ -6,13 +6,26 @@ plugins {
 
 yuzono {
     name = "Bingr"
-    versionCode = 6
+    className = "BingrFactory"
+    versionCode = 7
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
+        name = "Bingr (Anime)"
         lang = "en"
         // Current domains are listed at https://bingr.fans/
+        baseUrl {
+            mirrors(
+                "https://bingr.ac",
+                "https://bingr.st",
+            )
+        }
+    }
+
+    source {
+        name = "Bingr (Movies & TV)"
+        lang = "en"
         baseUrl {
             mirrors(
                 "https://bingr.ac",
