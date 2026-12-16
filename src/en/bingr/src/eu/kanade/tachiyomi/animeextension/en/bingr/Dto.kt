@@ -70,6 +70,7 @@ class AnimeDto(
             ?: cast?.take(5)?.takeIf { it.isNotEmpty() }?.joinToString { it.name }
         status = when {
             isMediaSource && mediaType == "movie" -> SAnime.COMPLETED
+
             else -> when (this@AnimeDto.status?.uppercase()) {
                 "RELEASING", "AIRING", "ONGOING" -> SAnime.ONGOING
                 "FINISHED", "COMPLETED" -> SAnime.COMPLETED

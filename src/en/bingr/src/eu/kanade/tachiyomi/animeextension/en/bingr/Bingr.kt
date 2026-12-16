@@ -319,6 +319,7 @@ class BingrMedia :
 
         return when (typeFilter) {
             "movie", "tv" -> fetchDiscover(typeFilter, page, otherFilters)
+
             else -> if (hasCustomFilters) {
                 fetchCombinedDiscover(page, filters)
             } else {
