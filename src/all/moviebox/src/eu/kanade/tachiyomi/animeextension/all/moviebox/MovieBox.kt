@@ -1419,6 +1419,18 @@ abstract class MovieBox :
             prefValue.equals("Bangla", ignoreCase = true) || prefValue.equals("Bengali", ignoreCase = true) ->
                 text.contains("bangla", ignoreCase = true) || text.contains("bengali", ignoreCase = true)
 
+            prefValue.equals("SpanishLatam", ignoreCase = true) ->
+                text.contains("spanishlatam", ignoreCase = true) ||
+                    text.contains("spanish (latam)", ignoreCase = true) ||
+                    text.contains("latin spanish", ignoreCase = true) ||
+                    text.contains("latam", ignoreCase = true)
+
+            prefValue.equals("Indonesian", ignoreCase = true) ->
+                text.contains("indonesian", ignoreCase = true) || text.contains("indonesia", ignoreCase = true)
+
+            prefValue.equals("Tagalog", ignoreCase = true) ->
+                text.contains("tagalog", ignoreCase = true) || text.contains("filipino", ignoreCase = true)
+
             else -> text.contains(prefValue, ignoreCase = true)
         }
     }
