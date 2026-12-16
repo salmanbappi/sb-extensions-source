@@ -28,7 +28,6 @@ import eu.kanade.tachiyomi.multisrc.anikototheme.dto.ResultResponse
 import eu.kanade.tachiyomi.util.asJsoup
 import extensions.utils.WebViewFetcher
 import keiyoushi.network.get
-import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
@@ -50,7 +49,6 @@ import okhttp3.CacheControl
 import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -83,8 +81,6 @@ abstract class AnikotoTheme(
     private val smartSearch by lazy { SmartSearch(webViewFetcher) }
     private val metadataFetcher by lazy { EpisodeMetadataFetcher(client, json, tmdbApiKey()) }
 
-    protected open val rateLimit = 5
-
     open val mapperUrl = "https://mapper.nekostream.site/api"
 
     override val hasRelatedAnime = true
@@ -103,9 +99,6 @@ abstract class AnikotoTheme(
     protected val docHeaders: Headers
         get() = headersBuilder().build()
 
-    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(rateLimit)
-
-    // Don't eagerly initialize client in multi-src class since subclass overwrite rateLimit will get 0 instead
     internal val playlistClient by lazy { buildPlaylistClient() }
 
     internal val playlistUtils by lazy { PlaylistUtils(playlistClient, headers) }
@@ -664,17 +657,32 @@ abstract class AnikotoTheme(
             return emptyList()
         }
 
-        val response = client.get("$baseUrl/ajax/server/list?servers=$ids", listHeaders)
-
-        val document = try {
-            response.parseAs<ResultResponse>().toDocument()
-        } catch (e: Exception) {
-            Log.e("AnikotoTheme", "Failed to parse video list: ${e.message}")
-            return emptyList()
+        val (document, mapperServers) = coroutineScope {
+            val primaryDeferred = async(Dispatchers.IO) {
+                try {
+                    client.get("$baseUrl/ajax/server/list?servers=$ids", listHeaders)
+                        .parseAs<ResultResponse>()
+                        .toDocument()
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    Log.e("AnikotoTheme", "Failed to parse video list: ${e.message}")
+                    null
+                }
+            }
+            val mapperDeferred = async(Dispatchers.IO) {
+                extractors.fetchMapperServers(episode)
+            }
+            primaryDeferred.await() to mapperDeferred.await()
         }
 
+        val serverData = buildList {
+            if (document != null) addAll(parseServerListData(document))
+            addAll(mapperServers)
+        }
+        if (serverData.isEmpty()) return emptyList()
+
         // One hoster per physical server: its Sub, Dub and hardsub streams live in the same folder
-        return extractors.getServerData(document, episode)
+        return serverData
             .groupBy { it.serverName }
             .map { (serverName, streams) ->
                 Hoster(

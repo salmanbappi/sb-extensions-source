@@ -14,19 +14,20 @@ import keiyoushi.network.get
 import keiyoushi.utils.parseAs
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import org.jsoup.nodes.Document
 import java.nio.charset.StandardCharsets
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import kotlin.time.Duration.Companion.seconds
 
 class AnikotoExtractor(private val theme: AnikotoTheme) {
 
-    suspend fun getServerData(document: Document, episode: SEpisode): List<AnikotoTheme.VideoData> {
-        val serverData = theme.parseServerListData(document).toMutableList()
-        serverData.addAll(fetchMapperServers(episode))
-        return serverData
+    private val mapperClient by lazy {
+        theme.client.newBuilder()
+            .connectTimeout(4.seconds)
+            .readTimeout(6.seconds)
+            .build()
     }
 
     private suspend fun getEmbedLink(serverId: String, epUrl: String): String {
@@ -43,7 +44,7 @@ class AnikotoExtractor(private val theme: AnikotoTheme) {
             }
     }
 
-    private suspend fun fetchMapperServers(episode: SEpisode): List<AnikotoTheme.VideoData> {
+    suspend fun fetchMapperServers(episode: SEpisode): List<AnikotoTheme.VideoData> {
         val epUrlStr = episode.url
         val malId = epUrlStr.substringAfter("&mal=", "").substringBefore("&")
             .takeIf { it.isNotEmpty() } ?: return emptyList()
@@ -61,7 +62,7 @@ class AnikotoExtractor(private val theme: AnikotoTheme) {
                 add("Origin", theme.baseUrl)
             }.build()
 
-            theme.client.get(apiUrl, mapperHeaders).use { apiResponse ->
+            mapperClient.get(apiUrl, mapperHeaders).use { apiResponse ->
                 val mapperJson = apiResponse.parseAs<Map<String, MapperServerDto?>>()
 
                 mapperJson.keys
