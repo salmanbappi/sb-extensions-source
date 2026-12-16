@@ -44,6 +44,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import okhttp3.CacheControl
 import okhttp3.Headers
@@ -105,7 +106,8 @@ abstract class AnikotoTheme(
     internal val playlistUtils by lazy { PlaylistUtils(playlistClient, headers) }
 
     private fun buildPlaylistClient() = client.newBuilder()
-        .readTimeout(30.seconds)
+        .readTimeout(15.seconds)
+        .callTimeout(15.seconds)
         .protocols(listOf(Protocol.HTTP_1_1))
         .build()
 
@@ -762,7 +764,11 @@ abstract class AnikotoTheme(
         if (streams.isEmpty()) return@coroutineScope emptyList()
 
         streams.map { server ->
-            async(Dispatchers.IO) { extractors.extractVideo(server, epUrl) }
+            async(Dispatchers.IO) {
+                withTimeoutOrNull(15.seconds) {
+                    extractors.extractVideo(server, epUrl)
+                }.orEmpty()
+            }
         }.awaitAll().flatten().sortVideos().markPreferred(hoster.hosterName)
     }
 
