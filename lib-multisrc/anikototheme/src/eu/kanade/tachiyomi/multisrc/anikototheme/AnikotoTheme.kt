@@ -516,21 +516,18 @@ abstract class AnikotoTheme(
         if (details.title.isBlank()) return details
         return try {
             val meta = metadataFetcher.fetchAnimeMetadata(details.title) ?: return details
-            val altTitlesBlock = CommonEpisodeMetadataFetcher.formatAltTitles(
-                romaji = meta.romajiTitle,
-                english = meta.englishTitle,
-                native = meta.nativeTitle,
-                synonyms = meta.synonyms,
-                currentTitle = details.title,
+            val altTitlesBlock = CommonEpisodeMetadataFetcher.formatAlternativeTitles(
+                mainTitle = details.title,
+                *meta.altTitles.toTypedArray(),
             )
             val detailsBlock = CommonEpisodeMetadataFetcher.formatMediaDetails(
                 isMovie = false,
+                networkOrStudio = details.author,
                 status = when (details.status) {
                     SAnime.ONGOING -> "Airing"
                     SAnime.COMPLETED -> "Completed"
                     else -> null
                 },
-                genres = details.genre,
             )
             val linksBlock = CommonEpisodeMetadataFetcher.formatDatabaseLinks(
                 malId = meta.malId,
