@@ -26,6 +26,8 @@ class EpisodeMetadataFetcher(
         val airdate: String?,
     )
 
+    suspend fun fetchAnimeMetadata(title: String): CommonFetcher.AnimeMetadata? = delegate.fetchAnimeMetadata(title)
+
     suspend fun fetch(
         malId: String,
         animeTitle: String?,

@@ -21,6 +21,7 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.lib.episodemetadatafetcher.EpisodeMetadataFetcher as CommonEpisodeMetadataFetcher
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.multisrc.anikototheme.AnikotoThemeFilters.addListQueryParameter
 import eu.kanade.tachiyomi.multisrc.anikototheme.AnikotoThemeFilters.addQueryParameterIfNotEmpty
@@ -485,7 +486,14 @@ abstract class AnikotoTheme(
         val needsPage = fetchDetails || (fetchEpisodes && animeId.isBlank())
         val page = if (needsPage) async { fetchAnimePage(animeUrl) } else null
 
-        val details = if (fetchDetails) async { parseAnimeDetails(page!!.await()) } else null
+        val details = if (fetchDetails) {
+            async {
+                val parsed = parseAnimeDetails(page!!.await())
+                enrichAnimeDescription(parsed)
+            }
+        } else {
+            null
+        }
         val episodeList = if (fetchEpisodes) {
             async {
                 val id = animeId.ifBlank {
@@ -502,6 +510,51 @@ abstract class AnikotoTheme(
         }
 
         SAnimeUpdate(details?.await() ?: anime, episodeList?.await() ?: episodes)
+    }
+
+    private suspend fun enrichAnimeDescription(details: SAnime): SAnime {
+        if (details.title.isBlank()) return details
+        return try {
+            val meta = metadataFetcher.fetchAnimeMetadata(details.title) ?: return details
+            val altTitlesBlock = CommonEpisodeMetadataFetcher.formatAltTitles(
+                romaji = meta.romajiTitle,
+                english = meta.englishTitle,
+                native = meta.nativeTitle,
+                synonyms = meta.synonyms,
+                currentTitle = details.title,
+            )
+            val detailsBlock = CommonEpisodeMetadataFetcher.formatMediaDetails(
+                isMovie = false,
+                status = when (details.status) {
+                    SAnime.ONGOING -> "Airing"
+                    SAnime.COMPLETED -> "Completed"
+                    else -> null
+                },
+                genres = details.genre,
+            )
+            val linksBlock = CommonEpisodeMetadataFetcher.formatDatabaseLinks(
+                malId = meta.malId,
+                anilistId = meta.anilistId,
+                imdbId = meta.imdbId,
+                tmdbId = meta.tmdbId,
+                tvdbId = meta.tvdbId,
+                anidbId = meta.anidbId,
+            )
+            val synopsis = meta.synopsis?.takeIf { it.isNotBlank() } ?: details.description
+            details.apply {
+                description = CommonEpisodeMetadataFetcher.buildStructuredDescription(
+                    synopsis = synopsis,
+                    bannerUrl = meta.bannerUrl,
+                    altTitlesBlock = altTitlesBlock,
+                    detailsBlock = detailsBlock,
+                    linksBlock = linksBlock,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            details
+        }
     }
 
     private suspend fun fetchAnimePage(animeUrl: String): Document = resolveSearchAnime(client.get(baseUrl + animeUrl, docHeaders).useAsJsoup())
