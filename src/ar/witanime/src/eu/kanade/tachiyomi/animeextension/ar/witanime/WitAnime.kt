@@ -335,11 +335,21 @@ abstract class WitAnime :
         val watchUrl = "$cleanBaseUrl$cleanEpUrl"
         val httpUrl = watchUrl.toHttpUrl()
 
-        var watchResp = client.newCall(GET(watchUrl, headers)).execute()
+        val watchReq = Request.Builder()
+            .url(watchUrl)
+            .headers(headers)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Sec-Fetch-Dest", "document")
+            .header("Sec-Fetch-Mode", "navigate")
+            .header("Sec-Fetch-Site", "same-origin")
+            .header("Sec-Fetch-User", "?1")
+            .build()
+
+        var watchResp = client.newCall(watchReq).execute()
         if (watchResp.code == 429) {
             watchResp.close()
             delay(2500)
-            watchResp = client.newCall(GET(watchUrl, headers)).execute()
+            watchResp = client.newCall(watchReq).execute()
         }
 
         if (!watchResp.isSuccessful) {
@@ -408,7 +418,6 @@ abstract class WitAnime :
             .header("Referer", watchUrl)
             .header("Origin", cleanBaseUrl)
             .header("X-CSRF-TOKEN", csrfToken)
-            .header("X-Requested-With", "XMLHttpRequest")
             .header("Accept", "application/json, text/plain, */*")
             .header("Sec-Fetch-Dest", "empty")
             .header("Sec-Fetch-Mode", "cors")
@@ -528,7 +537,6 @@ abstract class WitAnime :
                 .header("Referer", item.watchUrl)
                 .header("Origin", cleanBaseUrl)
                 .header("X-CSRF-TOKEN", item.csrfToken)
-                .header("X-Requested-With", "XMLHttpRequest")
                 .header("Accept", "application/json, text/plain, */*")
                 .header("Sec-Fetch-Dest", "empty")
                 .header("Sec-Fetch-Mode", "cors")
