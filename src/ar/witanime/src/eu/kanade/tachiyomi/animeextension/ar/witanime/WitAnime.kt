@@ -404,12 +404,20 @@ abstract class WitAnime :
         }?.replace("\\/", "/")?.trim()
 
         val sourcesPath = when {
-            !rawSourcesUrl.isNullOrBlank() -> {
-                if (rawSourcesUrl.startsWith("http")) rawSourcesUrl else "$cleanBaseUrl/${rawSourcesUrl.trimStart('/')}"
+            !rawSourcesUrl.isNullOrBlank() -> when {
+                rawSourcesUrl.startsWith("//") -> "https:$rawSourcesUrl"
+                rawSourcesUrl.startsWith("http", ignoreCase = true) -> rawSourcesUrl
+                else -> "$cleanBaseUrl/${rawSourcesUrl.trimStart('/')}"
             }
 
             else -> "$cleanBaseUrl/${cleanEpUrl.trim('/')}/sources"
         }
+        val sourcesHttpUrl = sourcesPath.toHttpUrl()
+        val baseHttpUrl = cleanBaseUrl.toHttpUrl()
+        val sourceIsSameOrigin = sourcesHttpUrl.scheme == baseHttpUrl.scheme &&
+            sourcesHttpUrl.host == baseHttpUrl.host &&
+            sourcesHttpUrl.port == baseHttpUrl.port
+        val sourceFetchSite = if (sourceIsSameOrigin) "same-origin" else "cross-site"
 
         val reqBuilder = Request.Builder()
             .url(sourcesPath)
@@ -421,7 +429,7 @@ abstract class WitAnime :
             .header("Accept", "application/json, text/plain, */*")
             .header("Sec-Fetch-Dest", "empty")
             .header("Sec-Fetch-Mode", "cors")
-            .header("Sec-Fetch-Site", "same-origin")
+            .header("Sec-Fetch-Site", sourceFetchSite)
 
         if (combinedCookies.isNotBlank()) {
             reqBuilder.header("Cookie", combinedCookies)
@@ -563,6 +571,7 @@ abstract class WitAnime :
                 .url("$cleanBaseUrl$gateEndpoint${item.token}")
                 .headers(headers)
                 .removeHeader("Referer")
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 .header("Sec-Fetch-Dest", if (item.isDownload) "document" else "iframe")
                 .header("Sec-Fetch-Mode", "navigate")
                 .header("Sec-Fetch-Site", "same-origin")
@@ -574,6 +583,11 @@ abstract class WitAnime :
             val gateClient = client.newBuilder().followRedirects(true).build()
             val gateResp = runCatching { gateClient.newCall(gateBuilder.build()).execute() }.getOrNull()
                 ?: return@parallelCatchingFlatMap emptyList()
+
+            if (!gateResp.isSuccessful) {
+                gateResp.close()
+                return@parallelCatchingFlatMap emptyList()
+            }
 
             val finalUrl = gateResp.request.url.toString()
             val gateHtml = if (finalUrl.contains("/watch/")) gateResp.body.string() else ""
