@@ -158,7 +158,7 @@ abstract class BingrBase(
             val videos = runCatching {
                 playlistUtils.extractFromHls(
                     playlistUrl = stream.url,
-                    referer = if (stream.noReferrer) null else "$baseUrl/",
+                    referer = if (stream.noReferrer) "" else "$baseUrl/",
                     masterHeaders = videoHeaders,
                     videoHeaders = videoHeaders,
                     videoNameGen = { "$server - $it" },
