@@ -2,6 +2,8 @@ package eu.kanade.tachiyomi.animeextension.ar.witanime
 
 import android.util.Base64
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.MegaExtractor
+import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.MegaStreamInterceptor
 import eu.kanade.tachiyomi.animeextension.ar.witanime.extractors.SharedExtractor
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
@@ -26,6 +28,7 @@ import keiyoushi.annotation.Source
 import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.source.stream.StreamInterceptor
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMap
@@ -75,6 +78,9 @@ abstract class WitAnime :
     private val dailymotionExtractor by lazy { DailymotionExtractor(client, headers) }
     private val streamtapeExtractor by lazy { StreamTapeExtractor(client) }
     private val sharedExtractor by lazy { SharedExtractor(client) }
+    private val megaStream = MegaStreamInterceptor()
+    override val streamInterceptors: List<StreamInterceptor> = listOf(megaStream)
+    private val megaExtractor by lazy { MegaExtractor(client, headers, megaStream) }
     private val universalExtractor by lazy { UniversalExtractor(client) }
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
@@ -613,6 +619,10 @@ abstract class WitAnime :
 
             url.contains("4shared.com") -> {
                 sharedExtractor.videosFromUrl(url, qualityLabel)?.let { listOf(it) } ?: emptyList()
+            }
+
+            url.contains("mega.nz") || url.contains("mega.co.nz") || url.contains("mega.io") -> {
+                megaExtractor.videosFromUrl(url, qualityLabel)
             }
 
             url.contains("mediafire.com") -> {
