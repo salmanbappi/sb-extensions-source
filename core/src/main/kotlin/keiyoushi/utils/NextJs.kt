@@ -196,20 +196,22 @@ private fun resolveSetRef(
 private fun Document.extractAppRouterPayloads(
     chunkCache: MutableMap<String, String>,
     modelCache: MutableMap<String, JsonElement>,
-): List<JsonElement> = select("script:not([src])")
-    .map { it.data() }
-    .filter { "self.__next_f.push" in it }
-    .flatMap { script ->
-        try {
-            val raw = NEXT_F_REGEX.find(script)?.groupValues?.get(1) ?: return@flatMap emptyList()
-            val arr = jsonInstance.parseToJsonElement(raw).jsonArray
-            val content = arr.getOrNull(1)?.jsonPrimitive?.contentOrNull ?: return@flatMap emptyList()
-
-            extractRscPayloads(content, chunkCache, modelCache)
-        } catch (_: Exception) {
-            emptyList()
+): List<JsonElement> {
+    val stream = buildString {
+        for (script in select("script:not([src])")) {
+            val data = script.data()
+            if ("self.__next_f.push" !in data) continue
+            try {
+                val raw = NEXT_F_REGEX.find(data)?.groupValues?.get(1) ?: continue
+                val arr = jsonInstance.parseToJsonElement(raw).jsonArray
+                val content = arr.getOrNull(1)?.jsonPrimitive?.contentOrNull ?: continue
+                append(content)
+            } catch (_: Exception) {
+            }
         }
     }
+    return if (stream.isEmpty()) emptyList() else extractRscPayloads(stream, chunkCache, modelCache)
+}
 
 private fun Document.extractPagesRouterPayloads(): List<JsonElement> {
     val data = selectFirst("script#__NEXT_DATA__")?.data() ?: return emptyList()

@@ -181,6 +181,8 @@ class StreamDto(
     val url: String,
     val type: String? = null,
     val quality: String? = null,
+    val label: String? = null,
+    val noReferrer: Boolean = false,
     private val subtitles: List<SubtitleDto> = emptyList(),
 ) {
     fun subtitleTracks() = subtitles.map { Track(it.url, it.label ?: it.lang ?: "Unknown") }
@@ -193,9 +195,15 @@ class SubtitleDto(
     val lang: String? = null,
 )
 
-/** What a hoster needs to load its videos: the initial payload of the watch page, or the url to request one. */
+/** What a hoster needs to load its videos: one or more server entries with their initial payload or `/api/sources` URL. */
 @Serializable
 class HosterData(
+    val sources: List<ServerSourceData>,
+)
+
+@Serializable
+class ServerSourceData(
+    val label: String,
     val sourcesUrl: String,
     val sealed: String? = null,
 )

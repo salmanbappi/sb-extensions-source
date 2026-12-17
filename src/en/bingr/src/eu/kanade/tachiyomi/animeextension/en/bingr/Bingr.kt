@@ -96,27 +96,43 @@ abstract class BingrBase(
         val sources = Sealed.open(player.sealed).parseAs<SourcesDto>()
         val servers = sources.servers.ifEmpty { listOfNotNull(sources.provider) }
 
-        return servers.map { server ->
-            val sourcesUrl = "$baseUrl/api/sources".toHttpUrl().newBuilder().apply {
-                player.media.toSourcesQuery(player.token, server.id).forEach { (name, value) -> addQueryParameter(name, value) }
-            }.build()
-            Hoster(
-                hosterUrl = episodeUrl,
-                hosterName = server.label,
-                internalData = HosterData(
-                    sourcesUrl = sourcesUrl.toString(),
-                    sealed = player.sealed.takeIf { server.id == sources.provider?.id },
-                ).toJsonString(),
-            )
-        }
+        return servers.groupBy { it.label.replace(SERVER_VARIANT_REGEX, "").trim() }
+            .map { (hosterName, group) ->
+                val serverSources = group.map { server ->
+                    val sourcesUrl = "$baseUrl/api/sources".toHttpUrl().newBuilder().apply {
+                        player.media.toSourcesQuery(player.token, server.id).forEach { (name, value) -> addQueryParameter(name, value) }
+                    }.build()
+                    ServerSourceData(
+                        label = server.label,
+                        sourcesUrl = sourcesUrl.toString(),
+                        sealed = player.sealed.takeIf { server.id == sources.provider?.id },
+                    )
+                }
+                Hoster(
+                    hosterUrl = episodeUrl,
+                    hosterName = hosterName,
+                    internalData = HosterData(serverSources).toJsonString(),
+                )
+            }
     }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val data = hoster.internalData.parseAs<HosterData>()
-        val sealed = data.sealed ?: fetchSources(data.sourcesUrl)
-        val sources = Sealed.open(sealed).parseAs<SourcesDto>()
         return withContext(Dispatchers.IO) {
-            sources.streams.flatMap { streamVideos(it, hoster.hosterName) }
+            val results = data.sources.map { source ->
+                val videoLabel = source.label.removePrefix(hoster.hosterName).trim().ifEmpty { source.label }
+                async {
+                    runCatching {
+                        val sealed = source.sealed ?: fetchSources(source.sourcesUrl)
+                        val sources = Sealed.open(sealed).parseAs<SourcesDto>()
+                        sources.streams.flatMap { streamVideos(it, videoLabel) }
+                    }
+                }
+            }.awaitAll()
+            val videos = results.flatMap { it.getOrDefault(emptyList()) }
+            if (videos.isNotEmpty()) return@withContext videos
+            results.firstNotNullOfOrNull { it.exceptionOrNull() }?.let { throw it }
+            emptyList()
         }
     }
 
@@ -137,24 +153,28 @@ abstract class BingrBase(
 
     private fun streamVideos(stream: StreamDto, server: String): List<Video> {
         val subtitles = stream.subtitleTracks()
+        val videoHeaders = if (stream.noReferrer) headers else apiHeaders
         if (stream.type == "hls" || ".m3u8" in stream.url) {
             val videos = runCatching {
                 playlistUtils.extractFromHls(
                     playlistUrl = stream.url,
-                    referer = "$baseUrl/",
-                    masterHeaders = apiHeaders,
-                    videoHeaders = apiHeaders,
+                    referer = if (stream.noReferrer) null else "$baseUrl/",
+                    masterHeaders = videoHeaders,
+                    videoHeaders = videoHeaders,
                     videoNameGen = { "$server - $it" },
                     subtitleList = subtitles,
                 )
             }.getOrDefault(emptyList())
             if (videos.isNotEmpty()) return videos
         }
+        val titleSuffix = stream.label?.takeIf { !it.equals(server, ignoreCase = true) }
+            ?: stream.quality
+            ?: "Auto"
         return listOf(
             Video(
                 videoUrl = stream.url,
-                videoTitle = "$server - ${stream.quality ?: "Auto"}",
-                headers = apiHeaders,
+                videoTitle = "$server - $titleSuffix",
+                headers = videoHeaders,
                 subtitleTracks = subtitles,
             ),
         )
@@ -180,9 +200,17 @@ abstract class BingrBase(
     override fun List<Video>.sortVideos(): List<Video> {
         val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)!!
         return sortedWith(
-            compareByDescending<Video> { quality in it.videoTitle }
+            compareBy<Video> { it.audioOrder() }
+                .thenByDescending { quality in it.videoTitle }
                 .thenByDescending { QUALITY_REGEX.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
         )
+    }
+
+    private fun Video.audioOrder(): Int = when {
+        HSUB_REGEX.containsMatchIn(videoTitle) -> 1
+        SUB_REGEX.containsMatchIn(videoTitle) -> 0
+        DUB_REGEX.containsMatchIn(videoTitle) -> 2
+        else -> 3
     }
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
@@ -216,6 +244,10 @@ abstract class BingrBase(
         private const val CHECK_MESSAGE = "Open the title in WebView, start playback, reload that page and complete Bingr's check, then retry"
 
         private val QUALITY_REGEX = Regex("""(\d{3,4})p""")
+        private val SERVER_VARIANT_REGEX = Regex("""\s+(?:Sub|Dub|Multi)$""", RegexOption.IGNORE_CASE)
+        private val SUB_REGEX = Regex("""\bSub\b""", RegexOption.IGNORE_CASE)
+        private val HSUB_REGEX = Regex("""\b(?:HSub|Hard\s*Sub)\b""", RegexOption.IGNORE_CASE)
+        private val DUB_REGEX = Regex("""\bDub\b""", RegexOption.IGNORE_CASE)
 
         private const val PREF_SERVER_KEY = "preferred_server_label"
         private const val PREF_QUALITY_KEY = "preferred_quality"
@@ -284,8 +316,8 @@ class BingrAnime :
 
     companion object {
         private const val MAX_EPISODE_CHUNKS = 100
-        private val SERVERS = listOf("Katana Sub", "Katana Dub", "Katana Multi", "Ronin", "Shogun", "Ninja", "Orbit Sub", "Orbit Dub")
-        private const val DEFAULT_SERVER = "Katana Sub"
+        private val SERVERS = listOf("Edge", "Katana", "Ronin", "Shogun", "Ninja")
+        private const val DEFAULT_SERVER = "Edge"
     }
 }
 

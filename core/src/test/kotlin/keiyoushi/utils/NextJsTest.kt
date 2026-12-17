@@ -5,6 +5,7 @@ import keiyoushi.utils.reactFlight.ReactFlightDate
 import keiyoushi.utils.reactFlight.ReactFlightNumber
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import org.jsoup.Jsoup
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -102,5 +103,24 @@ class NextJsTest {
         assertEquals(listOf(3, 1), full.chapters.map { it.number })
         assertEquals("Newest", full.chapters[0].title) // resolved via $0:preview:0
         assertEquals("Oldest", full.chapters[1].title)
+    }
+
+    @Serializable
+    data class SplitPayload(val sealed: String)
+
+    @Test
+    fun splitTextChunkAcrossNextFPushScripts() {
+        val secret = "v1.payload-split-across-scripts"
+        val hexLen = secret.toByteArray(Charsets.UTF_8).size.toString(16)
+        val html = """
+            <html><body>
+            <script>self.__next_f.push([1,"25:T$hexLen,"])</script>
+            <script>self.__next_f.push([1,"$secret"])</script>
+            <script>self.__next_f.push([1,"23:[\"$\",\"\$L24\",null,{\"sealed\":\"$25\"}]\n"])</script>
+            </body></html>
+        """.trimIndent()
+        val parsed = Jsoup.parse(html).extractNextJs<SplitPayload>()
+        assertNotNull(parsed)
+        assertEquals(secret, parsed!!.sealed)
     }
 }
