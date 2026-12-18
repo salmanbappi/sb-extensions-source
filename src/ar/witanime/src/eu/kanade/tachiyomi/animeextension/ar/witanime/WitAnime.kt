@@ -61,7 +61,9 @@ abstract class WitAnime :
     private val preferences by getPreferencesLazy()
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor(CloudflareInterceptor(network.client))
-        .rateLimit(1, 2.seconds)
+
+    private val witClient by lazy { client.newBuilder().rateLimit(1, 2.seconds).build() }
+    private val witGateClient by lazy { witClient.newBuilder().followRedirects(false).build() }
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .set("Referer", "$baseUrl/")
@@ -351,7 +353,7 @@ abstract class WitAnime :
             .header("Sec-Fetch-User", "?1")
             .build()
 
-        var watchResp = executeWith429Retry(client, watchReq)
+        var watchResp = executeWith429Retry(witClient, watchReq)
 
         if (!watchResp.isSuccessful) {
             val code = watchResp.code
@@ -372,13 +374,7 @@ abstract class WitAnime :
             client.cookieJar.loadForRequest(httpUrl).joinToString("; ") { "${it.name}=${it.value}" }
         }.getOrNull().orEmpty()
         val rawRespCookies = respCookieHeaders.joinToString("; ") { it.substringBefore(";") }
-        val combinedCookies = buildString {
-            if (jarCookies.isNotBlank()) append(jarCookies)
-            if (rawRespCookies.isNotBlank()) {
-                if (isNotEmpty()) append("; ")
-                append(rawRespCookies)
-            }
-        }
+        val combinedCookies = mergeCookies(jarCookies, rawRespCookies)
 
         val doc = watchResp.asJsoup()
 
@@ -436,7 +432,7 @@ abstract class WitAnime :
             reqBuilder.header("Cookie", combinedCookies)
         }
 
-        var sourcesResp = executeWith429Retry(client, reqBuilder.build())
+        var sourcesResp = executeWith429Retry(witClient, reqBuilder.build())
 
         if (!sourcesResp.isSuccessful) {
             val code = sourcesResp.code
@@ -453,13 +449,7 @@ abstract class WitAnime :
             runCatching { client.cookieJar.saveFromResponse(sourcesPath.toHttpUrl(), parsedPostCookies) }
         }
         val rawPostCookies = postCookieHeaders.joinToString("; ") { it.substringBefore(";") }
-        val sessionCookies = buildString {
-            if (combinedCookies.isNotBlank()) append(combinedCookies)
-            if (rawPostCookies.isNotBlank()) {
-                if (isNotEmpty()) append("; ")
-                append(rawPostCookies)
-            }
-        }
+        val sessionCookies = mergeCookies(combinedCookies, rawPostCookies)
 
         val sourcesJson = sourcesResp.parseAs<JsonObject>()
         val hosterMap = mutableMapOf<String, MutableList<ServerItem>>()
@@ -530,10 +520,11 @@ abstract class WitAnime :
             ?: return emptyList()
 
         val cleanBaseUrl = baseUrl.trimEnd('/')
+        val prefQuality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT) ?: PREF_QUALITY_DEFAULT
+        val orderedItems = items.sortedByDescending { it.quality.contains(prefQuality, ignoreCase = true) }
+        var hitRateLimit = false
 
-        val gateClient = client.newBuilder().followRedirects(false).build()
-
-        return items.flatMap { item ->
+        val videos = orderedItems.flatMap { item ->
             runCatching {
                 val endpoint = if (item.isDownload) "/watch/download-source/" else "/watch/stream-source/"
                 val gateEndpoint = if (item.isDownload) "/watch/download-gate/" else "/watch/stream-gate/"
@@ -555,22 +546,17 @@ abstract class WitAnime :
                     authBuilder.header("Cookie", item.cookies)
                 }
 
-                val authResp = runCatching { executeWith429Retry(client, authBuilder.build()) }.getOrNull()
+                val authResp = runCatching { executeWith429Retry(witClient, authBuilder.build()) }.getOrNull()
                     ?: return@flatMap emptyList()
                 val authCookies: String
                 authResp.use { resp ->
                     if (!resp.isSuccessful) {
+                        if (resp.code == 429) hitRateLimit = true
                         return@flatMap emptyList()
                     }
                     authCookies = resp.headers("Set-Cookie").joinToString("; ") { it.substringBefore(";") }
                 }
-                val gateCookies = buildString {
-                    if (item.cookies.isNotBlank()) append(item.cookies)
-                    if (authCookies.isNotBlank()) {
-                        if (isNotEmpty()) append("; ")
-                        append(authCookies)
-                    }
-                }
+                val gateCookies = mergeCookies(item.cookies, authCookies)
 
                 // 2. Gate endpoint to resolve redirect without sending WitAnime headers to external embed hosts.
                 // DO NOT pass the watch page as Referer: WitAnime gate returns 404 when Referer is sent!
@@ -587,7 +573,7 @@ abstract class WitAnime :
                     gateBuilder.header("Cookie", gateCookies)
                 }
 
-                val gateResp = runCatching { executeWith429Retry(gateClient, gateBuilder.build()) }.getOrNull()
+                val gateResp = runCatching { executeWith429Retry(witGateClient, gateBuilder.build()) }.getOrNull()
                     ?: return@flatMap emptyList()
 
                 val resolvedUrl = gateResp.use { resp ->
@@ -606,13 +592,38 @@ abstract class WitAnime :
                                 ?: finalUrl
                         }
                     } else {
+                        if (resp.code == 429) hitRateLimit = true
                         return@flatMap emptyList()
                     }
                 }
 
                 extractVideosFromUrl(resolvedUrl, "${hoster.hosterName} - ${item.quality}")
             }.getOrElse { emptyList() }
-        }.sortVideos()
+        }
+
+        if (videos.isEmpty() && hitRateLimit) {
+            throw Exception("تم حظر الطلب مؤقتاً (HTTP 429) بسبب قيود الموقع - يُرجى تبديل وضع الطيران أو تفعيل VPN لتغيير الـ IP والانتظار لحظة")
+        }
+
+        return videos.sortVideos()
+    }
+
+    private fun mergeCookies(vararg cookieStrings: String): String {
+        val cookieMap = linkedMapOf<String, String>()
+        cookieStrings.forEach { raw ->
+            raw.split(";").forEach { part ->
+                val trimmed = part.trim()
+                val eqIndex = trimmed.indexOf('=')
+                if (eqIndex > 0) {
+                    val name = trimmed.substring(0, eqIndex).trim()
+                    val value = trimmed.substring(eqIndex + 1).trim()
+                    if (name.isNotEmpty()) {
+                        cookieMap[name] = value
+                    }
+                }
+            }
+        }
+        return cookieMap.entries.joinToString("; ") { "${it.key}=${it.value}" }
     }
 
     private suspend fun executeWith429Retry(callClient: OkHttpClient, request: Request, maxRetries: Int = 2): Response {
