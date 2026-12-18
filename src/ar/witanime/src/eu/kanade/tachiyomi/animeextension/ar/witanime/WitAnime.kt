@@ -64,12 +64,12 @@ abstract class WitAnime :
         .rateLimit(1, 2.seconds)
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
-        .add("Referer", "$baseUrl/")
-        .add("User-Agent", CloudflareInterceptor.DEFAULT_USER_AGENT)
-        .add("sec-ch-ua", "\"Chromium\";v=\"131\", \"Google Chrome\";v=\"131\", \"Not_A Brand\";v=\"24\"")
-        .add("sec-ch-ua-mobile", "?0")
-        .add("sec-ch-ua-platform", "\"Windows\"")
-        .add("Accept-Language", "ar,en-US;q=0.9,en;q=0.8")
+        .set("Referer", "$baseUrl/")
+        .set("User-Agent", CloudflareInterceptor.DEFAULT_USER_AGENT)
+        .set("sec-ch-ua", "\"Chromium\";v=\"131\", \"Google Chrome\";v=\"131\", \"Not_A Brand\";v=\"24\"")
+        .set("sec-ch-ua-mobile", "?0")
+        .set("sec-ch-ua-platform", "\"Windows\"")
+        .set("Accept-Language", "ar,en-US;q=0.9,en;q=0.8")
 
     // Extractors
     private val mp4uploadExtractor by lazy { Mp4uploadExtractor(client) }
@@ -337,7 +337,7 @@ abstract class WitAnime :
     // ============================ Video Links =============================
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val cleanBaseUrl = baseUrl.trimEnd('/')
-        val cleanEpUrl = "/" + episode.url.removePrefix(cleanBaseUrl).trimStart('/')
+        val cleanEpUrl = "/" + episode.url.replace(Regex("^https?://[^/]+"), "").trimStart('/')
         val watchUrl = "$cleanBaseUrl$cleanEpUrl"
         val httpUrl = watchUrl.toHttpUrl()
 
@@ -590,13 +590,15 @@ abstract class WitAnime :
             val gateResp = runCatching { gateClient.newCall(gateBuilder.build()).execute() }.getOrNull()
                 ?: return@parallelCatchingFlatMap emptyList()
 
-            if (!gateResp.isSuccessful) {
-                gateResp.close()
-                return@parallelCatchingFlatMap emptyList()
+            val finalUrl: String
+            val gateHtml: String
+            gateResp.use { resp ->
+                if (!resp.isSuccessful) {
+                    return@parallelCatchingFlatMap emptyList()
+                }
+                finalUrl = resp.request.url.toString()
+                gateHtml = if (finalUrl.contains("/watch/")) resp.body.string() else ""
             }
-
-            val finalUrl = gateResp.request.url.toString()
-            val gateHtml = if (finalUrl.contains("/watch/")) gateResp.body.string() else ""
 
             val resolvedUrl = if (!finalUrl.contains("/watch/")) {
                 finalUrl
