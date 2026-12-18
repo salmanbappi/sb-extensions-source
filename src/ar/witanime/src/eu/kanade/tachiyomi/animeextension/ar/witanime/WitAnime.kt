@@ -485,24 +485,26 @@ abstract class WitAnime :
             }
         }
 
-        // Downloads
-        val downloadsObj = sourcesJson["downloads"]?.jsonObject
-        downloadsObj?.forEach { (quality, dlArray) ->
-            dlArray.jsonArray.forEach { d ->
-                val dObj = d.jsonObject
-                val token = dObj["token"]?.jsonPrimitive?.contentOrNull ?: return@forEach
-                val rawLabel = dObj["label"]?.jsonPrimitive?.contentOrNull ?: "Download"
-                val label = "[DL] " + rawLabel.replaceFirstChar { it.uppercase() }
-                hosterMap.getOrPut(label) { mutableListOf() }.add(
-                    ServerItem(
-                        quality = quality,
-                        token = token,
-                        isDownload = true,
-                        watchUrl = watchUrl,
-                        csrfToken = csrfToken,
-                        cookies = sessionCookies,
-                    ),
-                )
+        // Downloads (only as fallback when no streaming players exist; download links are often .zip archives)
+        if (hosterMap.isEmpty()) {
+            val downloadsObj = sourcesJson["downloads"]?.jsonObject
+            downloadsObj?.forEach { (quality, dlArray) ->
+                dlArray.jsonArray.forEach { d ->
+                    val dObj = d.jsonObject
+                    val token = dObj["token"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+                    val rawLabel = dObj["label"]?.jsonPrimitive?.contentOrNull ?: "Download"
+                    val label = "[DL] " + rawLabel.replaceFirstChar { it.uppercase() }
+                    hosterMap.getOrPut(label) { mutableListOf() }.add(
+                        ServerItem(
+                            quality = quality,
+                            token = token,
+                            isDownload = true,
+                            watchUrl = watchUrl,
+                            csrfToken = csrfToken,
+                            cookies = sessionCookies,
+                        ),
+                    )
+                }
             }
         }
 
@@ -620,8 +622,8 @@ abstract class WitAnime :
             if (response.code != 429 || attempt >= maxRetries) {
                 return response
             }
-            val retryAfterMs = response.header("Retry-After")?.toLongOrNull()?.times(1000L)?.coerceIn(2000L, 6000L)
-                ?: 2500L
+            val retryAfterMs = response.header("Retry-After")?.toLongOrNull()?.times(1000L)?.coerceIn(2000L, 15000L)
+                ?: (5000L * (attempt + 1))
             response.close()
             attempt++
             delay(retryAfterMs)
