@@ -31,7 +31,6 @@ import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.source.stream.StreamInterceptor
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.getPreferencesLazy
-import keiyoushi.utils.parallelCatchingFlatMap
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonString
 import kotlinx.coroutines.delay
@@ -49,6 +48,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import kotlin.time.Duration.Companion.seconds
 
 @Source
@@ -351,12 +351,7 @@ abstract class WitAnime :
             .header("Sec-Fetch-User", "?1")
             .build()
 
-        var watchResp = client.newCall(watchReq).execute()
-        if (watchResp.code == 429) {
-            watchResp.close()
-            delay(2500)
-            watchResp = client.newCall(watchReq).execute()
-        }
+        var watchResp = executeWith429Retry(client, watchReq)
 
         if (!watchResp.isSuccessful) {
             val code = watchResp.code
@@ -441,12 +436,7 @@ abstract class WitAnime :
             reqBuilder.header("Cookie", combinedCookies)
         }
 
-        var sourcesResp = client.newCall(reqBuilder.build()).execute()
-        if (sourcesResp.code == 429) {
-            sourcesResp.close()
-            delay(2500)
-            sourcesResp = client.newCall(reqBuilder.build()).execute()
-        }
+        var sourcesResp = executeWith429Retry(client, reqBuilder.build())
 
         if (!sourcesResp.isSuccessful) {
             val code = sourcesResp.code
@@ -539,78 +529,103 @@ abstract class WitAnime :
 
         val cleanBaseUrl = baseUrl.trimEnd('/')
 
-        return items.parallelCatchingFlatMap { item ->
-            val endpoint = if (item.isDownload) "/watch/download-source/" else "/watch/stream-source/"
-            val gateEndpoint = if (item.isDownload) "/watch/download-gate/" else "/watch/stream-gate/"
+        val gateClient = client.newBuilder().followRedirects(false).build()
 
-            // 1. Authorize token in session
-            val authBuilder = Request.Builder()
-                .url("$cleanBaseUrl$endpoint${item.token}")
-                .post("".toRequestBody(null))
-                .headers(headers)
-                .header("Referer", item.watchUrl)
-                .header("Origin", cleanBaseUrl)
-                .header("X-CSRF-TOKEN", item.csrfToken)
-                .header("Accept", "application/json, text/plain, */*")
-                .header("Sec-Fetch-Dest", "empty")
-                .header("Sec-Fetch-Mode", "cors")
-                .header("Sec-Fetch-Site", "same-origin")
+        return items.flatMap { item ->
+            runCatching {
+                val endpoint = if (item.isDownload) "/watch/download-source/" else "/watch/stream-source/"
+                val gateEndpoint = if (item.isDownload) "/watch/download-gate/" else "/watch/stream-gate/"
 
-            if (item.cookies.isNotBlank()) {
-                authBuilder.header("Cookie", item.cookies)
-            }
+                // 1. Authorize token in session
+                val authBuilder = Request.Builder()
+                    .url("$cleanBaseUrl$endpoint${item.token}")
+                    .post("".toRequestBody(null))
+                    .headers(headers)
+                    .header("Referer", item.watchUrl)
+                    .header("Origin", cleanBaseUrl)
+                    .header("X-CSRF-TOKEN", item.csrfToken)
+                    .header("Accept", "application/json, text/plain, */*")
+                    .header("Sec-Fetch-Dest", "empty")
+                    .header("Sec-Fetch-Mode", "cors")
+                    .header("Sec-Fetch-Site", "same-origin")
 
-            val authResp = runCatching { client.newCall(authBuilder.build()).execute() }.getOrNull()
-            val authCookies = authResp?.headers("Set-Cookie")?.joinToString("; ") { it.substringBefore(";") } ?: ""
-            val gateCookies = buildString {
-                if (item.cookies.isNotBlank()) append(item.cookies)
-                if (authCookies.isNotBlank()) {
-                    if (isNotEmpty()) append("; ")
-                    append(authCookies)
+                if (item.cookies.isNotBlank()) {
+                    authBuilder.header("Cookie", item.cookies)
                 }
-            }
-            authResp?.close()
 
-            // 2. Gate endpoint to follow redirect.
-            // DO NOT pass the watch page as Referer: WitAnime gate returns 404 when Referer is sent!
-            val gateBuilder = Request.Builder()
-                .url("$cleanBaseUrl$gateEndpoint${item.token}")
-                .headers(headers)
-                .removeHeader("Referer")
-                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                .header("Sec-Fetch-Dest", if (item.isDownload) "document" else "iframe")
-                .header("Sec-Fetch-Mode", "navigate")
-                .header("Sec-Fetch-Site", "same-origin")
-
-            if (gateCookies.isNotBlank()) {
-                gateBuilder.header("Cookie", gateCookies)
-            }
-
-            val gateClient = client.newBuilder().followRedirects(true).build()
-            val gateResp = runCatching { gateClient.newCall(gateBuilder.build()).execute() }.getOrNull()
-                ?: return@parallelCatchingFlatMap emptyList()
-
-            val finalUrl: String
-            val gateHtml: String
-            gateResp.use { resp ->
-                if (!resp.isSuccessful) {
-                    return@parallelCatchingFlatMap emptyList()
+                val authResp = runCatching { executeWith429Retry(client, authBuilder.build()) }.getOrNull()
+                    ?: return@flatMap emptyList()
+                val authCookies: String
+                authResp.use { resp ->
+                    if (!resp.isSuccessful) {
+                        return@flatMap emptyList()
+                    }
+                    authCookies = resp.headers("Set-Cookie").joinToString("; ") { it.substringBefore(";") }
                 }
-                finalUrl = resp.request.url.toString()
-                gateHtml = if (finalUrl.contains("/watch/")) resp.body.string() else ""
-            }
+                val gateCookies = buildString {
+                    if (item.cookies.isNotBlank()) append(item.cookies)
+                    if (authCookies.isNotBlank()) {
+                        if (isNotEmpty()) append("; ")
+                        append(authCookies)
+                    }
+                }
 
-            val resolvedUrl = if (!finalUrl.contains("/watch/")) {
-                finalUrl
-            } else {
-                val gateDoc = org.jsoup.Jsoup.parse(gateHtml, cleanBaseUrl)
-                gateDoc.selectFirst("iframe")?.let { it.attr("abs:src").ifBlank { it.attr("src") }.ifBlank { it.attr("data-src") } }
-                    ?: gateDoc.selectFirst("source, video")?.let { it.attr("abs:src").ifBlank { it.attr("src") } }
-                    ?: finalUrl
-            }
+                // 2. Gate endpoint to resolve redirect without sending WitAnime headers to external embed hosts.
+                // DO NOT pass the watch page as Referer: WitAnime gate returns 404 when Referer is sent!
+                val gateBuilder = Request.Builder()
+                    .url("$cleanBaseUrl$gateEndpoint${item.token}")
+                    .headers(headers)
+                    .removeHeader("Referer")
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                    .header("Sec-Fetch-Dest", if (item.isDownload) "document" else "iframe")
+                    .header("Sec-Fetch-Mode", "navigate")
+                    .header("Sec-Fetch-Site", "same-origin")
 
-            extractVideosFromUrl(resolvedUrl, "${hoster.hosterName} - ${item.quality}")
+                if (gateCookies.isNotBlank()) {
+                    gateBuilder.header("Cookie", gateCookies)
+                }
+
+                val gateResp = runCatching { executeWith429Retry(gateClient, gateBuilder.build()) }.getOrNull()
+                    ?: return@flatMap emptyList()
+
+                val resolvedUrl = gateResp.use { resp ->
+                    if (resp.isRedirect) {
+                        val location = resp.header("Location").orEmpty()
+                        if (location.isBlank()) return@flatMap emptyList()
+                        resp.request.url.resolve(location)?.toString() ?: return@flatMap emptyList()
+                    } else if (resp.isSuccessful) {
+                        val finalUrl = resp.request.url.toString()
+                        if (!finalUrl.contains("/watch/")) {
+                            finalUrl
+                        } else {
+                            val gateDoc = org.jsoup.Jsoup.parse(resp.body.string(), cleanBaseUrl)
+                            gateDoc.selectFirst("iframe")?.let { it.attr("abs:src").ifBlank { it.attr("src") }.ifBlank { it.attr("data-src") } }
+                                ?: gateDoc.selectFirst("source, video")?.let { it.attr("abs:src").ifBlank { it.attr("src") } }
+                                ?: finalUrl
+                        }
+                    } else {
+                        return@flatMap emptyList()
+                    }
+                }
+
+                extractVideosFromUrl(resolvedUrl, "${hoster.hosterName} - ${item.quality}")
+            }.getOrElse { emptyList() }
         }.sortVideos()
+    }
+
+    private suspend fun executeWith429Retry(callClient: OkHttpClient, request: Request, maxRetries: Int = 2): Response {
+        var attempt = 0
+        while (true) {
+            val response = callClient.newCall(request).execute()
+            if (response.code != 429 || attempt >= maxRetries) {
+                return response
+            }
+            val retryAfterMs = response.header("Retry-After")?.toLongOrNull()?.times(1000L)?.coerceIn(2000L, 6000L)
+                ?: 2500L
+            response.close()
+            attempt++
+            delay(retryAfterMs)
+        }
     }
 
     private suspend fun extractVideosFromUrl(url: String, qualityLabel: String): List<Video> = runCatching {
