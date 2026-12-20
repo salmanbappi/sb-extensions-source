@@ -877,7 +877,7 @@ abstract class Lunar :
                     val effectiveHeaders = if (isProxied) headers else streamHeaders
                     val effectiveReferer = if (isProxied) baseUrl else referer
 
-                    if (src.isM3U8 || decodedUrl.contains(".m3u8")) {
+                    if (src.isM3U8 || decodedUrl.contains(".m3u8") || src.type?.contains("mpegurl", ignoreCase = true) == true) {
                         videos.addAll(
                             playlistUtils.extractFromHls(
                                 playlistUrl = finalUrl,
@@ -1025,7 +1025,6 @@ abstract class Lunar :
     }
 
     private fun decodeRctxKeys(props: JSONObject): Pair<String, String>? {
-        val magic = intArrayOf(51, 59, 74)
         val keys = props.keys()
         while (keys.hasNext()) {
             val k = keys.next()
@@ -1036,7 +1035,7 @@ abstract class Lunar :
             var blockIdx = 0
             val sha = MessageDigest.getInstance("SHA-256")
             while (keystream.size < raw.size) {
-                val digest = sha.digest("99738650c29f6003ee3ca9d6f16cc646|$k|$blockIdx".toByteArray(Charsets.UTF_8))
+                val digest = sha.digest("$RCTX_SALT|$k|$blockIdx".toByteArray(Charsets.UTF_8))
                 for (b in digest) keystream.add(b.toInt() and 0xFF)
                 blockIdx++
             }
@@ -1044,7 +1043,7 @@ abstract class Lunar :
                 ((raw[idx].toInt() and 0xFF) xor keystream[idx]).toChar()
             }
             val parts = String(decChars).split("|")
-            if (parts.size != 6 || parts[0] != "rhoj5ipq") continue
+            if (parts.size != 6 || parts[0] != RCTX_TAG) continue
 
             val seed = parts[1].toIntOrNull(16) ?: continue
             val a = parts[2].toIntOrNull(16) ?: continue
@@ -1109,7 +1108,7 @@ abstract class Lunar :
                 prev = cur
             }
             if (!validHex || out.size < 7) continue
-            if (out[0] != magic[0] || out[1] != magic[1] || out[2] != magic[2]) continue
+            if (out[0] != RCTX_MAGIC[0] || out[1] != RCTX_MAGIC[1] || out[2] != RCTX_MAGIC[2]) continue
             val l1 = (out[3] shl 8) or out[4]
             val l2 = (out[5] shl 8) or out[6]
             if (l1 <= 0 || l2 <= 0 || 7 + l1 + l2 > out.size) continue
@@ -1800,6 +1799,9 @@ abstract class Lunar :
         private const val API_BASE = "https://api.lunarx.cz"
         private const val CLUSTER_BASE = "https://cluster.lunarx.cz"
         private const val UWU_KEY = "10b06cdc1ca48c9fb0b94af97cc040cf"
+        private const val RCTX_SALT = "29070f6aa2c8022d13a455b33388add2"
+        private const val RCTX_TAG = "fq90508r"
+        private val RCTX_MAGIC = intArrayOf(206, 100, 66)
 
         private val VERMILLION_SERVER_ORDER = listOf(
             "yuki", "sora", "nero", "zuna", "beep", "kami", "mizu", "zone", "doki", "nuri", "neko", "ozzy", "vanity", "miku", "kiwi",
@@ -1913,6 +1915,7 @@ abstract class Lunar :
     data class VermillionSourceUrl(
         val url: String? = null,
         val quality: String? = null,
+        val type: String? = null,
         val isM3U8: Boolean = false,
     )
 
