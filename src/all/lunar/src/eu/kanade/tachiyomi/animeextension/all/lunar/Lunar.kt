@@ -1201,6 +1201,54 @@ abstract class Lunar :
     ): List<Video> {
         val videos = mutableListOf<Video>()
 
+        if (anilistId != null) {
+            runCatching {
+                val directUrl = "$API_BASE/api/3rdprovider?anilist=$anilistId&episode=$episode&m3u8=true&a=0&audio=sub"
+                val streamData = client.newCall(GET(directUrl, headers)).execute().use {
+                    it.parseAs<ThirdPartyM3u8Response>(json).streamData
+                } ?: return@runCatching
+                val rawM3u8 = streamData.m3u8Url?.takeIf { it.isNotBlank() } ?: return@runCatching
+                val decodedM3u8 = decodeVermillionUrl(rawM3u8, anilistId, episode) ?: return@runCatching
+
+                val subtitleTracks = streamData.subtitles.mapNotNull { sub ->
+                    val subUrl = sub.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val label = sub.title?.takeIf { it.isNotBlank() }
+                        ?: sub.languageName?.takeIf { it.isNotBlank() }
+                        ?: sub.language
+                        ?: "English"
+                    Track(subUrl, label)
+                }
+
+                val prefix = when {
+                    streamData.hasDub && showProvider -> "[Dual] [Lunar] "
+                    streamData.hasDub -> "[Dual] "
+                    showProvider -> "[Sub] [Lunar] "
+                    else -> "[Sub] "
+                }
+
+                val directVideos = playlistUtils.extractFromHls(
+                    playlistUrl = decodedM3u8,
+                    referer = "$baseUrl/",
+                    masterHeaders = headers,
+                    videoHeaders = headers,
+                    videoNameGen = { q -> prefix + q },
+                    subtitleList = subtitleTracks,
+                )
+
+                val thumbnailVtt = streamData.thumbnailsVttUrl?.takeIf { it.isNotBlank() }
+                videos.addAll(
+                    if (thumbnailVtt != null) {
+                        directVideos.map { it.copy(internalData = "$THUMBNAILS_PREFIX$thumbnailVtt") }
+                    } else {
+                        directVideos
+                    },
+                )
+            }
+            if (videos.isNotEmpty()) {
+                return videos.sortVideos()
+            }
+        }
+
         fun tryFetchUrl(url: String) {
             val thirdData = client.newCall(GET(url, headers)).execute().use {
                 it.parseAs<ThirdPartyResponse>(json)
@@ -1996,6 +2044,27 @@ abstract class Lunar :
         val hasDub: Boolean = true,
         val subProviders: List<String> = emptyList(),
         val dubProviders: List<String> = emptyList(),
+    )
+
+    @Serializable
+    data class ThirdPartyM3u8Response(
+        @SerialName("stream_data") val streamData: ThirdPartyStreamData? = null,
+    )
+
+    @Serializable
+    data class ThirdPartyStreamData(
+        @SerialName("m3u8_url") val m3u8Url: String? = null,
+        @SerialName("has_dub") val hasDub: Boolean = false,
+        @SerialName("thumbnails_vtt_url") val thumbnailsVttUrl: String? = null,
+        val subtitles: List<ThirdPartySubtitleItem> = emptyList(),
+    )
+
+    @Serializable
+    data class ThirdPartySubtitleItem(
+        val url: String? = null,
+        val title: String? = null,
+        @SerialName("language_name") val languageName: String? = null,
+        val language: String? = null,
     )
 
     @Serializable
