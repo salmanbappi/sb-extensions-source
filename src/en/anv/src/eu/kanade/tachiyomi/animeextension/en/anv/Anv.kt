@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.animeextension.en.anv
 
 import android.content.SharedPreferences
 import androidx.preference.PreferenceScreen
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
@@ -28,7 +29,7 @@ import org.jsoup.Jsoup
 import uy.kohesive.injekt.injectLazy
 
 @Source
-abstract class Anv : AniSource() {
+abstract class Anv : AniSource(), ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
