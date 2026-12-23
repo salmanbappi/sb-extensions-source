@@ -27,8 +27,7 @@ object AnvFilters {
         val status: String? = null,
         val sort: String? = null,
     ) {
-        fun hasAnyFilter(): Boolean =
-            genre != null || year != null || season != null || format != null || status != null
+        fun hasAnyFilter(): Boolean = genre != null || year != null || season != null || format != null || status != null
     }
 
     fun getFilterList(): AnimeFilterList = AnimeFilterList(
