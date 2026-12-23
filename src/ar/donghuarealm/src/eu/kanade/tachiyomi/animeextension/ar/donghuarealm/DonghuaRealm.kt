@@ -162,7 +162,8 @@ abstract class DonghuaRealm : AniSource() {
                     .map { ep ->
                         SEpisode.create().apply {
                             val num = ep.episodeNumber.ifBlank { ep.sortOrder?.toString() ?: "0" }
-                            url = "/watch/$slug/$num?seriesId=${ep.seriesId}&epId=${ep.id}"
+                            val encodedNum = URLEncoder.encode(num, "UTF-8")
+                            url = "/watch/$slug/$encodedNum?seriesId=${ep.seriesId}&epId=${ep.id}&epNum=$encodedNum"
                             name = buildString {
                                 append("الحلقة $num")
                                 if (!ep.title.isNullOrBlank()) append(" - ${ep.title.trim()}")
@@ -205,7 +206,8 @@ abstract class DonghuaRealm : AniSource() {
         }
 
         val fullUrl = "$baseUrl$rawUrl".toHttpUrl()
-        val episodeNumber = fullUrl.pathSegments.lastOrNull()?.takeIf { it.isNotBlank() }
+        val episodeNumber = fullUrl.queryParameter("epNum")?.takeIf { it.isNotBlank() }
+            ?: fullUrl.pathSegments.lastOrNull()?.takeIf { it.isNotBlank() }
             ?: error("تعذر تحديد رقم الحلقة")
         val seriesId = fullUrl.queryParameter("seriesId")?.toIntOrNull()
             ?: run {
@@ -339,12 +341,29 @@ abstract class DonghuaRealm : AniSource() {
         fun addCandidate(raw: String?, label: String) {
             val clean = raw?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") } ?: return
             if (!seen.add(clean)) return
+            val directVideos = if (isDirectVideoUrl(clean)) {
+                val mediaHeaders = Headers.Builder()
+                    .set("User-Agent", USER_AGENT)
+                    .set("Referer", "$baseUrl/")
+                    .build()
+                listOf(
+                    Video(
+                        videoUrl = clean,
+                        videoTitle = label,
+                        headers = mediaHeaders,
+                        subtitleTracks = subtitles,
+                    ),
+                )
+            } else {
+                null
+            }
             hosters.add(
                 Hoster(
                     hosterUrl = clean,
                     hosterName = label,
+                    videoList = directVideos,
                     internalData = serializedSubs,
-                    lazy = true,
+                    lazy = false,
                 ),
             )
         }
