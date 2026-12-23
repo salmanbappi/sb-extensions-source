@@ -109,7 +109,7 @@ abstract class Anv : AniSource() {
             operation = "AnimeDetail",
             variables = CatalogVariables(slug = slug),
         )
-        val media = res.data?.Media ?: return SAnimeUpdate(null, null)
+        val media = res.data?.Media ?: return SAnimeUpdate(anime, episodes)
 
         val updatedAnime = if (fetchDetails) {
             SAnime.create().apply {
@@ -128,7 +128,7 @@ abstract class Anv : AniSource() {
                 }
             }
         } else {
-            null
+            anime
         }
 
         val updatedEpisodes = if (fetchEpisodes) {
@@ -143,7 +143,7 @@ abstract class Anv : AniSource() {
                 }
             }.reversed()
         } else {
-            null
+            episodes
         }
 
         return SAnimeUpdate(updatedAnime, updatedEpisodes)
