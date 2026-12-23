@@ -1,236 +1,227 @@
 package eu.kanade.tachiyomi.animeextension.all.castletv
 
+import eu.kanade.tachiyomi.animesource.model.SAnime
+import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.Track
 import kotlinx.serialization.Serializable
 
 @Serializable
-data class CastleApiResponse(
-    val code: Int? = null,
+class ApiResponse<T>(
+    val code: Int,
     val msg: String? = null,
-    val data: String? = null,
+    val data: T? = null,
+)
+
+// ============================== Catalogue ==============================
+
+@Serializable
+class SectionDto(
+    val rows: List<RowDto> = emptyList(),
 )
 
 @Serializable
-data class SecurityKeyResponse(
-    val code: Int? = null,
-    val msg: String? = null,
-    val data: String? = null,
-)
+class RowDto(
+    val id: Long,
+    val name: String = "",
+    private val type: Int? = null,
+    private val contents: List<ContentDto>? = null,
+) {
+    // Rows also hold celebrities, which have no videos
+    val titles get() = contents.orEmpty().filter { it.redirectType == REDIRECT_TITLE }
+
+    val isBanner get() = type == ROW_BANNER
+
+    companion object {
+        private const val REDIRECT_TITLE = 1
+        private const val ROW_BANNER = 4
+    }
+}
 
 @Serializable
-data class DecryptedResponse(
-    val code: Int? = null,
-    val msg: String? = null,
-    val data: HomePageData? = null,
-)
-
-@Serializable
-data class HomePageData(
-    val page: Int? = null,
-    val pages: Int? = null,
-    val size: Int? = null,
-    val total: Int? = null,
-    val rows: List<HomePageRow>? = null,
-)
-
-@Serializable
-data class HomePageRow(
-    val id: Long? = null,
-    val name: String? = null,
-    val coverImage: String? = null,
-    val coverImageHeight: Int? = null,
-    val coverImageWidth: Int? = null,
-    val type: Int? = null,
-    val redirectType: Int? = null,
-    val briefIntroduction: String? = null,
-    val contents: List<ContentItem>? = null,
-)
-
-@Serializable
-data class ContentItem(
-    val title: String? = null,
-    val coverImage: String? = null,
+class ContentDto(
+    private val title: String,
+    private val coverImage: String? = null,
     val redirectType: Int? = null,
     val redirectId: Long? = null,
-    val movieType: Int? = null,
-    val score: Double? = null,
-    val publishTime: Long? = null,
-    val heat: Int? = null,
-    val order: Int? = null,
-    val unlockPlayback: Boolean? = null,
-    val languages: List<String>? = null,
-    val excludeChannelIds: List<Int>? = null,
-    val memberLevel: Int? = null,
-    val standardExpireTime: Long? = null,
-    val indiaResolutionLabel: String? = null,
-    val standardNewExpireTime: Long? = null,
-    val countdownHourNew: Int? = null,
-    val countdownHour: Int? = null,
-    val serverTime: Long? = null,
+    val publishTime: Long = 0L,
+    val heat: Long = 0L,
+    val score: Double = 0.0,
+    val languages: List<String> = emptyList(),
+) {
+    fun toSAnime() = SAnime.create().apply {
+        url = redirectId!!.toString()
+        title = this@ContentDto.title.trim()
+        thumbnail_url = coverImage
+    }
+}
+
+@Serializable
+class SearchDto(
+    val pages: Int = 0,
+    val rows: List<MovieDto> = emptyList(),
+)
+
+// =============================== Details ===============================
+
+@Serializable
+class MovieDto(
+    val id: Long,
+    private val title: String,
+    private val originalTitle: String? = null,
+    private val score: Double? = null,
+    private val movieType: Int? = null,
+    private val memberLevel: Int? = null,
+    private val coverHorizontalImage: String? = null,
+    private val coverVerticalImage: String? = null,
+    private val briefIntroduction: String? = null,
+    private val languages: List<String>? = null,
+    private val tags: List<String>? = null,
+    private val countries: List<String>? = null,
+    private val directors: List<PersonDto>? = null,
+    private val actors: List<PersonDto>? = null,
+    private val totalNumber: Int? = null,
+    private val updateNumber: Int? = null,
+    val episodes: List<EpisodeDto>? = null,
+    val seasons: List<SeasonDto>? = null,
+) {
+    val isMovie get() = movieType == TYPE_MOVIE
+
+    fun toSAnime() = SAnime.create().apply {
+        url = id.toString()
+        title = this@MovieDto.title.trim()
+        thumbnail_url = coverVerticalImage ?: coverHorizontalImage
+        author = directors?.joinToString { it.name }
+        artist = actors?.joinToString { it.name }
+        genre = tags?.joinToString { it.trim() }
+        status = when {
+            isMovie -> SAnime.COMPLETED
+            // Equal numbers don't mean the end: airing shows often have them too
+            updateNumber != null && totalNumber != null && updateNumber < totalNumber -> SAnime.ONGOING
+            else -> SAnime.UNKNOWN
+        }
+        description = buildList {
+            briefIntroduction?.trim()?.takeIf { it.isNotEmpty() }?.let { add("$it\n") }
+            when (memberLevel) {
+                LEVEL_LAST_EPISODES -> add("The newest episodes are for Castle TV members, and only short previews here")
+                LEVEL_ALL -> add("For Castle TV members: only short previews here")
+            }
+            originalTitle?.takeIf { it.isNotBlank() }?.let { add("Original title: $it") }
+            score?.takeIf { it > 0 }?.let { add("Score: $it") }
+            countries?.takeIf { it.isNotEmpty() }?.let { add("Country: ${it.joinToString()}") }
+            languages?.takeIf { it.isNotEmpty() }?.let { add("Audio: ${it.joinToString()}") }
+        }.joinToString("\n")
+    }
+
+    companion object {
+        private const val TYPE_MOVIE = 2
+        private const val LEVEL_LAST_EPISODES = 1
+        private const val LEVEL_ALL = 2
+    }
+}
+
+@Serializable
+class PersonDto(
+    val name: String = "",
 )
 
 @Serializable
-data class MovieDetailsResponse(
-    val code: Int? = null,
-    val msg: String? = null,
-    val data: MovieDetails? = null,
+class SeasonDto(
+    val movieId: Long,
+    val number: Int = 0,
 )
 
 @Serializable
-data class MovieDetails(
-    val id: Long? = null,
-    val title: String? = null,
-    val score: Double? = null,
-    val movieType: Int? = null,
-    val movieTypeName: String? = null,
-    val coverHorizontalImage: String? = null,
-    val coverVerticalImage: String? = null,
-    val unlockPlayback: Boolean? = null,
-    val seasonDescription: String? = null,
-    val languages: List<String>? = null,
-    val lastEpisodeCount: Int? = null,
-    val serverTime: Long? = null,
-    val totalNumber: Int? = null,
-    val woolUser: Boolean? = null,
-    val briefIntroduction: String? = null,
-    val publishTime: Long? = null,
-    val tags: List<String>? = null,
-    val countries: List<String>? = null,
-    val isAuthorized: Boolean? = null,
-    val originalTitle: String? = null,
-    val directors: List<Person>? = null,
-    val actors: List<Person>? = null,
-    val episodes: List<ApiEpisode>? = null,
-    val seasonNumber: Int? = null,
-    val updateNumber: Int? = null,
-    val watchCount: Long? = null,
-    val commentTotal: Int? = null,
-    val previewTime: Int? = null,
-    val seasons: List<Season>? = null,
-    val audioTags: List<String>? = null,
-    val countryIds: List<Long>? = null,
-    val tagIds: List<Long>? = null,
-    val resolution: Int? = null,
-    val indiaResolutionLabel: String? = null,
-    val titbits: List<Titbit>? = null,
+class EpisodeDto(
+    val id: Long,
+    private val title: String? = null,
+    val number: Int = 0,
+    private val coverImage: String? = null,
+    private val onlineTime: Long? = null,
+    val videos: List<QualityDto>? = null,
+    val tracks: List<TrackDto>? = null,
+) {
+    /** @param season the season number, or null if the anime has only one */
+    fun toSEpisode(movie: MovieDto, season: Int?) = SEpisode.create().apply {
+        url = "${movie.id}/${this@EpisodeDto.id}"
+        name = when {
+            movie.isMovie -> "Movie"
+            else -> buildString {
+                if (season != null) append("Season $season ")
+                append("Episode $number")
+                title?.trim()
+                    ?.takeUnless { it.isEmpty() || it == number.toString() || it.equals("Episode $number", ignoreCase = true) }
+                    ?.let { append(" - $it") }
+            }
+        }
+        date_upload = onlineTime ?: 0L
+        preview_url = coverImage
+    }
+}
+
+@Serializable
+class QualityDto(
+    val resolution: Int,
 )
 
 @Serializable
-data class Person(
-    val id: Long? = null,
-    val name: String? = null,
-    val avatar: String? = null,
-)
-
-@Serializable
-data class ApiEpisode(
-    val id: Long? = null,
-    val title: String? = null,
-    val number: Int? = null,
-    val coverImage: String? = null,
-    val duration: Int? = null,
-    val videos: List<VideoQuality>? = null,
-    val playResolution: Int? = null,
-    val mobileTrafficPlayResolution: Int? = null,
-    val tracks: List<Track>? = null,
-    val onlineTime: Long? = null,
-)
-
-@Serializable
-data class VideoQuality(
-    val resolution: Int? = null,
-    val resolutionDescription: String? = null,
-    val size: Long? = null,
-    val premiumProPermission: Boolean? = null,
-)
-
-@Serializable
-data class Track(
+class TrackDto(
     val languageId: Int? = null,
-    val languageName: String? = null,
-    val abbreviate: String? = null,
-    val isDefault: Boolean? = null,
+    private val languageName: String? = null,
+    private val abbreviate: String? = null,
     val existIndividualVideo: Boolean? = null,
-    val order: Int? = null,
-    val index: Int? = null,
+) {
+    val name get() = languageName ?: abbreviate ?: "Unknown"
+}
+
+// =============================== Videos ================================
+
+@Serializable
+class HosterData(
+    val movieId: String,
+    val episodeId: String,
+    val languageId: Int?,
+    val resolutions: List<Int>,
 )
 
 @Serializable
-data class Season(
-    val movieId: Long? = null,
-    val number: Int? = null,
-    val description: String? = null,
-    val isCurrent: Boolean? = null,
+class VideoRequestDto(
+    private val mode: String = "1",
+    private val appMarket: String = "GuanWang",
+    private val clientType: String,
+    private val woolUser: String = "false",
+    private val apkSignKey: String,
+    private val androidVersion: String,
+    private val movieId: String,
+    private val episodeId: String,
+    private val languageId: String? = null,
+    private val isNewUser: String = "true",
+    private val resolution: String,
+    private val packageName: String,
+    private val deviceId: String,
 )
 
 @Serializable
-data class Titbit(
-    val id: String? = null,
-    val name: String? = null,
-    val videoCategory: Int? = null,
-    val coverImage: String? = null,
-)
-
-@Serializable
-data class SearchApiResponse(
-    val code: Int? = null,
-    val msg: String? = null,
-    val data: SearchData? = null,
-)
-
-@Serializable
-data class SearchData(
-    val page: Int? = null,
-    val pages: Int? = null,
-    val size: Int? = null,
-    val total: Int? = null,
-    val rows: List<SearchResultItem>? = null,
-)
-
-@Serializable
-data class SearchResultItem(
-    val id: Long? = null,
-    val title: String? = null,
-    val score: Double? = null,
-    val movieType: Int? = null,
-    val movieTypeName: String? = null,
-    val coverHorizontalImage: String? = null,
-    val coverVerticalImage: String? = null,
-    val unlockPlayback: Boolean? = null,
-    val seasonDescription: String? = null,
-    val languages: List<String>? = null,
-    val lastEpisodeCount: Int? = null,
-    val serverTime: Long? = null,
-    val woolUser: Boolean? = null,
-    val briefIntroduction: String? = null,
-    val publishTime: Long? = null,
-    val tags: List<String>? = null,
-    val countries: List<String>? = null,
-)
-
-@Serializable
-data class VideoResponse(
-    val code: Int? = null,
-    val msg: String? = null,
-    val data: VideoData? = null,
-)
-
-@Serializable
-data class VideoData(
+class VideoDto(
     val videoUrl: String? = null,
-    val expireTime: Long? = null,
     val isPreview: Boolean? = null,
-    val videos: List<VideoQuality>? = null,
-    val subtitles: List<SubtitleData>? = null,
     val inBlacklist: Boolean? = null,
     val permissionDenied: Boolean? = null,
-)
+    val videos: List<QualityDto>? = null,
+    private val subtitles: List<SubtitleDto>? = null,
+) {
+    val subtitleTracks get() = subtitles.orEmpty().mapNotNull { it.toTrack() }
+}
 
 @Serializable
-data class SubtitleData(
-    val languageId: Int? = null,
-    val abbreviate: String? = null,
-    val title: String? = null,
-    val url: String? = null,
-    val isDefault: Boolean? = null,
-    val isAI: Int? = null,
-)
+class SubtitleDto(
+    private val title: String? = null,
+    private val abbreviate: String? = null,
+    private val url: String? = null,
+    private val isAI: Int? = null,
+) {
+    fun toTrack(): Track? {
+        if (url.isNullOrBlank()) return null
+        val language = title ?: abbreviate ?: "Unknown"
+        return Track(url, if (isAI == 1) "$language (AI)" else language)
+    }
+}
