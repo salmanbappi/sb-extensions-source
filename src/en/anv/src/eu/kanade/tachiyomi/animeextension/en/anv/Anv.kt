@@ -29,7 +29,9 @@ import org.jsoup.Jsoup
 import uy.kohesive.injekt.injectLazy
 
 @Source
-abstract class Anv : AniSource(), ConfigurableAnimeSource {
+abstract class Anv :
+    AniSource(),
+    ConfigurableAnimeSource {
 
     override val supportsLatest = true
 
