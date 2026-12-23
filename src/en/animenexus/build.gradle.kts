@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "AnimeNexus"
-    versionCode = 2
+    versionCode = 3
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

@@ -27,7 +27,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.OkHttpClient
 import okhttp3.Response
 import uy.kohesive.injekt.injectLazy
 
@@ -37,10 +36,6 @@ abstract class AnimeNexus :
     ConfigurableAnimeSource {
 
     override val supportsLatest = true
-
-    override val client: OkHttpClient by lazy {
-        network.cloudflareClient
-    }
 
     private val json: Json by injectLazy()
 
@@ -61,8 +56,8 @@ abstract class AnimeNexus :
 
     // ============================== Popular ===============================
 
-    override suspend fun fetchPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
-        val url = "$API_BASE/api/anime/discover".toHttpUrl().newBuilder()
+    override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+        val apiUrl = "$API_BASE/api/anime/discover".toHttpUrl().newBuilder()
             .addQueryParameter("sort", "popular")
             .addQueryParameter("period", "all")
             .addQueryParameter("page", page.toString())
@@ -71,14 +66,14 @@ abstract class AnimeNexus :
             .addQueryParameter("includes[]", "genres")
             .build()
 
-        client.newCall(GET(url, headers)).awaitSuccess().use { response ->
+        client.newCall(GET(apiUrl.toString(), headers)).awaitSuccess().use { response ->
             parseAnimeList(response)
         }
     }
 
     // ============================== Latest ================================
 
-    override suspend fun fetchLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
         val audioPref = preferences.getString(PREF_LATEST_AUDIO_KEY, PREF_LATEST_AUDIO_DEFAULT) ?: "all"
         val urlBuilder = "$API_BASE/api/anime/latest/all".toHttpUrl().newBuilder()
             .addQueryParameter("page", page.toString())
@@ -88,21 +83,21 @@ abstract class AnimeNexus :
             urlBuilder.addQueryParameter("audio", audioPref)
         }
 
-        client.newCall(GET(urlBuilder.build(), headers)).awaitSuccess().use { response ->
+        client.newCall(GET(urlBuilder.build().toString(), headers)).awaitSuccess().use { response ->
             parseAnimeList(response)
         }
     }
 
     // ============================== Search ================================
 
-    override suspend fun fetchSearchAnime(
+    override suspend fun getSearchAnime(
         page: Int,
         query: String,
         filters: AnimeFilterList,
     ): AnimesPage = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isNotEmpty()) {
-            val url = "$API_BASE/api/anime/shows".toHttpUrl().newBuilder()
+            val apiUrl = "$API_BASE/api/anime/shows".toHttpUrl().newBuilder()
                 .addQueryParameter("search", trimmed)
                 .addQueryParameter("page", page.toString())
                 .addQueryParameter("perPage", PAGE_SIZE.toString())
@@ -110,7 +105,7 @@ abstract class AnimeNexus :
                 .addQueryParameter("includes[]", "genres")
                 .build()
 
-            return@withContext client.newCall(GET(url, headers)).awaitSuccess().use { response ->
+            return@withContext client.newCall(GET(apiUrl.toString(), headers)).awaitSuccess().use { response ->
                 parseAnimeList(response)
             }
         }
@@ -175,29 +170,38 @@ abstract class AnimeNexus :
 
     // =========================== Anime Details ============================
 
-    override suspend fun fetchAnimeDetailsAndEpisodes(
+    override suspend fun fetchAnimeUpdate(
         anime: SAnime,
         episodes: List<SEpisode>,
-        forceUpdate: Boolean,
+        fetchDetails: Boolean,
+        fetchEpisodes: Boolean,
     ): SAnimeUpdate = withContext(Dispatchers.IO) {
+        if (!fetchDetails && !fetchEpisodes) {
+            return@withContext SAnimeUpdate(anime, episodes)
+        }
+
         val seriesId = extractIdFromPath(anime.url)
         val detailsDeferred = async {
             val dto = fetchDetailsDto(seriesId)
             dto to buildDetailsAnime(anime, dto)
         }
-        val episodesDeferred = async {
-            fetchAllEpisodes(seriesId, anime)
+        val episodesDeferred = if (fetchEpisodes) {
+            async { fetchAllEpisodes(seriesId, anime) }
+        } else {
+            null
         }
 
         val (detailsDto, builtAnime) = detailsDeferred.await()
-        val rawEpisodes = episodesDeferred.await()
-
-        val enrichedAnime = enrichDetails(builtAnime, detailsDto)
-        val enrichedEpisodes = enrichEpisodes(enrichedAnime, detailsDto, rawEpisodes)
+        val finalAnime = if (fetchDetails) enrichDetails(builtAnime, detailsDto) else anime
+        val finalEpisodes = if (episodesDeferred != null) {
+            enrichEpisodes(finalAnime, detailsDto, episodesDeferred.await())
+        } else {
+            episodes
+        }
 
         SAnimeUpdate(
-            anime = enrichedAnime,
-            episodes = enrichedEpisodes,
+            anime = finalAnime,
+            episodes = finalEpisodes,
         )
     }
 
@@ -215,13 +219,12 @@ abstract class AnimeNexus :
     private fun buildDetailsAnime(baseAnime: SAnime, data: AnimeDetailsDto?): SAnime {
         if (data == null) return baseAnime
         val isMovie = data.type?.contains("movie", ignoreCase = true) == true
-        val scoreStr = data.average?.score?.let { String.format("%.2f / 10", it) }
         val detailsBlock = EpisodeMetadataFetcher.formatMediaDetails(
             isMovie = isMovie,
             premiered = listOfNotNull(data.premiered, data.releaseDate?.take(4)).joinToString(" ").ifBlank { null },
+            episodesCount = data.episodeCount,
             status = data.status,
             contentRating = data.parentalRating,
-            score = scoreStr,
         )
         val linksBlock = EpisodeMetadataFetcher.formatDatabaseLinks(
             malId = data.malId?.toString(),
@@ -309,13 +312,13 @@ abstract class AnimeNexus :
 
     override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = withContext(Dispatchers.IO) {
         val seriesId = extractIdFromPath(anime.url)
-        val url = "$API_BASE/api/anime/details/related".toHttpUrl().newBuilder()
+        val apiUrl = "$API_BASE/api/anime/details/related".toHttpUrl().newBuilder()
             .addQueryParameter("id", seriesId)
             .addQueryParameter("includes[]", "poster")
             .build()
 
         val items = runCatching {
-            client.newCall(GET(url, headers)).awaitSuccess().use { response ->
+            client.newCall(GET(apiUrl.toString(), headers)).awaitSuccess().use { response ->
                 response.parseAs<PaginatedResponseDto<AnimeSummaryDto>>().data
             }
         }.getOrDefault(emptyList())
@@ -324,7 +327,7 @@ abstract class AnimeNexus :
             val id = item.id?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val slug = item.slug?.takeIf { it.isNotBlank() } ?: id
             SAnime.create().apply {
-                url = "/series/$id/$slug"
+                this.url = "/series/$id/$slug"
                 title = item.name?.takeIf { it.isNotBlank() } ?: slug
                 thumbnail_url = item.poster?.bestPoster()
             }
@@ -340,14 +343,14 @@ abstract class AnimeNexus :
         var lastPage = 1
 
         do {
-            val url = "$API_BASE/api/anime/details/episodes".toHttpUrl().newBuilder()
+            val apiUrl = "$API_BASE/api/anime/details/episodes".toHttpUrl().newBuilder()
                 .addQueryParameter("id", seriesId)
                 .addQueryParameter("page", page.toString())
                 .addQueryParameter("perPage", EPISODES_PER_PAGE.toString())
                 .addQueryParameter("order", "desc")
                 .build()
 
-            val responseDto = client.newCall(GET(url, headers)).awaitSuccess().use { response ->
+            val responseDto = client.newCall(GET(apiUrl.toString(), headers)).awaitSuccess().use { response ->
                 response.parseAs<PaginatedResponseDto<EpisodeDto>>()
             }
 
@@ -376,7 +379,7 @@ abstract class AnimeNexus :
 
                 collected.add(
                     SEpisode.create().apply {
-                        url = "/watch/$epId/$epSlug"
+                        this.url = "/watch/$epId/$epSlug"
                         episode_number = num
                         name = if (rawTitle != null) {
                             "Episode $formattedNum - $rawTitle$suffix"
@@ -517,7 +520,7 @@ abstract class AnimeNexus :
         }
     }
 
-    override fun List<Video>.sort(): List<Video> {
+    override fun List<Video>.sortVideos(): List<Video> {
         val preferred = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT) ?: PREF_QUALITY_DEFAULT
         return sortedWith(
             compareByDescending { it.videoTitle.contains(preferred, ignoreCase = true) },

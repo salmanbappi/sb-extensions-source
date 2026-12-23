@@ -14,7 +14,7 @@ internal class SortFilter :
     AnimeFilter.Select<String>(
         "Sort",
         SORT_OPTIONS.map { it.first }.toTypedArray(),
-        default = 0,
+        0,
     ) {
     fun toQueryValue(): String = SORT_OPTIONS[state].second
 }
@@ -23,7 +23,7 @@ internal class PeriodFilter :
     AnimeFilter.Select<String>(
         "Period (for Popular)",
         PERIOD_OPTIONS.map { it.first }.toTypedArray(),
-        default = 3,
+        3,
     ) {
     fun toQueryValue(): String = PERIOD_OPTIONS[state].second
 }
@@ -32,7 +32,7 @@ internal class AudioFilter :
     AnimeFilter.Select<String>(
         "Audio (for Latest)",
         AUDIO_OPTIONS.map { it.first }.toTypedArray(),
-        default = 0,
+        0,
     ) {
     fun toQueryValue(): String = AUDIO_OPTIONS[state].second
 }
