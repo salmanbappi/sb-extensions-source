@@ -100,9 +100,7 @@ abstract class Animeonsen : AniSource() {
     }
 
     // ============================== Latest ================================
-    override suspend fun getLatestUpdates(page: Int): AnimesPage {
-        return getPopularAnime(page)
-    }
+    override suspend fun getLatestUpdates(page: Int): AnimesPage = getPopularAnime(page)
 
     // ============================== Search ================================
     override suspend fun getSearchAnime(
@@ -214,9 +212,7 @@ abstract class Animeonsen : AniSource() {
         )
     }
 
-    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
-        return hoster.videoList ?: emptyList()
-    }
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = hoster.videoList ?: emptyList()
 
     companion object {
         private const val API_ORIGIN = "https://api.animeonsen.xyz"
