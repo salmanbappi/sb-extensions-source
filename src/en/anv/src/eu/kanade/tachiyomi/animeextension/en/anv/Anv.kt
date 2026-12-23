@@ -221,9 +221,7 @@ abstract class Anv : AniSource() {
         }
     }
 
-    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
-        return hoster.videoList ?: emptyList()
-    }
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = hoster.videoList ?: emptyList()
 
     companion object {
         private const val PER_PAGE = 24
