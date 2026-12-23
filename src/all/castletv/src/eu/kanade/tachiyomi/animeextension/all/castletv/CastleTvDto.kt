@@ -95,8 +95,10 @@ class MovieDto(
         genre = tags?.joinToString { it.trim() }
         status = when {
             isMovie -> SAnime.COMPLETED
+
             // Equal numbers don't mean the end: airing shows often have them too
             updateNumber != null && totalNumber != null && updateNumber < totalNumber -> SAnime.ONGOING
+
             else -> SAnime.UNKNOWN
         }
         description = buildList {
@@ -145,6 +147,7 @@ class EpisodeDto(
         url = "${movie.id}/${this@EpisodeDto.id}"
         name = when {
             movie.isMovie -> "Movie"
+
             else -> buildString {
                 if (season != null) append("Season $season ")
                 append("Episode $number")
