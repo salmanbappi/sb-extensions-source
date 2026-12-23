@@ -172,8 +172,14 @@ abstract class Anv : AniSource() {
         val epNum = parts[3].toIntOrNull() ?: return emptyList()
 
         val epPageUrl = "$baseUrl/anime/$slug-episode-$epNum"
-        // Visit episode page to obtain the shiro_watch session cookie
-        client.newCall(GET(epPageUrl, headers)).awaitSuccess().close()
+        // Visit episode page and explicitly extract the shiro_watch session cookie
+        // so both /api/episode and ExoPlayer HLS requests send it reliably.
+        val pageResp = client.newCall(GET(epPageUrl, headers)).awaitSuccess()
+        val cookieHeader = pageResp.headers.values("Set-Cookie")
+            .map { it.substringBefore(";").trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("; ")
+        pageResp.close()
 
         val epHeaders = headersBuilder()
             .set("Accept", "*/*")
@@ -183,6 +189,9 @@ abstract class Anv : AniSource() {
             .set("Sec-Fetch-Dest", "empty")
             .set("Sec-Fetch-Mode", "cors")
             .set("Sec-Fetch-Site", "same-origin")
+            .apply {
+                if (cookieHeader.isNotEmpty()) set("Cookie", cookieHeader)
+            }
             .build()
 
         val body = json.encodeToString(EpisodeApiRequest(anilistId, malId, epNum))
@@ -194,6 +203,10 @@ abstract class Anv : AniSource() {
 
         val videoHeaders = headersBuilder()
             .set("Referer", epPageUrl)
+            .set("Origin", baseUrl)
+            .apply {
+                if (cookieHeader.isNotEmpty()) set("Cookie", cookieHeader)
+            }
             .build()
 
         // Group Sub & Dub together under ONE Hoster folder per server name.
@@ -216,19 +229,13 @@ abstract class Anv : AniSource() {
                     playlistUtils.extractFromHls(
                         playlistUrl = streamUrl,
                         referer = epPageUrl,
+                        masterHeaders = videoHeaders,
+                        videoHeaders = videoHeaders,
                         videoNameGen = { quality -> "$variantLabel - $quality" },
                         subtitleList = tracks,
                     )
-                }.getOrDefault(emptyList()).ifEmpty {
-                    listOf(
-                        Video(
-                            videoUrl = streamUrl,
-                            videoTitle = variantLabel,
-                            headers = videoHeaders,
-                            subtitleTracks = tracks,
-                        ),
-                    )
-                }
+                }.getOrDefault(emptyList())
+                if (videos.isEmpty()) return@forEach
                 serverUrls.putIfAbsent(serverName, streamUrl)
                 serverVideos.getOrPut(serverName) { mutableListOf() }.addAll(videos)
             }
