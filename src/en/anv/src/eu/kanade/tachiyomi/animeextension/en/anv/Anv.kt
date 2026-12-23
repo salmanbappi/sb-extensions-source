@@ -35,6 +35,8 @@ abstract class Anv : AniSource() {
         .set("Referer", "$baseUrl/")
         .set("Origin", baseUrl)
 
+    override fun getFilterList(): AnimeFilterList = AnvFilters.getFilterList()
+
     private suspend fun catalogPost(operation: String, variables: CatalogVariables): CatalogResponse {
         val body = json.encodeToString(CatalogRequest(operation, variables))
             .toRequestBody(jsonMediaType)
@@ -82,7 +84,8 @@ abstract class Anv : AniSource() {
         filters: AnimeFilterList,
     ): AnimesPage {
         val trimmed = query.trim()
-        val res = if (trimmed.isNotEmpty()) {
+        val fv = AnvFilters.extract(filters)
+        val res = if (trimmed.isNotEmpty() && !fv.hasAnyFilter() && fv.sort == null) {
             catalogPost(
                 operation = "SearchAnime",
                 variables = CatalogVariables(search = trimmed, page = page, perPage = PER_PAGE),
@@ -90,7 +93,17 @@ abstract class Anv : AniSource() {
         } else {
             catalogPost(
                 operation = "BrowseAnime",
-                variables = CatalogVariables(page = page, perPage = PER_PAGE, sort = listOf("POPULARITY_DESC")),
+                variables = CatalogVariables(
+                    page = page,
+                    perPage = PER_PAGE,
+                    search = trimmed.ifEmpty { null },
+                    sort = listOf(fv.sort ?: "POPULARITY_DESC"),
+                    genre = fv.genre,
+                    season = fv.season,
+                    seasonYear = fv.year,
+                    format = fv.format,
+                    status = fv.status,
+                ),
             )
         }
         val list = res.data?.Page?.media.orEmpty().map { it.toSAnime() }
@@ -183,45 +196,57 @@ abstract class Anv : AniSource() {
             .set("Referer", epPageUrl)
             .build()
 
-        return apiRes.variants.flatMap { variant ->
-            val variantLabel = variant.label.ifBlank { variant.id.uppercase() }
-            variant.sources.mapNotNull { source ->
-                if (source.url.isBlank()) return@mapNotNull null
+        // Group Sub & Dub together under ONE Hoster folder per server name.
+        // Inside each Hoster, videoTitle shows only variant + quality (no server name).
+        val serverVideos = LinkedHashMap<String, MutableList<Video>>()
+        val serverUrls = LinkedHashMap<String, String>()
+
+        apiRes.variants.forEach { variant ->
+            val variantLabel = variant.label.ifBlank { variant.id.replaceFirstChar { it.uppercase() } }
+            variant.sources.forEach { source ->
+                if (source.url.isBlank()) return@forEach
+                val serverName = source.label.ifBlank { "Server" }
                 val streamUrl = if (source.url.startsWith("http")) source.url else "$baseUrl${source.url}"
                 val tracks = source.tracks.mapNotNull { track ->
                     if (track.src.isBlank()) return@mapNotNull null
                     val subUrl = if (track.src.startsWith("http")) track.src else "$baseUrl${track.src}"
                     Track(subUrl, track.label.ifBlank { track.language.ifBlank { "Subtitle" } })
                 }
-                val name = "$variantLabel - ${source.label.ifBlank { "Server" }}"
                 val videos = runCatching {
                     playlistUtils.extractFromHls(
                         playlistUrl = streamUrl,
                         referer = epPageUrl,
-                        videoNameGen = { quality -> "$name - $quality" },
+                        videoNameGen = { quality -> "$variantLabel - $quality" },
                         subtitleList = tracks,
                     )
                 }.getOrDefault(emptyList()).ifEmpty {
                     listOf(
                         Video(
                             videoUrl = streamUrl,
-                            videoTitle = name,
+                            videoTitle = variantLabel,
                             headers = videoHeaders,
                             subtitleTracks = tracks,
                         ),
                     )
                 }
-                Hoster(
-                    hosterUrl = streamUrl,
-                    hosterName = name,
-                    videoList = videos,
-                    lazy = false,
-                )
+                serverUrls.putIfAbsent(serverName, streamUrl)
+                serverVideos.getOrPut(serverName) { mutableListOf() }.addAll(videos)
             }
+        }
+
+        return serverVideos.map { (serverName, videos) ->
+            Hoster(
+                hosterUrl = serverUrls[serverName].orEmpty(),
+                hosterName = serverName,
+                videoList = videos,
+                lazy = false,
+            )
         }
     }
 
-    override suspend fun fetchVideoList(hoster: Hoster): List<Video> = hoster.videoList ?: emptyList()
+    override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
+        return hoster.videoList ?: emptyList()
+    }
 
     companion object {
         private const val PER_PAGE = 24

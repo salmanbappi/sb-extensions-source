@@ -15,6 +15,11 @@ data class CatalogVariables(
     val search: String? = null,
     val slug: String? = null,
     val sort: List<String>? = null,
+    val genre: String? = null,
+    val season: String? = null,
+    val seasonYear: Int? = null,
+    val format: String? = null,
+    val status: String? = null,
 )
 
 @Serializable

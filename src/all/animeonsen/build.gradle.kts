@@ -6,14 +6,12 @@ plugins {
 
 yuzono {
     name = "AnimeOnsen"
-    versionCode = 1
+    versionCode = 12
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
-        lang = "en"
-        baseUrl {
-            custom("https://www.animeonsen.xyz")
-        }
+        lang = "all"
+        baseUrl = "https://www.animeonsen.xyz"
     }
 }
