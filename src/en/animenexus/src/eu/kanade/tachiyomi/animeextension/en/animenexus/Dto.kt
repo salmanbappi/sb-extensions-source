@@ -127,20 +127,31 @@ data class StreamResponseDto(
     val hls: String? = null,
     val subtitles: List<SubtitleDto>? = null,
     val thumbnails: String? = null,
+    @SerialName("video_meta") val videoMeta: StreamVideoMetaDto? = null,
+)
+
+@Serializable
+data class StreamVideoMetaDto(
+    val duration: Int? = null,
+    val chapters: String? = null,
+    @SerialName("audio_languages") val audioLanguages: List<String>? = null,
+    val status: String? = null,
 )
 
 @Serializable
 data class SubtitleDto(
+    val id: String? = null,
     val url: String? = null,
     val file: String? = null,
     val src: String? = null,
     val label: String? = null,
     val lang: String? = null,
     val language: String? = null,
+    val srcLang: String? = null,
     val title: String? = null,
 ) {
-    fun resolvedUrl(): String? = (url ?: file ?: src)?.takeIf { it.isNotBlank() }
-    fun resolvedLabel(): String = (label ?: title ?: language ?: lang)?.takeIf { it.isNotBlank() } ?: "Subtitle"
+    fun resolvedUrl(): String? = (src ?: url ?: file)?.takeIf { it.isNotBlank() }
+    fun resolvedLabel(): String = (label ?: title ?: language ?: lang ?: srcLang)?.takeIf { it.isNotBlank() } ?: "Subtitle"
 }
 
 internal fun resolveImageUrl(path: String?): String? {

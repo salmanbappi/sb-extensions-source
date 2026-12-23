@@ -460,8 +460,8 @@ abstract class AnimeNexus :
         val episodeId = extractIdFromPath(watchPath)
         val url = "$API_BASE/api/anime/details/episode/stream".toHttpUrl().newBuilder()
             .addQueryParameter("id", episodeId)
-            .addQueryParameter("fillers", "false")
-            .addQueryParameter("recaps", "false")
+            .addQueryParameter("fillers", "true")
+            .addQueryParameter("recaps", "true")
             .build()
 
         val response = client.newCall(GET(url, headers)).execute()
