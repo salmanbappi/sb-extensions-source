@@ -7,7 +7,6 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.awaitSuccess
@@ -17,6 +16,7 @@ import keiyoushi.source.model.SAnimeUpdate
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.jsoup.Jsoup
@@ -29,7 +29,6 @@ abstract class Anv : AniSource() {
 
     private val json: Json by injectLazy()
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
-    private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .set("Referer", "$baseUrl/")
@@ -172,14 +171,19 @@ abstract class Anv : AniSource() {
         val epNum = parts[3].toIntOrNull() ?: return emptyList()
 
         val epPageUrl = "$baseUrl/anime/$slug-episode-$epNum"
-        // Visit episode page and explicitly extract the shiro_watch session cookie
+        // Visit episode page and collect shiro_watch from Set-Cookie OR cookieJar
         // so both /api/episode and ExoPlayer HLS requests send it reliably.
         val pageResp = client.newCall(GET(epPageUrl, headers)).awaitSuccess()
-        val cookieHeader = pageResp.headers.values("Set-Cookie")
+        val setCookies = pageResp.headers.values("Set-Cookie")
             .map { it.substringBefore(";").trim() }
             .filter { it.isNotEmpty() }
-            .joinToString("; ")
         pageResp.close()
+
+        val jarCookies = client.cookieJar.loadForRequest(epPageUrl.toHttpUrl())
+            .map { "${it.name}=${it.value}" }
+        val cookieHeader = (setCookies + jarCookies)
+            .distinctBy { it.substringBefore("=") }
+            .joinToString("; ")
 
         val epHeaders = headersBuilder()
             .set("Accept", "*/*")
@@ -199,7 +203,9 @@ abstract class Anv : AniSource() {
 
         val response = client.newCall(POST("$baseUrl/api/episode", epHeaders, body)).awaitSuccess()
         val apiRes = json.decodeFromString<EpisodeApiResponse>(response.body.string())
-        if (apiRes.status != "ready") return emptyList()
+        if (apiRes.status != "ready") {
+            throw Exception("anv.to episode unavailable (status=${apiRes.status})")
+        }
 
         val videoHeaders = headersBuilder()
             .set("Referer", epPageUrl)
@@ -213,6 +219,7 @@ abstract class Anv : AniSource() {
         // Inside each Hoster, videoTitle shows only variant + quality (no server name).
         val serverVideos = LinkedHashMap<String, MutableList<Video>>()
         val serverUrls = LinkedHashMap<String, String>()
+        val errors = mutableListOf<String>()
 
         apiRes.variants.forEach { variant ->
             val variantLabel = variant.label.ifBlank { variant.id.replaceFirstChar { it.uppercase() } }
@@ -225,20 +232,23 @@ abstract class Anv : AniSource() {
                     val subUrl = if (track.src.startsWith("http")) track.src else "$baseUrl${track.src}"
                     Track(subUrl, track.label.ifBlank { track.language.ifBlank { "Subtitle" } })
                 }
-                val videos = runCatching {
-                    playlistUtils.extractFromHls(
-                        playlistUrl = streamUrl,
-                        referer = epPageUrl,
-                        masterHeaders = videoHeaders,
-                        videoHeaders = videoHeaders,
-                        videoNameGen = { quality -> "$variantLabel - $quality" },
-                        subtitleList = tracks,
-                    )
-                }.getOrDefault(emptyList())
-                if (videos.isEmpty()) return@forEach
+
+                val extracted = extractHlsVideos(
+                    streamUrl = streamUrl,
+                    variantLabel = variantLabel,
+                    videoHeaders = videoHeaders,
+                    tracks = tracks,
+                    onError = { err -> errors.add("$variantLabel/$serverName: $err") },
+                )
+                if (extracted.isEmpty()) return@forEach
                 serverUrls.putIfAbsent(serverName, streamUrl)
-                serverVideos.getOrPut(serverName) { mutableListOf() }.addAll(videos)
+                serverVideos.getOrPut(serverName) { mutableListOf() }.addAll(extracted)
             }
+        }
+
+        if (serverVideos.isEmpty()) {
+            val detail = errors.joinToString("; ").ifBlank { "no sources returned" }
+            throw Exception("anv.to failed ($detail)")
         }
 
         return serverVideos.map { (serverName, videos) ->
@@ -251,9 +261,92 @@ abstract class Anv : AniSource() {
         }
     }
 
+    private fun extractHlsVideos(
+        streamUrl: String,
+        variantLabel: String,
+        videoHeaders: Headers,
+        tracks: List<Track>,
+        onError: (String) -> Unit,
+    ): List<Video> {
+        return try {
+            val resp = client.newCall(GET(streamUrl, videoHeaders)).execute()
+            if (!resp.isSuccessful) {
+                val code = resp.code
+                resp.close()
+                onError("HTTP $code")
+                return emptyList()
+            }
+            val body = resp.use { it.body.string() }
+            if (!body.contains("#EXTM3U")) {
+                onError("invalid m3u8")
+                return emptyList()
+            }
+
+            // If this is already a media playlist, return it directly
+            if (!body.contains("#EXT-X-STREAM-INF")) {
+                return listOf(
+                    Video(
+                        videoUrl = streamUrl,
+                        videoTitle = variantLabel,
+                        headers = videoHeaders,
+                        subtitleTracks = tracks,
+                    ),
+                )
+            }
+
+            val lines = body.lines()
+            val videos = mutableListOf<Video>()
+            var i = 0
+            while (i < lines.size) {
+                val line = lines[i].trim()
+                if (line.startsWith("#EXT-X-STREAM-INF")) {
+                    val res = RESOLUTION_REGEX.find(line)?.groupValues?.get(1)
+                    val quality = res?.let { "${it.substringAfter("x")}p" } ?: "Auto"
+                    var j = i + 1
+                    while (j < lines.size && (lines[j].isBlank() || lines[j].trim().startsWith("#"))) {
+                        j++
+                    }
+                    if (j < lines.size) {
+                        val rawUrl = lines[j].trim()
+                        val mediaUrl = when {
+                            rawUrl.startsWith("http") -> rawUrl
+                            rawUrl.startsWith("/") -> "$baseUrl$rawUrl"
+                            else -> streamUrl.substringBeforeLast("/") + "/$rawUrl"
+                        }
+                        videos.add(
+                            Video(
+                                videoUrl = mediaUrl,
+                                videoTitle = "$variantLabel - $quality",
+                                headers = videoHeaders,
+                                subtitleTracks = tracks,
+                            ),
+                        )
+                    }
+                    i = j
+                }
+                i++
+            }
+
+            videos.ifEmpty {
+                listOf(
+                    Video(
+                        videoUrl = streamUrl,
+                        videoTitle = variantLabel,
+                        headers = videoHeaders,
+                        subtitleTracks = tracks,
+                    ),
+                )
+            }
+        } catch (e: Exception) {
+            onError(e.message ?: e.javaClass.simpleName)
+            emptyList()
+        }
+    }
+
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> = hoster.videoList ?: emptyList()
 
     companion object {
         private const val PER_PAGE = 24
+        private val RESOLUTION_REGEX = Regex("""RESOLUTION=(\d+x\d+)""")
     }
 }
