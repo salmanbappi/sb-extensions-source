@@ -421,7 +421,7 @@ abstract class Dflix : AniSource() {
     }
 
     class CookieManager(private val client: OkHttpClient, private val userAgent: String? = null) {
-        private val cookieUrl = "https://dflix.discoveryftp.net/login/demo".toHttpUrl()
+        private val cookieUrl = "https://movies.discoveryftp.net/login/demo".toHttpUrl()
 
         @Volatile
         private var cookies: List<Cookie> = emptyList()
@@ -463,7 +463,7 @@ abstract class Dflix : AniSource() {
                 .apply {
                     if (!userAgent.isNullOrBlank()) header("User-Agent", userAgent)
                 }
-                .header("Referer", "https://dflix.discoveryftp.net/")
+                .header("Referer", "https://movies.discoveryftp.net/")
                 .build()
 
             return try {
