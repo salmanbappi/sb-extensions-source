@@ -1,5 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.en.anv
 
+import android.content.SharedPreferences
+import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
@@ -13,6 +15,9 @@ import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.utils.addListPreference
+import keiyoushi.utils.addSetPreference
+import keiyoushi.utils.getPreferencesLazy
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.Headers
@@ -29,6 +34,7 @@ abstract class Anv : AniSource() {
 
     private val json: Json by injectLazy()
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val preferences: SharedPreferences by getPreferencesLazy()
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .set("Referer", "$baseUrl/")
@@ -217,15 +223,27 @@ abstract class Anv : AniSource() {
 
         // Group Sub & Dub together under ONE Hoster folder per server name.
         // Inside each Hoster, videoTitle shows only variant + quality (no server name).
+        val prefAudio = (preferences.getString(PREF_AUDIO_KEY, PREF_AUDIO_DEFAULT) ?: PREF_AUDIO_DEFAULT).lowercase()
+        val prefServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT) ?: PREF_SERVER_DEFAULT
+        val prefQuality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT) ?: PREF_QUALITY_DEFAULT
+        val excludedServers = preferences.getStringSet(PREF_EXCLUDE_SERVERS_KEY, emptySet()).orEmpty()
+        val excludedAudio = preferences.getStringSet(PREF_EXCLUDE_AUDIO_KEY, emptySet())
+            .orEmpty()
+            .map { it.lowercase() }
+            .toSet()
+
         val serverVideos = LinkedHashMap<String, MutableList<Video>>()
         val serverUrls = LinkedHashMap<String, String>()
         val errors = mutableListOf<String>()
 
         apiRes.variants.forEach { variant ->
+            val variantId = variant.id.lowercase()
+            if (variantId in excludedAudio) return@forEach
             val variantLabel = variant.label.ifBlank { variant.id.replaceFirstChar { it.uppercase() } }
             variant.sources.forEach { source ->
                 if (source.url.isBlank()) return@forEach
                 val serverName = source.label.ifBlank { "Server" }
+                if (serverName in excludedServers) return@forEach
                 val streamUrl = if (source.url.startsWith("http")) source.url else "$baseUrl${source.url}"
                 val tracks = source.tracks.mapNotNull { track ->
                     if (track.src.isBlank()) return@mapNotNull null
@@ -251,14 +269,22 @@ abstract class Anv : AniSource() {
             throw Exception("anv.to failed ($detail)")
         }
 
-        return serverVideos.map { (serverName, videos) ->
-            Hoster(
-                hosterUrl = serverUrls[serverName].orEmpty(),
-                hosterName = serverName,
-                videoList = videos,
-                lazy = false,
-            )
-        }
+        return serverVideos.entries
+            .sortedBy { (serverName, _) -> if (serverName.equals(prefServer, ignoreCase = true)) 0 else 1 }
+            .map { (serverName, videos) ->
+                val sortedVideos = videos.sortedWith(
+                    compareBy<Video>(
+                        { if (it.videoTitle.lowercase().startsWith(prefAudio)) 0 else 1 },
+                        { if (it.videoTitle.contains(prefQuality)) 0 else 1 },
+                    ).thenByDescending { QUALITY_NUMBER_REGEX.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
+                )
+                Hoster(
+                    hosterUrl = serverUrls[serverName].orEmpty(),
+                    hosterName = serverName,
+                    videoList = sortedVideos,
+                    lazy = false,
+                )
+            }
     }
 
     private fun extractHlsVideos(
@@ -345,8 +371,70 @@ abstract class Anv : AniSource() {
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> = hoster.videoList ?: emptyList()
 
+    override fun setupPreferenceScreen(screen: PreferenceScreen) {
+        screen.addListPreference(
+            key = PREF_AUDIO_KEY,
+            title = "Preferred audio",
+            default = PREF_AUDIO_DEFAULT,
+            summary = "%s",
+            entries = listOf("Sub", "Dub"),
+            entryValues = listOf("sub", "dub"),
+        )
+
+        screen.addListPreference(
+            key = PREF_SERVER_KEY,
+            title = "Preferred server",
+            default = PREF_SERVER_DEFAULT,
+            summary = "%s",
+            entries = SERVERS,
+            entryValues = SERVERS,
+        )
+
+        screen.addListPreference(
+            key = PREF_QUALITY_KEY,
+            title = "Preferred quality",
+            default = PREF_QUALITY_DEFAULT,
+            summary = "%s",
+            entries = listOf("1080p", "720p", "480p", "360p"),
+            entryValues = listOf("1080", "720", "480", "360"),
+        )
+
+        screen.addSetPreference(
+            key = PREF_EXCLUDE_SERVERS_KEY,
+            title = "Hide servers",
+            summary = "Servers left out of the server list",
+            entries = SERVERS,
+            entryValues = SERVERS,
+            default = emptySet(),
+        )
+
+        screen.addSetPreference(
+            key = PREF_EXCLUDE_AUDIO_KEY,
+            title = "Hide audio types",
+            summary = "Audio types left out of the server list",
+            entries = listOf("Sub", "Dub"),
+            entryValues = listOf("sub", "dub"),
+            default = emptySet(),
+        )
+    }
+
     companion object {
         private const val PER_PAGE = 24
         private val RESOLUTION_REGEX = Regex("""RESOLUTION=(\d+x\d+)""")
+        private val QUALITY_NUMBER_REGEX = Regex("""(\d+)p""")
+
+        private const val PREF_AUDIO_KEY = "pref_audio"
+        private const val PREF_AUDIO_DEFAULT = "sub"
+
+        private const val PREF_SERVER_KEY = "pref_server"
+        private const val PREF_SERVER_DEFAULT = "Orange"
+
+        private const val PREF_QUALITY_KEY = "pref_quality"
+        private const val PREF_QUALITY_DEFAULT = "1080"
+
+        private const val PREF_EXCLUDE_SERVERS_KEY = "pref_exclude_servers"
+        private const val PREF_EXCLUDE_AUDIO_KEY = "pref_exclude_audio"
+
+        private val SERVERS = listOf("Orange", "Banana", "Pear")
     }
 }
