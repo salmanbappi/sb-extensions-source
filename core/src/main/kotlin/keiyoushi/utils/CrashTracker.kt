@@ -34,6 +34,8 @@ object CrashTracker {
     private val sessionId = UUID.randomUUID().toString()
     private val dedupCache = ConcurrentHashMap<String, Long>()
 
+    @Volatile private var deviceId: String = sessionId
+
     @Volatile private var appContext: Context? = null
 
     @Volatile private var endpointUrl: String = DEFAULT_ENDPOINT + INGEST_PATH
@@ -87,6 +89,7 @@ object CrashTracker {
         this.initialized = true
 
         if (appContext != null) {
+            deviceId = loadOrCreateDeviceId(appContext!!)
             flushPendingAsync()
         }
         if (enableUncaughtHandler && !uncaughtInstalled) {
@@ -276,6 +279,17 @@ object CrashTracker {
         response
     }
 
+    private fun loadOrCreateDeviceId(ctx: Context): String = runCatching {
+        val file = File(ctx.filesDir, "crash_tracker_device_id")
+        if (file.isFile) {
+            val existing = file.readText().trim()
+            if (existing.isNotBlank()) return existing
+        }
+        val created = UUID.randomUUID().toString()
+        file.writeText(created)
+        created
+    }.getOrDefault(sessionId)
+
     private fun installUncaughtHandler() {
         uncaughtInstalled = true
         val prev = Thread.getDefaultUncaughtExceptionHandler()
@@ -461,6 +475,7 @@ object CrashTracker {
                 if (commitSha.isNotBlank()) setRequestProperty("X-Commit-Sha", commitSha)
                 if (gitBranch.isNotBlank()) setRequestProperty("X-Git-Branch", gitBranch)
                 setRequestProperty("X-Session-Id", sessionId)
+                setRequestProperty("X-Device-Id", deviceId)
                 if (comp.isNotBlank()) setRequestProperty("X-Component", comp)
 
                 // Device context headers (safe without extra permissions)
