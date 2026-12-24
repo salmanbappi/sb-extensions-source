@@ -735,11 +735,11 @@ abstract class MovieBox :
         val subDomain = "https://moviebox01.com"
         val url = "$subDomain/wefeed-h5api-bff/subject/detail-rec?subjectId=$id&page=1&perPage=12"
         val h5Headers = super.headersBuilder()
-            .add("Origin", subDomain)
-            .add("Referer", "$subDomain/")
-            .add("Accept", "application/json")
-            .add("x-client-info", """{"timezone":"Asia/Calcutta"}""")
-            .add("x-request-lang", "en")
+            .set("Origin", subDomain)
+            .set("Referer", "$subDomain/")
+            .set("Accept", "application/json")
+            .set("x-client-info", """{"timezone":"Asia/Calcutta"}""")
+            .set("x-request-lang", "en")
             .build()
         val related = client.newCall(GET(url, h5Headers)).execute().use { response ->
             val currentId = response.request.url.queryParameter("subjectId")
@@ -991,9 +991,10 @@ abstract class MovieBox :
             val req = GET(
                 url,
                 super.headersBuilder()
-                    .add("Origin", "https://moviebox01.com")
-                    .add("Referer", "https://moviebox01.com/")
-                    .add("Accept", "application/json")
+                    .set("Origin", "https://moviebox01.com")
+                    .set("Referer", "https://moviebox01.com/")
+                    .set("Accept", "application/json")
+                    .removeAll("x-fetc-url")
                     .addUnsafeNonAscii("x-fetc-url", "h5sec\u00a0")
                     .build(),
             )
@@ -1046,18 +1047,23 @@ abstract class MovieBox :
             val token = bearerToken?.takeIf { isTokenValid(it) }
                 ?: preferences.getString("moviebox_bearer_token", null)?.takeIf { isTokenValid(it) }
                 ?: ""
+            // H5 endpoints reject requests that still carry the default
+            // moviebox.ph Referer from headersBuilder(); set (not add) these
+            // headers so only the H5 origin is sent. Otherwise play returns
+            // an empty stream list and no video can be played.
             val mbHeaders = super.headersBuilder()
-                .add("Origin", subDomain)
-                .add("Referer", "$subDomain/movies/$activeDetailPath?id=$sid&type=/movie/detail&detailSe=&detailEp=&lang=en")
-                .add("Accept", "application/json")
-                .add("x-client-info", """{"timezone":"Asia/Calcutta"}""")
-                .add("x-request-lang", "en")
-                .add("x-vip-restrict", "0")
-                .add("x-no-high-risk-restrict", "0")
-                .add("x-source", "")
+                .set("Origin", subDomain)
+                .set("Referer", "$subDomain/movies/$activeDetailPath?id=$sid&type=/movie/detail&detailSe=&detailEp=&lang=en")
+                .set("Accept", "application/json")
+                .set("x-client-info", """{"timezone":"Asia/Calcutta"}""")
+                .set("x-request-lang", "en")
+                .set("x-vip-restrict", "0")
+                .set("x-no-high-risk-restrict", "0")
+                .set("x-source", "")
+                .removeAll("x-fetc-url")
                 .addUnsafeNonAscii("x-fetc-url", "h5sec\u00a0")
                 .apply {
-                    if (token.isNotBlank()) add("Authorization", "Bearer $token")
+                    if (token.isNotBlank()) set("Authorization", "Bearer $token")
                 }
                 .build()
 
