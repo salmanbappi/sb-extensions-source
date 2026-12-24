@@ -251,13 +251,37 @@ abstract class FourKHDHub :
                     .orEmpty()
             }.distinctBy { it.first }
             val suffix = labelSuffix(filename, element.sizeText())
-            links.map { (link, buttonText) ->
-                Hoster(
-                    hosterName = "${serverDisplayName(link, buttonText)}$suffix",
-                    hosterUrl = link,
-                    internalData = HosterData(suffix, listOf(link)).toJsonString(),
-                )
+            val (hubLinks, otherLinks) = links.partition { (link, buttonText) ->
+                val name = serverDisplayName(link, buttonText)
+                name == "HubCloud" || name == "HubDrive"
             }
+            val fileHosters = buildList {
+                if (hubLinks.isNotEmpty()) {
+                    val (hubCloud, hubDrive) = hubLinks.partition { (link, buttonText) ->
+                        serverDisplayName(link, buttonText) == "HubCloud"
+                    }
+                    // HubDrive redirects to the same HubCloud page; keep HubCloud primary and HubDrive as fallback.
+                    val ordered = hubCloud + hubDrive
+                    val primary = ordered.first()
+                    add(
+                        Hoster(
+                            hosterName = "${serverDisplayName(primary.first, primary.second)}$suffix",
+                            hosterUrl = primary.first,
+                            internalData = HosterData(suffix, ordered.map { it.first }).toJsonString(),
+                        ),
+                    )
+                }
+                otherLinks.forEach { (link, buttonText) ->
+                    add(
+                        Hoster(
+                            hosterName = "${serverDisplayName(link, buttonText)}$suffix",
+                            hosterUrl = link,
+                            internalData = HosterData(suffix, listOf(link)).toJsonString(),
+                        ),
+                    )
+                }
+            }
+            fileHosters
         }
 
         // Resolve only the preferred quality up front; the player autoplays from loaded hosters
@@ -275,13 +299,12 @@ abstract class FourKHDHub :
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val data = hoster.internalData.parseAs<HosterData>()
-        return coroutineScope {
-            data.links.map { link ->
-                async { tryOrNull { resolveVideoUrl(link, data.suffix) }.orEmpty() }
-            }.awaitAll().flatten()
-                // HubDrive links lead to the same HubCloud page as the file's HubCloud link
+        for (link in data.links) {
+            val videos = tryOrNull { resolveVideoUrl(link, data.suffix) }.orEmpty()
                 .distinctBy { if (it.videoTitle.startsWith("HubCloud")) it.videoTitle else it.videoUrl }
+            if (videos.isNotEmpty()) return videos
         }
+        return emptyList()
     }
 
     private suspend fun resolveVideoUrl(url: String, suffix: String, depth: Int = 0): List<Video> {
