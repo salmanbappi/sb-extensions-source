@@ -9,7 +9,22 @@ plugins {
 android {
     namespace = "keiyoushi.core"
 
+    defaultConfig {
+        val trackerApiKey = System.getenv("TRACKER_API_KEY").orEmpty()
+            .trim()
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+        val trackerApiUrl = System.getenv("TRACKER_API_URL").orEmpty()
+            .trim()
+            .ifBlank { "https://j6ssj7-27024.go.altare.global" }
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+        buildConfigField("String", "TRACKER_API_KEY", "\"$trackerApiKey\"")
+        buildConfigField("String", "TRACKER_API_URL", "\"$trackerApiUrl\"")
+    }
+
     buildFeatures {
+        buildConfig = true
         resValues = false
     }
 

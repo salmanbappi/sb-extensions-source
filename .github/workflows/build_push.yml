@@ -194,6 +194,8 @@ jobs:
           KISSKH_SUB_API: ${{ secrets.KISSKH_SUB_API }}
           KAISVA: ${{ secrets.KAISVA }}
           TMDB_API: ${{ secrets.TMDB_API }}
+          TRACKER_API_KEY: ${{ secrets.TRACKER_API_KEY }}
+          TRACKER_API_URL: ${{ secrets.TRACKER_API_URL }}
         run: |
           MODULES=$(echo '${{ toJson(matrix.chunk.modules) }}' | jq -r 'join(" ")')
           for attempt in 1 2 3; do
