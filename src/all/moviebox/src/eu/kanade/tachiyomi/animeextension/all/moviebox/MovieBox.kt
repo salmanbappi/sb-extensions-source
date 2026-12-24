@@ -53,11 +53,18 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okio.Buffer
 import uy.kohesive.injekt.injectLazy
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.GZIPInputStream
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLSocket
 
 @Source
 abstract class MovieBox :
@@ -160,7 +167,7 @@ abstract class MovieBox :
 
         val videos = fetchVideosForSubject(sid, lang, se, ep, dp)
         val sorted = videos.sortVideos()
-        val processed = m3u8Integration.processVideoList(sorted)
+        val processed = m3u8Integration.processVideoList(sorted) { it.headers?.get("X-MB-Token").isNullOrBlank() }
         if (processed.isNotEmpty()) {
             videoListCache[cacheKey] = Pair(System.currentTimeMillis(), processed)
             val nextEpNum = ep.toIntOrNull()?.plus(1)
@@ -190,7 +197,7 @@ abstract class MovieBox :
                 }.awaitAll().flatten()
             }
             val sorted = nextVideos.sortVideos()
-            val processed = m3u8Integration.processVideoList(sorted)
+            val processed = m3u8Integration.processVideoList(sorted) { it.headers?.get("X-MB-Token").isNullOrBlank() }
             if (processed.isNotEmpty()) {
                 videoListCache[nextCacheKey] = Pair(System.currentTimeMillis(), processed)
             }
@@ -203,6 +210,8 @@ abstract class MovieBox :
         "https://api3.aoneroom.com",
         "https://api4sg.aoneroom.com",
         "https://api6.aoneroom.com",
+        "https://api7.aoneroom.com",
+        "https://api5.aoneroom.com",
         "https://api4.aoneroom.com",
         "https://netfilm.world",
         "https://apig.inmoviebox.com",
@@ -235,7 +244,7 @@ abstract class MovieBox :
     // Cronet UA is served. Video and API requests must both carry this UA
     // (verified live 2026-09).
     private val movieboxAppUa =
-        "com.community.oneroom/50020130 (Linux; U; Android 14; en_IN; SM-S918B; Build/UD1A.230803.041; Cronet/145.0.7582.0)"
+        "com.community.oneroom/50020142 (Linux; U; Android 14; en_IN; SM-S918B; Build/UD1A.230803.041; Cronet/145.0.7582.0)"
 
     private fun saveToken(token: String?) {
         if (!token.isNullOrBlank() && isTokenValid(token)) {
@@ -312,8 +321,8 @@ abstract class MovieBox :
     private fun getClientInfo(): String = JsonObject(
         mapOf(
             "package_name" to kotlinx.serialization.json.JsonPrimitive("com.community.oneroom"),
-            "version_name" to kotlinx.serialization.json.JsonPrimitive("4.0.04.1127.03"),
-            "version_code" to kotlinx.serialization.json.JsonPrimitive(50020130),
+            "version_name" to kotlinx.serialization.json.JsonPrimitive("4.0.05.1221"),
+            "version_code" to kotlinx.serialization.json.JsonPrimitive(50020142),
             "os" to kotlinx.serialization.json.JsonPrimitive("android"),
             "os_version" to kotlinx.serialization.json.JsonPrimitive("14"),
             "device_id" to kotlinx.serialization.json.JsonPrimitive(deviceId),
@@ -444,6 +453,146 @@ abstract class MovieBox :
             }
         }
         return rawUrl
+    }
+
+    /**
+     * MovieBox's H5 API requires `x-fetc-url` to end with a single non-breaking
+     * space byte (0xA0). OkHttp's Headers.Builder trims all trailing Unicode
+     * whitespace (including \u00a0) and encodes Strings as UTF-8, so normal
+     * requests arrive as "h5sec" or "h5sec" + C2 A0 and are rejected with 403.
+     * This writes the HTTP request directly so the exact byte can be sent.
+     */
+    private fun rawH5Get(urlString: String, headers: Headers): String {
+        val url = urlString.toHttpUrlOrNull() ?: throw IOException("Invalid URL: $urlString")
+        val host = url.host
+        val port = url.port
+        val socket = client.sslSocketFactory.createSocket(host, port) as? SSLSocket
+            ?: throw IOException("Unable to create TLS socket")
+        try {
+            socket.soTimeout = 15_000
+            socket.sslParameters = socket.sslParameters.apply {
+                endpointIdentificationAlgorithm = "HTTPS"
+                serverNames = listOf(SNIHostName(host))
+            }
+            socket.startHandshake()
+
+            val path = buildString {
+                append(url.encodedPath)
+                url.encodedQuery?.takeIf { it.isNotEmpty() }?.let {
+                    append('?').append(it)
+                }
+            }
+            val request = ByteArrayOutputStream()
+            fun writeText(value: String) = request.write(value.toByteArray(Charsets.UTF_8))
+
+            writeText("GET $path HTTP/1.1\r\n")
+            writeText("Host: $host" + (if (port != 443) ":$port" else "") + "\r\n")
+            for (i in 0 until headers.size) {
+                val name = headers.name(i)
+                if (name.equals("Host", true) ||
+                    name.equals("Connection", true) ||
+                    name.equals("Content-Length", true) ||
+                    name.equals("Accept-Encoding", true) ||
+                    name.equals("x-fetc-url", true)
+                ) {
+                    continue
+                }
+                writeText("$name: ${headers.value(i)}\r\n")
+            }
+            writeText("x-fetc-url: h5sec")
+            request.write(0xA0)
+            writeText("\r\nConnection: close\r\n\r\n")
+
+            val output = socket.outputStream
+            output.write(request.toByteArray())
+            output.flush()
+
+            val raw = readAllBytesLimited(socket.inputStream)
+            val headerEnd = findHeaderEnd(raw)
+            if (headerEnd < 0) throw IOException("Malformed HTTP response")
+            val headerText = String(raw, 0, headerEnd, Charsets.ISO_8859_1)
+            val headerLines = headerText.split("\r\n")
+            val status = headerLines.firstOrNull()?.split(' ')?.getOrNull(1)?.toIntOrNull()
+                ?: throw IOException("Malformed HTTP status line")
+            val responseHeaders = HashMap<String, String>()
+            for (i in 1 until headerLines.size) {
+                val line = headerLines[i]
+                val separator = line.indexOf(':')
+                if (separator > 0) {
+                    responseHeaders[line.substring(0, separator).trim().lowercase()] =
+                        line.substring(separator + 1).trim()
+                }
+            }
+            var bodyBytes = raw.copyOfRange(headerEnd + 4, raw.size)
+            if (responseHeaders["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true) {
+                bodyBytes = decodeChunked(bodyBytes)
+            }
+            if (responseHeaders["content-encoding"]?.contains("gzip", ignoreCase = true) == true) {
+                bodyBytes = GZIPInputStream(ByteArrayInputStream(bodyBytes)).use { readAllBytesLimited(it) }
+            }
+            val body = String(bodyBytes, Charsets.UTF_8)
+            if (status !in 200..299) throw IOException("HTTP $status: ${body.take(300)}")
+            return body
+        } finally {
+            runCatching { socket.close() }
+        }
+    }
+
+    private fun readAllBytesLimited(input: InputStream, limit: Int = 16 * 1024 * 1024): ByteArray {
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = input.read(buffer)
+            if (read == -1) break
+            total += read
+            if (total > limit) throw IOException("Response too large")
+            output.write(buffer, 0, read)
+        }
+        return output.toByteArray()
+    }
+
+    private fun findHeaderEnd(bytes: ByteArray): Int {
+        for (i in 0 until bytes.size - 3) {
+            if (bytes[i] == 13.toByte() &&
+                bytes[i + 1] == 10.toByte() &&
+                bytes[i + 2] == 13.toByte() &&
+                bytes[i + 3] == 10.toByte()
+            ) {
+                return i
+            }
+        }
+        return -1
+    }
+
+    private fun decodeChunked(data: ByteArray): ByteArray {
+        val output = ByteArrayOutputStream()
+        var position = 0
+        while (position < data.size) {
+            var lineEnd = position
+            while (lineEnd + 1 < data.size &&
+                !(data[lineEnd] == 13.toByte() && data[lineEnd + 1] == 10.toByte())
+            ) {
+                lineEnd++
+            }
+            if (lineEnd + 1 >= data.size) break
+            val sizeLine = String(data, position, lineEnd - position, Charsets.US_ASCII)
+                .substringBefore(';')
+                .trim()
+            val size = sizeLine.toIntOrNull(16) ?: throw IOException("Invalid chunk size")
+            position = lineEnd + 2
+            if (size == 0) break
+            if (position + size > data.size) throw IOException("Truncated chunk")
+            output.write(data, position, size)
+            position += size
+            if (position + 1 < data.size &&
+                data[position] == 13.toByte() &&
+                data[position + 1] == 10.toByte()
+            ) {
+                position += 2
+            }
+        }
+        return output.toByteArray()
     }
 
     private fun safeGetJsonWithHeaders(urlPath: String, isPost: Boolean = false, bodyData: String? = null, token: String? = null, isDetails: Boolean = false, isPlayback: Boolean = false): Pair<JsonElement, Headers>? {
@@ -988,29 +1137,20 @@ abstract class MovieBox :
         // 1. Try moviebox01.com H5 detail
         try {
             val url = "https://moviebox01.com/wefeed-h5api-bff/detail?subjectId=$sid"
-            val req = GET(
-                url,
-                super.headersBuilder()
-                    .set("Origin", "https://moviebox01.com")
-                    .set("Referer", "https://moviebox01.com/")
-                    .set("Accept", "application/json")
-                    .removeAll("x-fetc-url")
-                    .addUnsafeNonAscii("x-fetc-url", "h5sec\u00a0")
-                    .build(),
-            )
-            client.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val body = resp.body.string()
-                    val root = json.parseToJsonElement(body).obj
-                    val dataObj = root?.get("data")?.obj
-                    val sObj = dataObj?.get("subject")?.obj ?: dataObj
-                    val dp = sObj?.get("detailPath")?.str
-                        ?: sObj?.get("detailUrl")?.str?.substringAfterLast("/")?.substringBefore("?")
-                    if (!dp.isNullOrBlank()) {
-                        detailPathCache[sid] = dp
-                        return dp
-                    }
-                }
+            val headers = super.headersBuilder()
+                .set("Origin", "https://moviebox01.com")
+                .set("Referer", "https://moviebox01.com/")
+                .set("Accept", "application/json")
+                .build()
+            val body = rawH5Get(url, headers)
+            val root = json.parseToJsonElement(body).obj
+            val dataObj = root?.get("data")?.obj
+            val sObj = dataObj?.get("subject")?.obj ?: dataObj
+            val dp = sObj?.get("detailPath")?.str
+                ?: sObj?.get("detailUrl")?.str?.substringAfterLast("/")?.substringBefore("?")
+            if (!dp.isNullOrBlank()) {
+                detailPathCache[sid] = dp
+                return dp
             }
         } catch (_: Exception) {}
 
@@ -1027,6 +1167,73 @@ abstract class MovieBox :
         } catch (_: Exception) {}
 
         return ""
+    }
+
+    private suspend fun addH5Videos(
+        elements: JsonArray?,
+        formatTag: String,
+        subDomain: String,
+        activeDetailPath: String,
+        sid: String,
+        se: String,
+        ep: String,
+        langSuffix: String,
+        captionCache: MutableMap<String, List<Track>>,
+        videos: MutableList<Video>,
+        fullReferer: Boolean,
+    ) {
+        elements?.forEach { streamEl ->
+            val s = streamEl.obj ?: return@forEach
+            val streamUrl = s["url"]?.str ?: return@forEach
+            if (streamUrl.isBlank() || streamUrl.startsWith("magnet:")) return@forEach
+            val res = s["resolutions"]?.str ?: "Auto"
+            val streamId = s["id"]?.str ?: ""
+            val signCookie = s["signCookie"]?.str?.trim()?.trimEnd(';')
+            val signHeaderKey = s["signHeaderKey"]?.str?.ifBlank { "X-MB-Token" } ?: "X-MB-Token"
+
+            val headers = Headers.Builder()
+                .apply {
+                    if (fullReferer) {
+                        add("Origin", subDomain)
+                        add("Referer", "$subDomain/movies/$activeDetailPath?id=$sid&type=/movie/detail&detailSe=&detailEp=&lang=en")
+                    } else {
+                        add("Referer", "$subDomain/")
+                    }
+                }
+                .add("User-Agent", movieboxAppUa)
+                .apply {
+                    if (!signCookie.isNullOrBlank()) {
+                        add(signHeaderKey, signCookie)
+                        add("Cookie", signCookie)
+                    }
+                }
+                .build()
+
+            val subTracks = mutableListOf<Track>()
+            if (streamId.isNotBlank()) {
+                val resId = s["resourceId"]?.str
+                val capKey = "$streamId|${resId.orEmpty()}"
+                val cachedCaps = captionCache[capKey] ?: fetchExternalCaptions(sid, streamId, se, ep, resId).also {
+                    captionCache[capKey] = it
+                }
+                subTracks.addAll(cachedCaps)
+            }
+            val distinctSubs = subTracks.distinctBy { it.url }
+
+            res.split(",").forEach { r ->
+                val cleanRes = r.trim()
+                val resInt = cleanRes.toIntOrNull()
+                videos.add(
+                    Video(
+                        videoUrl = streamUrl,
+                        videoTitle = "$cleanRes ($formatTag$langSuffix)",
+                        headers = headers,
+                        resolution = resInt,
+                        subtitleTracks = distinctSubs,
+                    ),
+                )
+            }
+        }
     }
 
     private suspend fun fetchVideosForSubject(sid: String, lang: String, se: String, ep: String, detailPath: String = ""): List<Video> {
@@ -1049,8 +1256,8 @@ abstract class MovieBox :
                 ?: ""
             // H5 endpoints reject requests that still carry the default
             // moviebox.ph Referer from headersBuilder(); set (not add) these
-            // headers so only the H5 origin is sent. Otherwise play returns
-            // an empty stream list and no video can be played.
+            // headers so only the H5 origin is sent. rawH5Get supplies the
+            // x-fetc-url trailing 0xA0 byte that OkHttp would trim.
             val mbHeaders = super.headersBuilder()
                 .set("Origin", subDomain)
                 .set("Referer", "$subDomain/movies/$activeDetailPath?id=$sid&type=/movie/detail&detailSe=&detailEp=&lang=en")
@@ -1060,112 +1267,25 @@ abstract class MovieBox :
                 .set("x-vip-restrict", "0")
                 .set("x-no-high-risk-restrict", "0")
                 .set("x-source", "")
-                .removeAll("x-fetc-url")
-                .addUnsafeNonAscii("x-fetc-url", "h5sec\u00a0")
                 .apply {
                     if (token.isNotBlank()) set("Authorization", "Bearer $token")
                 }
                 .build()
 
             try {
-                val req = GET(mbUrl, mbHeaders)
-                client.newCall(req).execute().use { resp ->
-                    val respBody = resp.body.string()
-                    if (resp.isSuccessful && respBody.trim().startsWith("{")) {
-                        val root = json.parseToJsonElement(respBody).obj
-                        val dataObj = root?.get("data")?.obj
-                        val streams = dataObj?.get("streams")?.arr
-                        val dash = dataObj?.get("dash")?.arr
+                val respBody = rawH5Get(mbUrl, mbHeaders)
+                if (respBody.trim().startsWith("{")) {
+                    val root = json.parseToJsonElement(respBody).obj
+                    val dataObj = root?.get("data")?.obj
+                    val streams = dataObj?.get("streams")?.arr
+                    val hls = dataObj?.get("hls")?.arr
+                    val dash = dataObj?.get("dash")?.arr
 
-                        val langSuffix = getLangSuffix(lang)
-
-                        // MP4 progressive streams
-                        streams?.forEach { streamEl ->
-                            val s = streamEl.obj ?: return@forEach
-                            val streamUrl = s["url"]?.str ?: return@forEach
-                            if (streamUrl.isBlank() || streamUrl.startsWith("magnet:")) return@forEach
-                            val res = s["resolutions"]?.str ?: "Auto"
-                            val streamId = s["id"]?.str ?: ""
-                            val headers = Headers.Builder()
-                                .add("Referer", "https://moviebox01.com/")
-                                .add("User-Agent", movieboxAppUa)
-                                .build()
-
-                            val subTracks = mutableListOf<Track>()
-                            if (streamId.isNotBlank()) {
-                                val resId = s["resourceId"]?.str
-                                val capKey = "$streamId|${resId.orEmpty()}"
-                                val cachedCaps = captionCache[capKey] ?: fetchExternalCaptions(sid, streamId, se, ep, resId).also {
-                                    captionCache[capKey] = it
-                                }
-                                subTracks.addAll(cachedCaps)
-                            }
-                            val distinctSubs = subTracks.distinctBy { it.url }
-
-                            res.split(",").forEach { r ->
-                                val cleanRes = r.trim()
-                                val resInt = cleanRes.toIntOrNull()
-                                videos.add(
-                                    Video(
-                                        videoUrl = streamUrl,
-                                        videoTitle = "$cleanRes (MP4$langSuffix)",
-                                        headers = headers,
-                                        resolution = resInt,
-                                        subtitleTracks = distinctSubs,
-                                    ),
-                                )
-                            }
-                        }
-
-                        // DASH streams
-                        if (enableDash) {
-                            dash?.forEach { dashEl ->
-                                val d = dashEl.obj ?: return@forEach
-                                val dashUrl = d["url"]?.str ?: return@forEach
-                                if (dashUrl.isBlank()) return@forEach
-                                val res = d["resolutions"]?.str ?: "Auto"
-                                val signCookie = d["signCookie"]?.str?.trim()?.trimEnd(';')
-                                val signHeaderKey = d["signHeaderKey"]?.str?.ifBlank { "X-MB-Token" } ?: "X-MB-Token"
-                                val streamId = d["id"]?.str ?: ""
-
-                                val headers = Headers.Builder()
-                                    .add("Origin", subDomain)
-                                    .add("Referer", "$subDomain/movies/$activeDetailPath?id=$sid&type=/movie/detail&detailSe=&detailEp=&lang=en")
-                                    .add("User-Agent", movieboxAppUa)
-                                    .apply {
-                                        if (!signCookie.isNullOrBlank()) {
-                                            add(signHeaderKey, signCookie)
-                                            add("Cookie", signCookie)
-                                        }
-                                    }
-                                    .build()
-
-                                val subTracks = mutableListOf<Track>()
-                                if (streamId.isNotBlank()) {
-                                    val resId = d["resourceId"]?.str
-                                    val capKey = "$streamId|${resId.orEmpty()}"
-                                    val cachedCaps = captionCache[capKey] ?: fetchExternalCaptions(sid, streamId, se, ep, resId).also {
-                                        captionCache[capKey] = it
-                                    }
-                                    subTracks.addAll(cachedCaps)
-                                }
-                                val distinctSubs = subTracks.distinctBy { it.url }
-
-                                res.split(",").forEach { r ->
-                                    val cleanRes = r.trim()
-                                    val resInt = cleanRes.toIntOrNull()
-                                    videos.add(
-                                        Video(
-                                            videoUrl = dashUrl,
-                                            videoTitle = "$cleanRes (DASH$langSuffix)",
-                                            headers = headers,
-                                            resolution = resInt,
-                                            subtitleTracks = distinctSubs,
-                                        ),
-                                    )
-                                }
-                            }
-                        }
+                    val langSuffix = getLangSuffix(lang)
+                    addH5Videos(streams, "MP4", subDomain, activeDetailPath, sid, se, ep, langSuffix, captionCache, videos, fullReferer = false)
+                    addH5Videos(hls, "HLS", subDomain, activeDetailPath, sid, se, ep, langSuffix, captionCache, videos, fullReferer = true)
+                    if (enableDash || (streams.isNullOrEmpty() && hls.isNullOrEmpty())) {
+                        addH5Videos(dash, "DASH", subDomain, activeDetailPath, sid, se, ep, langSuffix, captionCache, videos, fullReferer = true)
                     }
                 }
             } catch (_: Exception) {

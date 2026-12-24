@@ -64,14 +64,17 @@ class M3u8Integration(
      * Processes a list of videos, identifying and processing only M3U8 files.
      * The M3U8 files should be a direct link to the M3U8 file which consists of segments, not a playlist.
      * @param videos Original video list
+     * @param shouldProcess Optional predicate to skip proxying videos whose
+     *   required custom headers cannot be forwarded by the proxy (for example
+     *   an X-MB-Token header). Those are played directly with Video.headers.
      * @return Processed video list
      */
-    fun processVideoList(videos: List<Video>): List<Video> {
-        if (videos.none { isM3u8Url(it.videoUrl) }) return videos
+    fun processVideoList(videos: List<Video>, shouldProcess: (Video) -> Boolean = { true }): List<Video> {
+        if (videos.none { isM3u8Url(it.videoUrl) && shouldProcess(it) }) return videos
 
         initializeServer()
         return videos.map { video ->
-            if (isM3u8Url(video.videoUrl)) {
+            if (isM3u8Url(video.videoUrl) && shouldProcess(video)) {
                 processM3u8Video(video)
             } else {
                 video
