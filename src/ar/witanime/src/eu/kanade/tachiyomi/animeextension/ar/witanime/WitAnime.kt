@@ -65,6 +65,9 @@ abstract class WitAnime :
     private val witClient by lazy { client.newBuilder().rateLimit(1, 2.seconds).build() }
     private val witGateClient by lazy { witClient.newBuilder().followRedirects(false).build() }
 
+    @Volatile
+    private var rateLimitUntilMs: Long = 0L
+
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .set("Referer", "$baseUrl/")
         .set("User-Agent", CloudflareInterceptor.DEFAULT_USER_AGENT)
@@ -626,16 +629,21 @@ abstract class WitAnime :
         return cookieMap.entries.joinToString("; ") { "${it.key}=${it.value}" }
     }
 
-    private suspend fun executeWith429Retry(callClient: OkHttpClient, request: Request, maxRetries: Int = 2): Response {
+    private suspend fun executeWith429Retry(callClient: OkHttpClient, request: Request, maxRetries: Int = 3): Response {
         var attempt = 0
         while (true) {
+            val waitMs = rateLimitUntilMs - System.currentTimeMillis()
+            if (waitMs > 0L) {
+                delay(waitMs.coerceAtMost(15_000L))
+            }
             val response = callClient.newCall(request).execute()
             if (response.code != 429 || attempt >= maxRetries) {
                 return response
             }
-            val retryAfterMs = response.header("Retry-After")?.toLongOrNull()?.times(1000L)?.coerceIn(2000L, 15000L)
-                ?: (5000L * (attempt + 1))
+            val retryAfterMs = response.header("Retry-After")?.toLongOrNull()?.times(1000L)?.coerceIn(2_000L, 15_000L)
+                ?: (5_000L * (attempt + 1))
             response.close()
+            rateLimitUntilMs = maxOf(rateLimitUntilMs, System.currentTimeMillis() + retryAfterMs)
             attempt++
             delay(retryAfterMs)
         }

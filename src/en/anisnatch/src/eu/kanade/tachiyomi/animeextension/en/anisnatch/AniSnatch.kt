@@ -15,13 +15,14 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.POST
 import keiyoushi.annotation.Source
+import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.addSwitchPreference
 import keiyoushi.utils.getPreferencesLazy
-import keiyoushi.utils.parallelCatchingFlatMap
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -35,12 +36,16 @@ import kotlinx.serialization.json.put
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import uy.kohesive.injekt.injectLazy
 import java.io.ByteArrayInputStream
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.zip.GZIPInputStream
+import kotlin.time.Duration.Companion.seconds
 
 @Source
 abstract class AniSnatch :
@@ -49,8 +54,13 @@ abstract class AniSnatch :
 
     override val supportsLatest = true
 
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 2, period = 1.seconds)
+
     private val preferences by getPreferencesLazy()
     private val json: Json by injectLazy()
+
+    @Volatile
+    private var rateLimitUntilMs: Long = 0L
 
     // ─── Dynamic Crypto Config ───────────────────────────────────────────────
 
@@ -847,44 +857,66 @@ abstract class AniSnatch :
         )
     }
 
+    private suspend fun executeWith429Retry(request: Request, maxRetries: Int = 2): Response {
+        var attempt = 0
+        while (true) {
+            val waitMs = rateLimitUntilMs - System.currentTimeMillis()
+            if (waitMs > 0L) {
+                delay(waitMs.coerceAtMost(12_000L))
+            }
+            val response = client.newCall(request).execute()
+            if (response.code != 429 || attempt >= maxRetries) {
+                return response
+            }
+            val retryAfterMs = response.header("Retry-After")?.toLongOrNull()?.times(1000L)?.coerceIn(2_000L, 12_000L)
+                ?: (3_000L * (attempt + 1))
+            response.close()
+            rateLimitUntilMs = maxOf(rateLimitUntilMs, System.currentTimeMillis() + retryAfterMs)
+            attempt++
+            delay(retryAfterMs)
+        }
+    }
+
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val serverName = hoster.hosterName
         val sourcesEncoded = hoster.hosterUrl.split(",")
 
-        return sourcesEncoded.parallelCatchingFlatMap { item ->
-            val parts = item.split("|")
-            val audioPrefix = parts.getOrNull(0) ?: ""
-            val source = parts.getOrNull(1) ?: return@parallelCatchingFlatMap emptyList<Video>()
+        return sourcesEncoded.flatMap { item ->
+            runCatching {
+                val parts = item.split("|")
+                val audioPrefix = parts.getOrNull(0) ?: ""
+                val source = parts.getOrNull(1) ?: return@flatMap emptyList<Video>()
 
-            val sourceParts = source.split("/")
-            val sourceType = sourceParts.getOrNull(0) ?: return@parallelCatchingFlatMap emptyList<Video>()
+                val sourceParts = source.split("/")
+                val sourceType = sourceParts.getOrNull(0) ?: return@flatMap emptyList<Video>()
 
-            when (sourceType.lowercase()) {
-                "vibeplayer" -> {
-                    val sourceData = sourceParts.getOrNull(1) ?: return@parallelCatchingFlatMap emptyList<Video>()
-                    val playerUrl = try {
-                        String(Base64.decode(sourceData, Base64.DEFAULT), Charsets.UTF_8)
-                    } catch (e: Exception) {
-                        null
+                when (sourceType.lowercase()) {
+                    "vibeplayer" -> {
+                        val sourceData = sourceParts.getOrNull(1) ?: return@flatMap emptyList<Video>()
+                        val playerUrl = try {
+                            String(Base64.decode(sourceData, Base64.DEFAULT), Charsets.UTF_8)
+                        } catch (e: Exception) {
+                            null
+                        }
+                        if (playerUrl != null) {
+                            resolveVibePlayer(playerUrl, audioPrefix, serverName)
+                        } else {
+                            resolveVideoPage(source, audioPrefix, serverName)
+                        }
                     }
-                    if (playerUrl != null) {
-                        resolveVibePlayer(playerUrl, audioPrefix, serverName)
-                    } else {
+
+                    else -> {
                         resolveVideoPage(source, audioPrefix, serverName)
                     }
                 }
-
-                else -> {
-                    resolveVideoPage(source, audioPrefix, serverName)
-                }
-            }
+            }.getOrElse { emptyList() }
         }
     }
 
-    private fun resolveVideoPage(source: String, audioPrefix: String, serverName: String): List<Video> = try {
+    private suspend fun resolveVideoPage(source: String, audioPrefix: String, serverName: String): List<Video> = try {
         val videoUrl = "$baseUrl/video/$source"
-        val pageResp = client.newCall(
-            okhttp3.Request.Builder()
+        val html = executeWith429Retry(
+            Request.Builder()
                 .url(videoUrl)
                 .headers(
                     headers.newBuilder()
@@ -892,8 +924,10 @@ abstract class AniSnatch :
                         .build(),
                 )
                 .build(),
-        ).execute()
-        val html = pageResp.body.string()
+        ).use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            resp.body.string()
+        }
 
         var targetUrl = videoUrl
         var targetHtml = html
@@ -911,8 +945,8 @@ abstract class AniSnatch :
                 else -> "https://$rawEmbedUrl"
             }
             targetUrl = resolvedEmbedUrl
-            val embedResp = client.newCall(
-                okhttp3.Request.Builder()
+            targetHtml = executeWith429Retry(
+                Request.Builder()
                     .url(targetUrl)
                     .headers(
                         headers.newBuilder()
@@ -920,8 +954,10 @@ abstract class AniSnatch :
                             .build(),
                     )
                     .build(),
-            ).execute()
-            targetHtml = embedResp.body.string()
+            ).use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                resp.body.string()
+            }
         }
 
         val videos = mutableListOf<Video>()
