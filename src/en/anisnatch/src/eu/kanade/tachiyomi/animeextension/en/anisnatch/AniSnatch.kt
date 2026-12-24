@@ -1061,10 +1061,9 @@ abstract class AniSnatch :
             }
             origin = pageOrigin
             val captcha = html.contains("OBJECT_POOL")
-            val browserCheck = !captcha && (
-                html.contains("session.js") ||
-                    html.contains("Checking your browser", ignoreCase = true)
-                )
+            val hasSessionScript = html.contains("session.js") ||
+                html.contains("Checking your browser", ignoreCase = true)
+            val browserCheck = !captcha && hasSessionScript
             if (!captcha && !browserCheck) return html
             val verified = gateMutex.withLock {
                 if (lastGateVerifiedAt >= fetchedAt) {
