@@ -3,7 +3,6 @@ package eu.kanade.tachiyomi.animeextension.en.anilight
 import androidx.preference.ListPreference
 import androidx.preference.MultiSelectListPreference
 import androidx.preference.PreferenceScreen
-import aniyomi.lib.m3u8server.M3u8Integration
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -15,6 +14,7 @@ import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.interceptor.rateLimit
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
@@ -32,10 +32,11 @@ import kotlinx.serialization.json.Json
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.RequestBody.Companion.toRequestBody
 import uy.kohesive.injekt.injectLazy
 import java.net.URLEncoder
-import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.seconds
 
@@ -51,15 +52,16 @@ abstract class Anilight :
 
     private val playlistUtils by lazy { PlaylistUtils(network.client, headers) }
 
-    private val m3u8Integration by lazy { M3u8Integration(network.client) }
-
     private val streamProxy by lazy { AniLightStreamProxy(network.client) }
 
     private val megaPlayExtractor by lazy { MegaPlayExtractor(network.client, playlistUtils, streamProxy) }
 
-    private val streamResolver by lazy { WebViewStreamResolver() }
-
     private val watchCache = ConcurrentHashMap<String, CachedWatch>()
+
+    @Volatile
+    private var cachedSession: SourceSession? = null
+
+    private val sessionLock = Any()
 
     // The upstream API allows 100 req/min and answers 429 beyond that.
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 6, period = 1.seconds)
@@ -234,6 +236,8 @@ abstract class Anilight :
                     val epNum = ep.number ?: 1f
                     val epNumInt = if (epNum % 1f == 0f) epNum.toInt().toString() else epNum.toString()
                     val epTitle = ep.title?.trim()
+                    val hasSub = ep.sub == true || ep.embed_url?.sub != null
+                    val hasDub = ep.dub == true || ep.embed_url?.dub != null
 
                     SEpisode.create().apply {
                         name = when {
@@ -241,13 +245,10 @@ abstract class Anilight :
                             else -> "Episode $epNumInt: $epTitle"
                         }
                         episode_number = epNum
-                        // Keep the anchor free of float noise ("1", not "1.0"): it is
-                        // matched verbatim against the episode numbers the watch API
-                        // returns, and used as the `epNum` query parameter.
                         url = "$slug#id=$animeId&ep=$epNumInt"
                         scanlator = when {
-                            ep.embed_url?.sub != null && ep.embed_url.dub != null -> "Sub & Dub"
-                            ep.embed_url?.dub != null -> "Dub"
+                            hasSub && hasDub -> "Sub & Dub"
+                            hasDub -> "Dub"
                             else -> "Sub"
                         }
                         fillermark = ep.isFiller == true
@@ -284,54 +285,55 @@ abstract class Anilight :
         } catch (_: Exception) {
             return@withContext emptyList()
         } ?: return@withContext emptyList()
-        val animeId = params["id"]?.takeIf { it.isNotBlank() } ?: dto.id?.toString().orEmpty()
 
-        // The site's own default player: a MegaPlay embed that exists per
-        // episode (not per provider), so it is placed at the top of the roster
-        // as the default entry.
+        val animeId = params["id"]?.takeIf { it.isNotBlank() } ?: dto.id?.toString().orEmpty()
         val episodeDto = (dto.episodes ?: emptyList()).firstOrNull { it.matchesEp(epNum) }
         val embedSub = episodeDto?.embed_url?.sub.orEmpty()
         val embedDub = episodeDto?.embed_url?.dub.orEmpty()
-        val embedTypes = buildList {
+
+        val apiLangs = buildList {
+            if (episodeDto == null || episodeDto.sub == true || embedSub.isNotBlank()) add("sub")
+            if (episodeDto?.dub == true || embedDub.isNotBlank()) add("dub")
+            if (isEmpty()) add("sub")
+        }
+
+        val embedLangs = buildList {
             if (embedSub.isNotBlank()) add("sub")
             if (embedDub.isNotBlank()) add("dub")
         }
-
-        // `/api/watch/{slug}/serversNew` was removed upstream (returns 404), so
-        // populate the default MegaPlay embed (when present) plus the full
-        // provider roster the site offers without waiting on a dead endpoint.
-        val providerMap = linkedMapOf<String, MutableList<String>>()
-
-        if (embedTypes.isNotEmpty()) {
-            providerMap[MEG_PROVIDER] = embedTypes.toMutableList()
-        }
-
-        FALLBACK_SERVERS.fillProviders(providerMap)
-
-        // The API roster can carry internal/experimental entries the website
-        // hides from its own server picker.
-        providerMap.keys
-            .filter { id -> HIDDEN_PROVIDER_IDS.any { id.contains(it, ignoreCase = true) } }
-            .forEach { hidden -> providerMap.remove(hidden) }
 
         val prefServer = (preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT) ?: PREF_SERVER_DEFAULT)
             .takeIf { it in PROVIDER_VALUES } ?: PREF_SERVER_DEFAULT
         val excludedServers = preferences.getStringSet(PREF_EXCLUDE_KEY, emptySet())?.toSet().orEmpty()
 
-        providerMap
-            .filterKeys { it !in excludedServers }
-            .map { (providerId, types) ->
-                val displayName = if (providerId == MEG_PROVIDER) "AniLight" else providerId.replaceFirstChar { it.uppercase() }
-                val tip = if (providerId == MEG_PROVIDER) "Default · Sub, Dub" else typesLabel(types)
-                Hoster(
-                    hosterName = "$displayName · $tip",
-                    // megaplay embeds are per-episode rather than per-provider, so
-                    // they ride along in two extra fields; the slug rides along so
-                    // getVideoList can open the watch page when it has to mint a
-                    // Turnstile session.
-                    hosterUrl = "$animeId|$epNum|$providerId|${types.distinct().joinToString(",")}|$embedSub|$embedDub|$slug",
+        val hosters = buildList {
+            if (DEFAULT_PROVIDER !in excludedServers && animeId.isNotBlank()) {
+                add(
+                    Hoster(
+                        hosterName = "Default · MP4 (${langsLabel(apiLangs)})",
+                        hosterUrl = "$animeId|$epNum|$DEFAULT_PROVIDER|${apiLangs.joinToString(",")}|$embedSub|$embedDub|$slug",
+                    ),
                 )
-            }.sortedByDescending { it.providerId() == prefServer }
+            }
+            if (BACKUP_PROVIDER !in excludedServers && animeId.isNotBlank()) {
+                add(
+                    Hoster(
+                        hosterName = "Backup · HLS (${langsLabel(apiLangs)})",
+                        hosterUrl = "$animeId|$epNum|$BACKUP_PROVIDER|${apiLangs.joinToString(",")}|$embedSub|$embedDub|$slug",
+                    ),
+                )
+            }
+            if (MEG_PROVIDER !in excludedServers && embedLangs.isNotEmpty()) {
+                add(
+                    Hoster(
+                        hosterName = "MegaPlay · HLS (${langsLabel(embedLangs)})",
+                        hosterUrl = "$animeId|$epNum|$MEG_PROVIDER|${embedLangs.joinToString(",")}|$embedSub|$embedDub|$slug",
+                    ),
+                )
+            }
+        }
+
+        hosters.sortedByDescending { it.providerId() == prefServer }
     }
 
     private fun fetchWatchDto(slug: String, forceRefresh: Boolean = false): WatchResponseDto? {
@@ -360,19 +362,8 @@ abstract class Anilight :
         return keyF == targetF
     }
 
-    private fun EpisodeServersNewDto.fillProviders(into: MutableMap<String, MutableList<String>>) {
-        listOf(TYPE_SOFT_SUB to sub, TYPE_HARD_SUB to hardsub, "dub" to dub)
-            .forEach { (type, ids) ->
-                ids?.forEach { pid -> into.getOrPut(pid) { mutableListOf() }.add(type) }
-            }
-    }
-
-    private fun typesLabel(types: List<String>): String = types.distinct().joinToString(", ") {
-        when (it) {
-            TYPE_SOFT_SUB -> "Soft Sub"
-            TYPE_HARD_SUB -> "Hard Sub"
-            else -> "Dub"
-        }
+    private fun langsLabel(langs: List<String>): String = langs.distinct().joinToString(", ") {
+        if (it.equals("dub", ignoreCase = true)) "Dub" else "Sub"
     }
 
     // ============================ Seek Previews ===========================
@@ -393,241 +384,209 @@ abstract class Anilight :
         val parts = hoster.hosterUrl.split("|")
         if (parts.size < 4) return emptyList()
 
+        val animeId = parts[0]
         val epNum = parts[1]
         val providerId = parts[2]
-        val types = parts[3].split(",").filter { it.isNotBlank() }
+        val langs = parts[3].split(",").filter { it.isNotBlank() }.distinct()
         val embedSub = parts.getOrNull(4).orEmpty()
         val embedDub = parts.getOrNull(5).orEmpty()
-        val slug = parts.getOrNull(6).orEmpty()
 
-        // MegaPlay is a per-episode embed, not an API provider: it never sees
-        // `/sources`, and it brings its own subtitle tracks.
+        // MegaPlay embeds are separate from `/api/sources`.
         if (providerId == MEG_PROVIDER) {
-            val megaVideos = types.parallelCatchingFlatMap { rawType ->
-                val isDub = rawType.equals("dub", ignoreCase = true)
+            return langs.parallelCatchingFlatMap { rawLang ->
+                val isDub = rawLang.equals("dub", ignoreCase = true)
                 val embedUrl = if (isDub) embedDub else embedSub
                 if (embedUrl.isBlank()) return@parallelCatchingFlatMap emptyList<Video>()
                 megaPlayExtractor.videosFromEmbed(embedUrl, isDub)
-            }
-            return megaVideos.sortVideos()
+            }.sortVideos()
         }
 
-        if (slug.isBlank()) return emptyList()
-
-        // Every non-embed provider sits behind the site's Turnstile session
-        // gate: `/sources` answers `403 {"error":"Missing source session
-        // token"}` unless the request replays a session only their widget can
-        // mint. Resolve through the website's own player in parallel across
-        // audio types.
-        val videos = types.parallelCatchingFlatMap { rawType ->
-            val isDub = rawType.equals("dub", ignoreCase = true)
-            val audioBadge = when {
-                isDub -> "[Dub]"
-                rawType.equals(TYPE_SOFT_SUB, ignoreCase = true) -> "[Soft Sub]"
-                else -> "[Sub]"
-            }
-            webPlayerVideos(
-                slug = slug,
+        val isBackup = providerId == BACKUP_PROVIDER
+        val videos = langs.parallelCatchingFlatMap { rawLang ->
+            val language = if (rawLang.equals("dub", ignoreCase = true)) "dub" else "sub"
+            fetchApiSourcesVideos(
+                animeId = animeId,
                 epNum = epNum,
-                providerId = providerId,
-                lang = if (isDub) "dub" else "sub",
-                audioBadge = audioBadge,
-                timeoutMs = RESOLVE_TIMEOUT_MS,
+                language = language,
+                backup = isBackup,
             )
         }
 
-        // If the web player failed to resolve streams (e.g. Turnstile gate),
-        // fall back to MegaPlay so playback can still succeed.
-        if (videos.isEmpty() && (embedSub.isNotBlank() || embedDub.isNotBlank())) {
-            val fallbackTypes = buildList {
+        if (videos.isNotEmpty()) {
+            return videos.sortVideos()
+        }
+
+        // Fallback to MegaPlay when the API returned nothing for this episode.
+        if (embedSub.isNotBlank() || embedDub.isNotBlank()) {
+            val fallbackLangs = buildList {
                 if (embedSub.isNotBlank()) add("sub")
                 if (embedDub.isNotBlank()) add("dub")
             }
-            val megaFallback = fallbackTypes.parallelCatchingFlatMap { rawType ->
-                val isDub = rawType.equals("dub", ignoreCase = true)
+            val megaFallback = fallbackLangs.parallelCatchingFlatMap { rawLang ->
+                val isDub = rawLang.equals("dub", ignoreCase = true)
                 val embedUrl = if (isDub) embedDub else embedSub
                 if (embedUrl.isBlank()) return@parallelCatchingFlatMap emptyList<Video>()
                 megaPlayExtractor.videosFromEmbed(embedUrl, isDub)
             }
-            if (megaFallback.isNotEmpty()) {
-                return megaFallback.sortVideos()
-            }
+            if (megaFallback.isNotEmpty()) return megaFallback.sortVideos()
         }
 
-        return m3u8Integration.processVideoList(videos.sortVideos())
+        return emptyList()
     }
 
-    /**
-     * Resolves [providerId] through the site's own player.
-     *
-     * Each captured candidate goes through the same probe the API path used to
-     * feed, so a rotated worker host or a single-use URL cannot lose the video.
-     * If every probe comes back empty the captured URL is still offered to the
-     * player, because that is literally what the website itself played.
-     */
-    private suspend fun webPlayerVideos(
-        slug: String,
+    private fun fetchApiSourcesVideos(
+        animeId: String,
         epNum: String,
-        providerId: String,
-        lang: String,
-        audioBadge: String,
-        timeoutMs: Long,
+        language: String,
+        backup: Boolean,
     ): List<Video> {
-        val watchUrl = "$baseUrl/watch/$slug?ep=${enc(epNum)}&server=${enc(providerId)}&lang=$lang"
-        val resolved = streamResolver.resolve(watchUrl, timeoutMs)
-        if (resolved.media.isEmpty()) return emptyList()
+        val dto = fetchSourcesDto(animeId, epNum, language, backup, allowRetry = true) ?: return emptyList()
+        val isDub = language.equals("dub", ignoreCase = true)
 
-        val subtitleTracks = resolved.subtitles.map { Track(url = it, lang = "English") }
-
-        resolved.media.firstNotNullOfOrNull { candidate ->
-            videosFromCandidate(candidate, audioBadge, subtitleTracks, null).ifEmpty { null }
-        }?.let { return it }
-
-        return resolved.media.take(1).map { url ->
-            Video(
-                videoUrl = url.withM3u8FragmentIfNeeded(),
-                videoTitle = "Auto $audioBadge",
-                headers = streamHeaders(),
-                subtitleTracks = subtitleTracks,
-            )
-        }
-    }
-
-    private suspend fun videosFromCandidate(
-        candidateUrl: String,
-        audioBadge: String,
-        subtitleTracks: List<Track>,
-        quality: String?,
-    ): List<Video> {
-        val streamHeaders = streamHeaders()
-
-        val fetched = try {
-            network.client.newCall(GET(candidateUrl, streamHeaders)).execute().use { response ->
-                if (!response.isSuccessful) return emptyList()
-                // The effective URL matters: several proxies answer with
-                // relative child paths that only resolve against the redirect
-                // target.
-                response.peekBody(PEEK_BYTES).string() to response.request.url.toString()
+        val subtitleTracks = dto.tracks.orEmpty().mapNotNull { track ->
+            val kind = track.kind.orEmpty()
+            if (kind.isNotBlank() && !kind.equals("captions", true) && !kind.equals("subtitles", true)) {
+                return@mapNotNull null
             }
-        } catch (_: Exception) {
-            return emptyList()
+            val rawUrl = track.url?.takeIf { it.isNotBlank() } ?: track.file?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val resolvedUrl = resolveCaptionUrl(rawUrl)
+            Track(url = resolvedUrl, lang = track.label ?: track.lang ?: "English")
         }
-        val body = fetched.first
 
-        val trimmed = body.trimStart().removePrefix("\uFEFF")
-        return when {
-            trimmed.startsWith("#EXTM3U") || trimmed.startsWith("#EXT-X-") -> when {
-                // A master carrying independent audio renditions (providers
-                // "l" and "raye") must stay whole — splitting it into
-                // per-quality Videos kills audio because ExoPlayer cannot sync
-                // separate HLS audio playlists through MergingMediaSource. It
-                // also has to go through the dedicated loopback relay rather
-                // than the shared m3u8 server: that one rewrites bare URI
-                // lines only, leaving the `#EXT-X-MEDIA` audio playlists to be
-                // fetched straight from the worker, where every chunk is
-                // disguised as a `.jpg` with an `image/jpeg` content type.
-                body.contains("#EXT-X-MEDIA:TYPE=AUDIO") ->
+        val audioBadge = when {
+            isDub -> "[Dub]"
+            subtitleTracks.isNotEmpty() -> "[Soft Sub]"
+            else -> "[Sub]"
+        }
+        val vHeaders = streamHeaders()
+
+        return dto.sources.orEmpty().flatMap { src ->
+            val rawUrl = src.url?.takeIf { it.isNotBlank() } ?: return@flatMap emptyList()
+            val resolvedUrl = resolveSourceUrl(rawUrl)
+            val isHls = src.type.equals("hls", true) ||
+                src.type.orEmpty().contains("mpegurl", true) ||
+                resolvedUrl.contains(".m3u8", true)
+            val qualityLabel = src.quality?.takeIf { it.isNotBlank() }?.let {
+                if (it.equals("auto", true)) "Auto" else it
+            } ?: if (isHls) "Auto" else "Video"
+
+            if (isHls) {
+                runCatching {
+                    playlistUtils.extractFromHls(
+                        playlistUrl = resolvedUrl,
+                        masterHeaders = vHeaders,
+                        videoHeaders = vHeaders,
+                        videoNameGen = { q -> "$q $audioBadge" },
+                        subtitleList = subtitleTracks,
+                    )
+                }.getOrElse {
                     listOf(
                         Video(
-                            videoUrl = streamProxy.relay(candidateUrl, "$baseUrl/"),
-                            videoTitle = "Auto $audioBadge",
-                            headers = streamHeaders,
+                            videoUrl = resolvedUrl,
+                            videoTitle = "$qualityLabel $audioBadge",
+                            headers = vHeaders,
                             subtitleTracks = subtitleTracks,
                         ),
                     )
+                }
+            } else {
+                listOf(
+                    Video(
+                        videoUrl = resolvedUrl,
+                        videoTitle = "$qualityLabel $audioBadge",
+                        headers = vHeaders,
+                        subtitleTracks = subtitleTracks,
+                    ),
+                )
+            }
+        }
+    }
 
-                !body.contains("#EXT-X-STREAM-INF") -> {
-                    // Plain media playlist. Its chunks are what the player
-                    // actually pulls, so a playlist whose first chunk host is
-                    // gone (the retired misora `*.nukitashi.top` nodes) would
-                    // otherwise surface as a bare "loading failed" mid-play.
-                    if (!firstChunkIsAlive(body, fetched.second, streamHeaders)) {
-                        emptyList()
-                    } else {
-                        listOf(
-                            Video(
-                                videoUrl = candidateUrl.withM3u8FragmentIfNeeded(),
-                                videoTitle = "Auto $audioBadge",
-                                headers = streamHeaders,
-                                subtitleTracks = subtitleTracks,
-                            ),
-                        )
+    private fun fetchSourcesDto(
+        animeId: String,
+        epNum: String,
+        language: String,
+        backup: Boolean,
+        allowRetry: Boolean,
+    ): SourcesResponseDto? {
+        val token = getSourceSessionToken(forceRefresh = false) ?: return null
+        val urlBuilder = "$API_BASE/sources".toHttpUrl().newBuilder()
+            .addQueryParameter("id", animeId)
+            .addQueryParameter("episode", epNum)
+            .addQueryParameter("language", language)
+        if (backup) {
+            urlBuilder.addQueryParameter("backup", "true")
+        }
+
+        val reqHeaders = headers.newBuilder()
+            .set("Origin", baseUrl)
+            .set("Referer", "$baseUrl/")
+            .set("x-source-session", token)
+            .build()
+
+        return client.newCall(GET(urlBuilder.build().toString(), reqHeaders)).execute().use { resp ->
+            if ((resp.code == 401 || resp.code == 403) && allowRetry) {
+                getSourceSessionToken(forceRefresh = true) ?: return@use null
+                return@use fetchSourcesDto(animeId, epNum, language, backup, allowRetry = false)
+            }
+            if (!resp.isSuccessful) return@use null
+            resp.parseAs<SourcesResponseDto>(json)
+        }
+    }
+
+    private fun getSourceSessionToken(forceRefresh: Boolean): String? {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            cachedSession?.takeIf { it.expiresAt > now + SESSION_REFRESH_BUFFER_MS }?.let { return it.token }
+        }
+        synchronized(sessionLock) {
+            val currentTime = System.currentTimeMillis()
+            if (!forceRefresh) {
+                cachedSession?.takeIf { it.expiresAt > currentTime + SESSION_REFRESH_BUFFER_MS }?.let { return it.token }
+            }
+            val apiHeaders = headers.newBuilder()
+                .set("Origin", baseUrl)
+                .set("Referer", "$baseUrl/")
+                .build()
+
+            val dto = runCatching {
+                client.newCall(POST("$API_BASE/sources/session", apiHeaders, "{}".toRequestBody(JSON_MEDIA_TYPE)))
+                    .execute()
+                    .use { resp ->
+                        if (resp.isSuccessful) resp.parseAs<SourceSessionResponseDto>(json) else null
                     }
+            }.getOrNull() ?: runCatching {
+                client.newCall(
+                    POST(
+                        "$API_BASE/sources/verify",
+                        apiHeaders,
+                        """{"token":"direct"}""".toRequestBody(JSON_MEDIA_TYPE),
+                    ),
+                ).execute().use { resp ->
+                    if (resp.isSuccessful) resp.parseAs<SourceSessionResponseDto>(json) else null
                 }
+            }.getOrNull()
 
-                else -> try {
-                    playlistUtils.extractFromHls(
-                        playlistUrl = candidateUrl,
-                        masterHeaders = streamHeaders,
-                        videoHeaders = streamHeaders,
-                        videoNameGen = { quality2 -> "$quality2 $audioBadge" },
-                        subtitleList = subtitleTracks,
-                    )
-                } catch (_: Exception) {
-                    emptyList()
-                }
-            }
-
-            // Dead proxy / HTML error page / rotated-domain junk.
-            trimmed.startsWith("<") || trimmed.startsWith("{") || trimmed.startsWith("http") -> emptyList()
-
-            else -> listOf(
-                Video(
-                    videoUrl = candidateUrl,
-                    videoTitle = "${quality ?: "Video"} $audioBadge",
-                    headers = streamHeaders,
-                    subtitleTracks = subtitleTracks,
-                ),
-            )
+            val token = dto?.sessionToken?.takeIf { it.isNotBlank() } ?: return null
+            val expiresAt = dto.expiresAt ?: (currentTime + DEFAULT_SESSION_TTL_MS)
+            cachedSession = SourceSession(token, expiresAt)
+            return token
         }
     }
 
-    /**
-     * Probes the first chunk a media playlist points at.
-     *
-     * Only unambiguous deaths count as dead — a host that no longer resolves,
-     * or an explicit 404/410. Anything else (timeout, 403, 5xx) is treated as
-     * transient so a flaky CDN never loses a video that would have played.
-     */
-    private fun firstChunkIsAlive(playlist: String, baseUrl: String, requestHeaders: Headers): Boolean {
-        val uri = playlist.lineSequence()
-            .map { it.trim() }
-            .firstOrNull { it.isNotEmpty() && !it.startsWith("#") }
-            ?: return true
-
-        // Master playlists descend into another playlist; verified separately.
-        if (uri.contains(".m3u8", ignoreCase = true)) return true
-
-        val chunkUrl = baseUrl.toHttpUrlOrNull()?.resolve(uri)?.toString() ?: uri
-        return try {
-            network.client.newCall(GET(chunkUrl, requestHeaders)).execute().use { response ->
-                response.isSuccessful || response.code !in DEAD_CHUNK_CODES
-            }
-        } catch (_: UnknownHostException) {
-            false
-        } catch (_: Exception) {
-            true
-        }
+    private fun resolveSourceUrl(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) return trimmed
+        return "$API_BASE/lb/e/$trimmed"
     }
 
-    /**
-     * Appends a `#.m3u8` fragment to playlist URLs that lack an .m3u8
-     * extension so [M3u8Integration.processVideoList] routes them through the
-     * local m3u8 server. URL fragments are stripped client-side (OkHttp and
-     * ExoPlayer never send them), so upstream requests stay byte-identical,
-     * while the library's `\.m3u8($|\?|#)` matcher still recognizes them.
-     */
-    private fun String.withM3u8FragmentIfNeeded(): String {
-        if (contains(".m3u8", ignoreCase = true)) return this
-        return "$this#.m3u8"
+    private fun resolveCaptionUrl(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) return trimmed
+        return "$API_BASE/proxy/captions?token=${enc(trimmed)}"
     }
 
     private fun streamHeaders(): Headers = headers.newBuilder()
-        // Every candidate is either an API proxy URL or a worker URL the proxy
-        // redirected to, and the workers/CDNs behind them are gated on the
-        // site origin — anonymous fetches get HTML error pages or 403s.
-        // Sending it for the unmatched raw-CDN fallback too is harmless and
-        // mirrors what the web player's own requests look like.
         .set("Referer", "$baseUrl/")
         .set("Origin", baseUrl)
         .build()
@@ -677,12 +636,6 @@ abstract class Anilight :
         ListPreference(screen.context).apply {
             key = PREF_SERVER_KEY
             title = "Preferred Server"
-            // Meg is the site's own default embed and exists for nearly every
-            // episode. The API's per-episode roster (verified live 2026-10-10)
-            // serves misa/l/mello/raye soft-subbed and light/near/ryu hard-
-            // subbed. Everything but meg sits behind the site's Turnstile
-            // session gate; those are resolved by letting the website's own
-            // player play them in a WebView (see WebViewStreamResolver).
             entries = PROVIDER_ENTRIES
             entryValues = PROVIDER_VALUES
             setDefaultValue(PREF_SERVER_DEFAULT)
@@ -717,58 +670,30 @@ abstract class Anilight :
     companion object {
         private const val API_BASE = "https://api.anilight.live/api"
 
+        private const val DEFAULT_PROVIDER = "default"
+        private const val BACKUP_PROVIDER = "backup"
         private const val MEG_PROVIDER = "meg"
 
-        private const val TYPE_SOFT_SUB = "soft-sub"
-        private const val TYPE_HARD_SUB = "hard-sub"
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
-        /** Entries the website hides from its own server picker. */
-        private val HIDDEN_PROVIDER_IDS = listOf("yuki", "vee")
-
-        private const val PEEK_BYTES = 64L * 1024L
-
-        /**
-         * Provider roster `serversNew` ships as of 2026-10-10, used when the
-         * endpoint answers empty: soft sub `l/mello/misa/raye`, hard sub
-         * `light/near/ryu`, and `l/light/misa/near/ryu` for dubs. "kira" exists
-         * in the website's own settings but has not been observed serving an
-         * episode yet.
-         */
-        private val FALLBACK_SERVERS = EpisodeServersNewDto(
-            sub = listOf("l", "mello", "misa", "raye"),
-            hardsub = listOf("light", "near", "ryu"),
-            dub = listOf("l", "light", "misa", "near", "ryu"),
-        )
-
-        /**
-         * Every server the site can expose since 2026-10-10, labelled with the
-         * audio types it serves. Shared by the "Preferred Server" and
-         * "Exclude Servers" pickers so the two can never drift apart.
-         */
         private val PROVIDER_ENTRIES = arrayOf(
-            "AniLight · Default",
-            "Kira · Soft Sub, Dub",
-            "L · Soft Sub, Dub",
-            "Light · Hard Sub, Dub",
-            "Mello · Soft Sub",
-            "Misa · Soft Sub, Dub",
-            "Near · Hard Sub, Dub",
-            "Raye · Soft Sub",
-            "Ryu · Hard Sub, Dub",
+            "Default · MP4",
+            "Backup · HLS",
+            "MegaPlay · HLS",
         )
 
         private val PROVIDER_VALUES = arrayOf(
-            "meg", "kira", "l", "light", "mello", "misa", "near", "raye", "ryu",
+            DEFAULT_PROVIDER,
+            BACKUP_PROVIDER,
+            MEG_PROVIDER,
         )
-
-        /** Chunk responses that mean the CDN node is gone rather than flaky. */
-        private val DEAD_CHUNK_CODES = setOf(404, 410)
 
         /** Short cache TTL for `/watch/{slug}` shared between episode and hoster fetches. */
         private const val WATCH_CACHE_TTL_MS = 5 * 60 * 1000L
 
-        /** Per-audio-type WebView ceiling when an episode has no MegaPlay embed. */
-        private const val RESOLVE_TIMEOUT_MS = 3_000L
+        /** Refresh source session token 5 minutes before upstream expiry. */
+        private const val SESSION_REFRESH_BUFFER_MS = 5 * 60 * 1000L
+        private const val DEFAULT_SESSION_TTL_MS = 24 * 60 * 60 * 1000L
 
         private const val PREF_TITLE_LANG_KEY = "pref_title_lang"
         private const val PREF_TITLE_LANG_DEFAULT = "english"
@@ -777,12 +702,9 @@ abstract class Anilight :
         private const val PREF_AUDIO_DEFAULT = "Soft Sub"
 
         private const val PREF_SERVER_KEY = "pref_server"
+        private const val PREF_SERVER_DEFAULT = DEFAULT_PROVIDER
 
         private const val PREF_EXCLUDE_KEY = "pref_exclude_servers"
-
-        // MegaPlay is what the website itself selects by default, and it is
-        // the only source that exists for essentially every episode.
-        private const val PREF_SERVER_DEFAULT = "meg"
 
         private const val PREF_QUALITY_KEY = "pref_quality"
         private const val PREF_QUALITY_DEFAULT = "1080"
@@ -792,6 +714,44 @@ abstract class Anilight :
 // ==============================================================================
 // Null-Safe DTO Data Classes (v16 Compliant)
 // ==============================================================================
+
+private data class CachedWatch(
+    val dto: WatchResponseDto,
+    val cachedAt: Long,
+)
+
+private data class SourceSession(
+    val token: String,
+    val expiresAt: Long,
+)
+
+@Serializable
+data class SourceSessionResponseDto(
+    val sessionToken: String? = null,
+    val expiresAt: Long? = null,
+)
+
+@Serializable
+data class SourceItemDto(
+    val url: String? = null,
+    val quality: String? = null,
+    val type: String? = null,
+)
+
+@Serializable
+data class SourceTrackDto(
+    val url: String? = null,
+    val file: String? = null,
+    val label: String? = null,
+    val lang: String? = null,
+    val kind: String? = null,
+)
+
+@Serializable
+data class SourcesResponseDto(
+    val sources: List<SourceItemDto>? = null,
+    val tracks: List<SourceTrackDto>? = null,
+)
 
 @Serializable
 data class MediaTitleDto(
@@ -889,19 +849,9 @@ data class EpisodeDto(
     val description: String? = null,
     val img: String? = null,
     val isFiller: Boolean? = null,
+    val sub: Boolean? = null,
+    val dub: Boolean? = null,
     val embed_url: EmbedUrlDto? = null,
-)
-
-@Serializable
-data class EpisodeServersNewDto(
-    val sub: List<String>? = null,
-    val hardsub: List<String>? = null,
-    val dub: List<String>? = null,
-)
-
-private data class CachedWatch(
-    val dto: WatchResponseDto,
-    val cachedAt: Long,
 )
 
 @Serializable
