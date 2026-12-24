@@ -154,10 +154,10 @@ class WebViewStreamResolver {
             })()
         """
 
-        const val DEFAULT_TIMEOUT_MS = 8_000L
-        const val GRACE_MS = 1_500L
-        const val SETTLE_SLACK_MS = 500L
-        const val NUDGE_INTERVAL_MS = 1_500L
+        const val DEFAULT_TIMEOUT_MS = 6_000L
+        const val GRACE_MS = 600L
+        const val SETTLE_SLACK_MS = 250L
+        const val NUDGE_INTERVAL_MS = 800L
         const val MAX_NUDGES = 5
     }
 }

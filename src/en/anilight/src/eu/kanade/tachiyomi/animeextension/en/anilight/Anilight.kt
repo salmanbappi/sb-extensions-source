@@ -36,6 +36,7 @@ import okhttp3.OkHttpClient
 import uy.kohesive.injekt.injectLazy
 import java.net.URLEncoder
 import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.seconds
 
 @Source
@@ -48,15 +49,17 @@ abstract class Anilight :
     private val preferences by getPreferencesLazy()
     private val json: Json by injectLazy()
 
-    private val playlistUtils by lazy { PlaylistUtils(client, headers) }
+    private val playlistUtils by lazy { PlaylistUtils(network.client, headers) }
 
-    private val m3u8Integration by lazy { M3u8Integration(client) }
+    private val m3u8Integration by lazy { M3u8Integration(network.client) }
 
     private val streamProxy by lazy { AniLightStreamProxy(network.client) }
 
     private val megaPlayExtractor by lazy { MegaPlayExtractor(network.client, playlistUtils, streamProxy) }
 
     private val streamResolver by lazy { WebViewStreamResolver() }
+
+    private val watchCache = ConcurrentHashMap<String, CachedWatch>()
 
     // The upstream API allows 100 req/min and answers 429 beyond that.
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 6, period = 1.seconds)
@@ -224,9 +227,7 @@ abstract class Anilight :
 
         val episodesDeferred = if (fetchEpisodes) {
             async<List<SEpisode>> {
-                val dto = client.newCall(GET("$API_BASE/watch/$slug", headers)).execute().use {
-                    it.parseAs<WatchResponseDto>(json)
-                }
+                val dto = fetchWatchDto(slug, forceRefresh = true) ?: return@async emptyList()
                 val animeId = dto.id ?: return@async emptyList()
 
                 (dto.episodes ?: emptyList()).map { ep ->
@@ -279,14 +280,11 @@ abstract class Anilight :
             ?: if (episode.episode_number % 1f == 0f) episode.episode_number.toInt().toString() else "${episode.episode_number}"
 
         val dto = try {
-            client.newCall(GET("$API_BASE/watch/$slug", headers)).execute().use {
-                it.parseAs<WatchResponseDto>(json)
-            }
+            fetchWatchDto(slug)
         } catch (_: Exception) {
             return@withContext emptyList()
-        }
+        } ?: return@withContext emptyList()
         val animeId = params["id"]?.takeIf { it.isNotBlank() } ?: dto.id?.toString().orEmpty()
-        val serversNew = fetchServersNew(slug)
 
         // The site's own default player: a MegaPlay embed that exists per
         // episode (not per provider), so it is placed at the top of the roster
@@ -299,19 +297,16 @@ abstract class Anilight :
             if (embedDub.isNotBlank()) add("dub")
         }
 
-        // Since 2026-10 the API ships the provider roster per episode and per
-        // audio type through `serversNew`; the old `servers` object is gone.
+        // `/api/watch/{slug}/serversNew` was removed upstream (returns 404) and
+        // `/api/sources` requires a Cloudflare Turnstile `x-source-session`
+        // token (returns 403). Return the fast, direct MegaPlay hoster whenever
+        // the episode has embed URLs, and only fall back to the legacy roster
+        // when no MegaPlay embed exists.
         val providerMap = linkedMapOf<String, MutableList<String>>()
 
         if (embedTypes.isNotEmpty()) {
             providerMap[MEG_PROVIDER] = embedTypes.toMutableList()
-        }
-
-        (serversNew.episodeServers(epNum) ?: FALLBACK_SERVERS).fillProviders(providerMap)
-
-        // The API occasionally ships an empty roster; fall back to the full
-        // provider list the site itself offers.
-        if (providerMap.isEmpty()) {
+        } else {
             FALLBACK_SERVERS.fillProviders(providerMap)
         }
 
@@ -341,6 +336,18 @@ abstract class Anilight :
             }.sortedByDescending { it.providerId() == prefServer }
     }
 
+    private fun fetchWatchDto(slug: String, forceRefresh: Boolean = false): WatchResponseDto? {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            watchCache[slug]?.takeIf { now - it.cachedAt < WATCH_CACHE_TTL_MS }?.let { return it.dto }
+        }
+        val dto = client.newCall(GET("$API_BASE/watch/$slug", headers)).execute().use {
+            it.parseAs<WatchResponseDto>(json)
+        }
+        watchCache[slug] = CachedWatch(dto, now)
+        return dto
+    }
+
     private fun Hoster.providerId(): String = hosterUrl.split("|").getOrNull(2).orEmpty()
 
     private fun EpisodeDto.episodeKey(): String = (number ?: 1f).let {
@@ -353,14 +360,6 @@ abstract class Anilight :
         val keyF = key.toFloatOrNull() ?: return false
         val targetF = target.toFloatOrNull() ?: return false
         return keyF == targetF
-    }
-
-    /** `serversNew` keys are episode numbers; match loosely ("1" == "1.0"). */
-    private fun Map<String, EpisodeServersNewDto>?.episodeServers(epNum: String): EpisodeServersNewDto? {
-        this ?: return null
-        get(epNum)?.let { return it }
-        val target = epNum.toFloatOrNull() ?: return null
-        return entries.firstOrNull { it.key.toFloatOrNull() == target }?.value
     }
 
     private fun EpisodeServersNewDto.fillProviders(into: MutableMap<String, MutableList<String>>) {
@@ -404,65 +403,51 @@ abstract class Anilight :
         val slug = parts.getOrNull(6).orEmpty()
 
         // MegaPlay is a per-episode embed, not an API provider: it never sees
-        // `/sources`, and it brings its own subtitle tracks.
-        if (providerId == MEG_PROVIDER) {
-            val megaVideos = types.parallelCatchingFlatMap { rawType ->
+        // `/sources`, and it brings its own subtitle tracks. Also use it
+        // immediately for legacy saved non-meg hosters that already carry
+        // MegaPlay embeds so they don't stall on the Turnstile WebView gate.
+        if (providerId == MEG_PROVIDER || embedSub.isNotBlank() || embedDub.isNotBlank()) {
+            val megaTypes = if (providerId == MEG_PROVIDER) {
+                types
+            } else {
+                buildList {
+                    if (embedSub.isNotBlank()) add("sub")
+                    if (embedDub.isNotBlank()) add("dub")
+                }
+            }
+            val megaVideos = megaTypes.parallelCatchingFlatMap { rawType ->
                 val isDub = rawType.equals("dub", ignoreCase = true)
                 val embedUrl = if (isDub) embedDub else embedSub
                 if (embedUrl.isBlank()) return@parallelCatchingFlatMap emptyList<Video>()
                 megaPlayExtractor.videosFromEmbed(embedUrl, isDub)
             }
-            return megaVideos.sortVideos()
+            if (megaVideos.isNotEmpty() || providerId == MEG_PROVIDER) {
+                return megaVideos.sortVideos()
+            }
         }
 
         if (slug.isBlank()) return emptyList()
 
         // Every non-embed provider sits behind the site's Turnstile session
-        // gate: `/sources` answers `403 {"error":"Missing Turnstile session
+        // gate: `/sources` answers `403 {"error":"Missing source session
         // token"}` unless the request replays a session only their widget can
-        // mint. Instead of replicating that handshake, the website's own player
-        // is used as the resolver — the watch page is opened with
-        // `?server=<provider>`, autoplays that server, and every media request
-        // it makes is captured (see [WebViewStreamResolver]).
-        val deadline = System.currentTimeMillis() + WEBVIEW_BUDGET_MS
-        val videos = types.flatMap { rawType ->
+        // mint. When no MegaPlay embed exists, resolve through the website's
+        // own player in parallel across audio types.
+        val videos = types.parallelCatchingFlatMap { rawType ->
             val isDub = rawType.equals("dub", ignoreCase = true)
             val audioBadge = when {
                 isDub -> "[Dub]"
                 rawType.equals(TYPE_SOFT_SUB, ignoreCase = true) -> "[Soft Sub]"
                 else -> "[Sub]"
             }
-            val remaining = deadline - System.currentTimeMillis()
-            if (remaining <= 0) {
-                emptyList<Video>()
-            } else {
-                webPlayerVideos(
-                    slug = slug,
-                    epNum = epNum,
-                    providerId = providerId,
-                    lang = if (isDub) "dub" else "sub",
-                    audioBadge = audioBadge,
-                    timeoutMs = minOf(remaining, RESOLVE_TIMEOUT_MS),
-                )
-            }
-        }
-
-        // If the web player failed to resolve streams (e.g. Turnstile gate),
-        // seamlessly fall back to MegaPlay so playback never fails.
-        if (videos.isEmpty() && (embedSub.isNotBlank() || embedDub.isNotBlank())) {
-            val fallbackTypes = buildList {
-                if (embedSub.isNotBlank()) add("sub")
-                if (embedDub.isNotBlank()) add("dub")
-            }
-            val megaFallback = fallbackTypes.parallelCatchingFlatMap { rawType ->
-                val isDub = rawType.equals("dub", ignoreCase = true)
-                val embedUrl = if (isDub) embedDub else embedSub
-                if (embedUrl.isBlank()) return@parallelCatchingFlatMap emptyList<Video>()
-                megaPlayExtractor.videosFromEmbed(embedUrl, isDub)
-            }
-            if (megaFallback.isNotEmpty()) {
-                return megaFallback.sortVideos()
-            }
+            webPlayerVideos(
+                slug = slug,
+                epNum = epNum,
+                providerId = providerId,
+                lang = if (isDub) "dub" else "sub",
+                audioBadge = audioBadge,
+                timeoutMs = RESOLVE_TIMEOUT_MS,
+            )
         }
 
         return m3u8Integration.processVideoList(videos.sortVideos())
@@ -504,17 +489,6 @@ abstract class Anilight :
         }
     }
 
-    private suspend fun fetchServersNew(slug: String): Map<String, EpisodeServersNewDto>? {
-        return try {
-            client.newCall(GET("$API_BASE/watch/$slug/serversNew", headers)).execute().use { response ->
-                if (!response.isSuccessful) return null
-                response.parseAs<Map<String, EpisodeServersNewDto>>(json)
-            }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
     private suspend fun videosFromCandidate(
         candidateUrl: String,
         audioBadge: String,
@@ -524,7 +498,7 @@ abstract class Anilight :
         val streamHeaders = streamHeaders()
 
         val fetched = try {
-            client.newCall(GET(candidateUrl, streamHeaders)).execute().use { response ->
+            network.client.newCall(GET(candidateUrl, streamHeaders)).execute().use { response ->
                 if (!response.isSuccessful) return emptyList()
                 // The effective URL matters: several proxies answer with
                 // relative child paths that only resolve against the redirect
@@ -622,7 +596,7 @@ abstract class Anilight :
 
         val chunkUrl = baseUrl.toHttpUrlOrNull()?.resolve(uri)?.toString() ?: uri
         return try {
-            client.newCall(GET(chunkUrl, requestHeaders)).execute().use { response ->
+            network.client.newCall(GET(chunkUrl, requestHeaders)).execute().use { response ->
                 response.isSuccessful || response.code !in DEAD_CHUNK_CODES
             }
         } catch (_: UnknownHostException) {
@@ -786,9 +760,11 @@ abstract class Anilight :
         /** Chunk responses that mean the CDN node is gone rather than flaky. */
         private val DEAD_CHUNK_CODES = setOf(404, 410)
 
-        /** Per-run WebView budget and the ceiling for one audio type. */
-        private const val WEBVIEW_BUDGET_MS = 3_000L
-        private const val RESOLVE_TIMEOUT_MS = 2_000L
+        /** Short cache TTL for `/watch/{slug}` shared between episode and hoster fetches. */
+        private const val WATCH_CACHE_TTL_MS = 5 * 60 * 1000L
+
+        /** Per-audio-type WebView ceiling when an episode has no MegaPlay embed. */
+        private const val RESOLVE_TIMEOUT_MS = 3_000L
 
         private const val PREF_TITLE_LANG_KEY = "pref_title_lang"
         private const val PREF_TITLE_LANG_DEFAULT = "english"
@@ -917,6 +893,11 @@ data class EpisodeServersNewDto(
     val sub: List<String>? = null,
     val hardsub: List<String>? = null,
     val dub: List<String>? = null,
+)
+
+private data class CachedWatch(
+    val dto: WatchResponseDto,
+    val cachedAt: Long,
 )
 
 @Serializable
