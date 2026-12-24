@@ -162,7 +162,7 @@ object CrashTracker {
      */
     inline fun <T> trackCall(
         component: String,
-        appName: String = defaultAppName,
+        appName: String = "",
         tags: Map<String, String> = emptyMap(),
         metadata: Map<String, Any?> = emptyMap(),
         block: () -> T,
