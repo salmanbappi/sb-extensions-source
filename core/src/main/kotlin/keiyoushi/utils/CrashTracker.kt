@@ -166,21 +166,19 @@ object CrashTracker {
         tags: Map<String, String> = emptyMap(),
         metadata: Map<String, Any?> = emptyMap(),
         block: () -> T,
-    ): T {
-        return try {
-            block()
-        } catch (t: Throwable) {
-            if (isEnabled() && t !is CancellationException && t !is UnsupportedOperationException) {
-                reportNonFatal(
-                    throwable = t,
-                    component = component,
-                    appName = appName,
-                    tags = tags,
-                    metadata = metadata,
-                )
-            }
-            throw t
+    ): T = try {
+        block()
+    } catch (t: Throwable) {
+        if (isEnabled() && t !is CancellationException && t !is UnsupportedOperationException) {
+            reportNonFatal(
+                throwable = t,
+                component = component,
+                appName = appName,
+                tags = tags,
+                metadata = metadata,
+            )
         }
+        throw t
     }
 
     /**
@@ -296,21 +294,19 @@ object CrashTracker {
         return last != null && (now - last) < DEDUP_WINDOW_MS
     }
 
-    internal fun redact(input: String): String {
-        return input
-            .replace(
-                Regex("(?i)(bearer|token|api[_-]?key|password|passwd|secret|cookie|authorization)[=:\\s]+[^\\s&\"',;]+"),
-                "$1=[redacted]",
-            )
-            .replace(
-                Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"),
-                "[email-redacted]",
-            )
-            .replace(
-                Regex("(?i)([?&](?:token|key|api_key|apikey|sig|signature|auth|password|cookie)=)[^&\\s\"']+"),
-                "$1[redacted]",
-            )
-    }
+    internal fun redact(input: String): String = input
+        .replace(
+            Regex("(?i)(bearer|token|api[_-]?key|password|passwd|secret|cookie|authorization)[=:\\s]+[^\\s&\"',;]+"),
+            "$1=[redacted]",
+        )
+        .replace(
+            Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"),
+            "[email-redacted]",
+        )
+        .replace(
+            Regex("(?i)([?&](?:token|key|api_key|apikey|sig|signature|auth|password|cookie)=)[^&\\s\"']+"),
+            "$1[redacted]",
+        )
 
     private fun buildPayload(
         appName: String,
