@@ -307,14 +307,6 @@ abstract class Anilight :
         val excludedServers = preferences.getStringSet(PREF_EXCLUDE_KEY, emptySet())?.toSet().orEmpty()
 
         val hosters = buildList {
-            if (DEFAULT_PROVIDER !in excludedServers && animeId.isNotBlank()) {
-                add(
-                    Hoster(
-                        hosterName = "Default · MP4 (${langsLabel(apiLangs)})",
-                        hosterUrl = "$animeId|$epNum|$DEFAULT_PROVIDER|${apiLangs.joinToString(",")}|$embedSub|$embedDub|$slug",
-                    ),
-                )
-            }
             if (BACKUP_PROVIDER !in excludedServers && animeId.isNotBlank()) {
                 add(
                     Hoster(
@@ -328,6 +320,14 @@ abstract class Anilight :
                     Hoster(
                         hosterName = "MegaPlay · HLS (${langsLabel(embedLangs)})",
                         hosterUrl = "$animeId|$epNum|$MEG_PROVIDER|${embedLangs.joinToString(",")}|$embedSub|$embedDub|$slug",
+                    ),
+                )
+            }
+            if (DEFAULT_PROVIDER !in excludedServers && animeId.isNotBlank()) {
+                add(
+                    Hoster(
+                        hosterName = "Default · MP4 (${langsLabel(apiLangs)})",
+                        hosterUrl = "$animeId|$epNum|$DEFAULT_PROVIDER|${apiLangs.joinToString(",")}|$embedSub|$embedDub|$slug",
                     ),
                 )
             }
@@ -677,15 +677,15 @@ abstract class Anilight :
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         private val PROVIDER_ENTRIES = arrayOf(
-            "Default · MP4",
             "Backup · HLS",
             "MegaPlay · HLS",
+            "Default · MP4",
         )
 
         private val PROVIDER_VALUES = arrayOf(
-            DEFAULT_PROVIDER,
             BACKUP_PROVIDER,
             MEG_PROVIDER,
+            DEFAULT_PROVIDER,
         )
 
         /** Short cache TTL for `/watch/{slug}` shared between episode and hoster fetches. */
@@ -702,7 +702,7 @@ abstract class Anilight :
         private const val PREF_AUDIO_DEFAULT = "Soft Sub"
 
         private const val PREF_SERVER_KEY = "pref_server"
-        private const val PREF_SERVER_DEFAULT = DEFAULT_PROVIDER
+        private const val PREF_SERVER_DEFAULT = BACKUP_PROVIDER
 
         private const val PREF_EXCLUDE_KEY = "pref_exclude_servers"
 

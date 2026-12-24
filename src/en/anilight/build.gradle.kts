@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "AniLight"
-    versionCode = 36
+    versionCode = 38
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

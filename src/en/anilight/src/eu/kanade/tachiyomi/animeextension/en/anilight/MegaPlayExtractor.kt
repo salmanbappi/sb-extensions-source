@@ -42,7 +42,7 @@ class MegaPlayExtractor(
 
     fun videosFromEmbed(embedUrl: String, isDub: Boolean): List<Video> {
         val streamId = fetchStreamId(embedUrl) ?: return emptyList()
-        val sources = fetchSources(streamId) ?: return emptyList()
+        val sources = fetchSources(streamId, embedUrl) ?: return emptyList()
         val fileUrl = resolveFileUrl(sources) ?: return emptyList()
 
         val thumbnailVttUrl = sources.tracks.orEmpty()
@@ -96,13 +96,31 @@ class MegaPlayExtractor(
         }
     }.getOrNull()
 
-    private fun fetchSources(streamId: String): MegaPlaySourcesDto? = runCatching {
-        val url = "$MEGAPLAY/stream/getSources?id=$streamId&id=$streamId"
-        client.newCall(GET(url, embedHeaders)).execute().use { response ->
-            if (!response.isSuccessful) return@use null
-            response.parseAs<MegaPlaySourcesDto>()
+    private fun fetchSources(streamId: String, embedUrl: String): MegaPlaySourcesDto? {
+        val apiHeaders = Headers.Builder()
+            .add("User-Agent", USER_AGENT)
+            .add("Referer", embedUrl)
+            .add("X-Requested-With", "XMLHttpRequest")
+            .add("Accept", "application/json, text/javascript, */*; q=0.01")
+            .build()
+
+        val urls = listOf(
+            "$MEGAPLAY/stream/getSources?id=$streamId",
+            "$MEGAPLAY/stream/getSourcesNew?id=$streamId",
+        )
+        for (url in urls) {
+            val dto = runCatching {
+                client.newCall(GET(url, apiHeaders)).execute().use { response ->
+                    if (!response.isSuccessful) return@use null
+                    response.parseAs<MegaPlaySourcesDto>()
+                }
+            }.getOrNull()
+            if (dto != null && (!dto.sources?.file.isNullOrBlank() || !dto.enc.isNullOrBlank())) {
+                return dto
+            }
         }
-    }.getOrNull()
+        return null
+    }
 
     private fun resolveFileUrl(sources: MegaPlaySourcesDto): String? {
         sources.sources?.file?.takeIf { it.isNotBlank() }?.let { return it }

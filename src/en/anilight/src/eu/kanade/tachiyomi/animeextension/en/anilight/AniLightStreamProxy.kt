@@ -121,7 +121,8 @@ class AniLightStreamProxy(private val client: OkHttpClient) {
                     val rewritten = rewritePlaylist(String(body, Charsets.UTF_8), effectiveUrl, referer)
                     respond(socket, 200, MIME_HLS, rewritten.toByteArray(Charsets.UTF_8), isHead)
                 } else {
-                    respond(socket, response.code, MIME_TS, normalizeSegment(body), isHead)
+                    val contentRange = response.header("Content-Range")
+                    respond(socket, response.code, MIME_TS, normalizeSegment(body), isHead, contentRange)
                 }
             }
         } catch (_: Exception) {
@@ -196,12 +197,27 @@ class AniLightStreamProxy(private val client: OkHttpClient) {
         return syncs >= 8
     }
 
-    private fun respond(socket: Socket, status: Int, mime: String, body: ByteArray, headOnly: Boolean = false) {
+    private fun respond(
+        socket: Socket,
+        status: Int,
+        mime: String,
+        body: ByteArray,
+        headOnly: Boolean = false,
+        contentRange: String? = null,
+    ) {
         val out: OutputStream = socket.getOutputStream()
-        val reason = if (status in 200..299) "OK" else "Upstream Error"
+        val reason = when (status) {
+            206 -> "Partial Content"
+            in 200..299 -> "OK"
+            else -> "Upstream Error"
+        }
         out.write("HTTP/1.1 $status $reason\r\n".toByteArray())
         out.write("Content-Type: $mime\r\n".toByteArray())
         out.write("Content-Length: ${body.size}\r\n".toByteArray())
+        if (!contentRange.isNullOrBlank()) {
+            out.write("Content-Range: $contentRange\r\n".toByteArray())
+            out.write("Accept-Ranges: bytes\r\n".toByteArray())
+        }
         out.write("Access-Control-Allow-Origin: *\r\n".toByteArray())
         out.write("Connection: close\r\n\r\n".toByteArray())
         if (!headOnly) out.write(body)
