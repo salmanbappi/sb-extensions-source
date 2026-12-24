@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.en.anichan
 
 import android.content.SharedPreferences
+import android.webkit.CookieManager
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -245,7 +246,7 @@ abstract class Anichan :
         var keysAreFresh = cached == null
         while (true) {
             val session = fetchWithWatchSession(baseUrl, pageUrl, headers["User-Agent"], requests.map { it.second }, mapOf("X-Wk" to keys.keyId))
-                ?: throw SessionException("No watch session found (anichan_ws_n missing). Open AniChan in WebView and play an episode, then retry")
+                ?: throw SessionException("AniChan wouldn't create a watch session. Open AniChan in WebView and play an episode, then retry")
             if (session.responses.size != requests.size) throw IOException("AniChan's server list didn't load")
             val results = session.responses.map { it.toServers(keys, session.key) }
             if (results.all { it is ServerResult.Ok }) {
@@ -379,10 +380,20 @@ abstract class Anichan :
         val builder = headers.newBuilder()
             .set("Referer", "$baseUrl/")
             .set("Origin", baseUrl)
+        val cookies = linkedMapOf<String, String>()
+        client.cookieJar.loadForRequest(httpUrl).forEach { cookies[it.name] = it.value }
         if (httpUrl.host == baseUrl.toHttpUrl().host) {
-            val cookies = client.cookieJar.loadForRequest(httpUrl)
-            if (cookies.isNotEmpty()) builder.set("Cookie", cookies.joinToString("; ") { "${it.name}=${it.value}" })
+            // The watch session cookie is created in the WebView, not by the OkHttp client.
+            runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+                ?.split(';')
+                ?.map { it.trim() }
+                ?.filter { it.contains('=') }
+                ?.forEach { cookie ->
+                    val name = cookie.substringBefore('=').trim()
+                    if (name.isNotEmpty()) cookies[name] = cookie.substringAfter('=').trim()
+                }
         }
+        if (cookies.isNotEmpty()) builder.set("Cookie", cookies.entries.joinToString("; ") { "${it.key}=${it.value}" })
         return builder.build()
     }
 

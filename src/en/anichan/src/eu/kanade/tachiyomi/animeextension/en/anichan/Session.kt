@@ -6,7 +6,6 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Base64
 import android.webkit.JavascriptInterface
-import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import keiyoushi.utils.parseAs
@@ -73,8 +72,10 @@ private class BridgeResponse(
 /**
  * Sends GET [urls] from the app's WebView with the watch session that the site's own page saved there
  * once the user passed its check: the server only accepts that session from the browser that obtained
- * it. Only a blank page is loaded on the site's origin, so none of the site's scripts run; it reads the
- * stored `n` value and sends the requests. Returns null when there is no session.
+ * it. Only a text file is loaded on the site's origin, so none of the site's scripts run; it reads the
+ * stored `n` value and sends the requests. If the stored session has expired (the site's cookies last
+ * two hours) it creates a new one the same way the site's player does. Returns null when no session
+ * can be created.
  */
 @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
 suspend fun fetchWithWatchSession(
@@ -86,11 +87,54 @@ suspend fun fetchWithWatchSession(
 ): WatchSession? {
     val script = """
         (async () => {
-          const n = localStorage.getItem("anichan_ws_n") || "";
-          const responses = !n ? [] : await Promise.all(${urls.toJsonString()}.map(url =>
-            fetch(url, { cache: "no-store", referrer: ${referer.toJsonString()}, headers: ${headers.toJsonString()} })
+          const storage = window.localStorage;
+          const readN = () => {
+            try {
+              return storage.getItem("anichan_ws_n") || "";
+            } catch (e) {
+              return "";
+            }
+          };
+          const refresh = async () => {
+            try {
+              const response = await fetch("$baseUrl/api/watch/session", {
+                method: "POST",
+                cache: "no-store",
+                credentials: "include",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ token: "" }),
+              });
+              if (!response.ok) return false;
+              const data = await response.json().catch(() => ({}));
+              if (!data || !data.n) return false;
+              storage.setItem("anichan_ws_n", String(data.n));
+              const exp = Number(data.exp || 0);
+              if (exp) storage.setItem("anichan_ws_exp", String(1000 * (exp - 60)));
+              storage.removeItem("anichan_ws_fail");
+              return true;
+            } catch (e) {
+              return false;
+            }
+          };
+          const send = () => Promise.all(${urls.toJsonString()}.map(url =>
+            fetch(url, {
+              cache: "no-store",
+              credentials: "include",
+              referrer: ${referer.toJsonString()},
+              headers: ${headers.toJsonString()},
+            })
               .then(async r => ({ status: r.status, body: await r.text() }))
               .catch(() => ({ status: 0, body: "" }))));
+          let n = readN();
+          if (!n && !(await refresh())) {
+            $BRIDGE_NAME.done(JSON.stringify({ n: "", responses: [] }));
+            return;
+          }
+          let responses = await send();
+          if (responses.some(r => r.status === 401 || r.status === 403) && await refresh()) {
+            n = readN();
+            responses = await send();
+          }
           $BRIDGE_NAME.done(JSON.stringify({ n, responses }));
         })();
     """.trimIndent()
@@ -135,9 +179,6 @@ private suspend fun runInWebView(baseUrl: String, userAgent: String?, script: St
                 BRIDGE_NAME,
             )
             webView.webViewClient = object : WebViewClient() {
-                // Stay on the blank page.
-                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
-
                 override fun onPageFinished(view: WebView, url: String?) {
                     if (started || done) return
                     started = true
@@ -145,7 +186,8 @@ private suspend fun runInWebView(baseUrl: String, userAgent: String?, script: St
                 }
             }
             continuation.invokeOnCancellation { handler.post { finish(BridgeResult()) } }
-            webView.loadDataWithBaseURL("$baseUrl/", "<html></html>", "text/html", null, null)
+            // A real same-origin page (no scripts) so fetch/localStorage use the site's origin.
+            webView.loadUrl("$baseUrl/robots.txt")
         }
     }
 }
