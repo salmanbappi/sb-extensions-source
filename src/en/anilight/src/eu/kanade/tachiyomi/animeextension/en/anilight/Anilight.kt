@@ -297,18 +297,16 @@ abstract class Anilight :
             if (embedDub.isNotBlank()) add("dub")
         }
 
-        // `/api/watch/{slug}/serversNew` was removed upstream (returns 404) and
-        // `/api/sources` requires a Cloudflare Turnstile `x-source-session`
-        // token (returns 403). Return the fast, direct MegaPlay hoster whenever
-        // the episode has embed URLs, and only fall back to the legacy roster
-        // when no MegaPlay embed exists.
+        // `/api/watch/{slug}/serversNew` was removed upstream (returns 404), so
+        // populate the default MegaPlay embed (when present) plus the full
+        // provider roster the site offers without waiting on a dead endpoint.
         val providerMap = linkedMapOf<String, MutableList<String>>()
 
         if (embedTypes.isNotEmpty()) {
             providerMap[MEG_PROVIDER] = embedTypes.toMutableList()
-        } else {
-            FALLBACK_SERVERS.fillProviders(providerMap)
         }
+
+        FALLBACK_SERVERS.fillProviders(providerMap)
 
         // The API roster can carry internal/experimental entries the website
         // hides from its own server picker.
@@ -403,27 +401,15 @@ abstract class Anilight :
         val slug = parts.getOrNull(6).orEmpty()
 
         // MegaPlay is a per-episode embed, not an API provider: it never sees
-        // `/sources`, and it brings its own subtitle tracks. Also use it
-        // immediately for legacy saved non-meg hosters that already carry
-        // MegaPlay embeds so they don't stall on the Turnstile WebView gate.
-        if (providerId == MEG_PROVIDER || embedSub.isNotBlank() || embedDub.isNotBlank()) {
-            val megaTypes = if (providerId == MEG_PROVIDER) {
-                types
-            } else {
-                buildList {
-                    if (embedSub.isNotBlank()) add("sub")
-                    if (embedDub.isNotBlank()) add("dub")
-                }
-            }
-            val megaVideos = megaTypes.parallelCatchingFlatMap { rawType ->
+        // `/sources`, and it brings its own subtitle tracks.
+        if (providerId == MEG_PROVIDER) {
+            val megaVideos = types.parallelCatchingFlatMap { rawType ->
                 val isDub = rawType.equals("dub", ignoreCase = true)
                 val embedUrl = if (isDub) embedDub else embedSub
                 if (embedUrl.isBlank()) return@parallelCatchingFlatMap emptyList<Video>()
                 megaPlayExtractor.videosFromEmbed(embedUrl, isDub)
             }
-            if (megaVideos.isNotEmpty() || providerId == MEG_PROVIDER) {
-                return megaVideos.sortVideos()
-            }
+            return megaVideos.sortVideos()
         }
 
         if (slug.isBlank()) return emptyList()
@@ -431,8 +417,8 @@ abstract class Anilight :
         // Every non-embed provider sits behind the site's Turnstile session
         // gate: `/sources` answers `403 {"error":"Missing source session
         // token"}` unless the request replays a session only their widget can
-        // mint. When no MegaPlay embed exists, resolve through the website's
-        // own player in parallel across audio types.
+        // mint. Resolve through the website's own player in parallel across
+        // audio types.
         val videos = types.parallelCatchingFlatMap { rawType ->
             val isDub = rawType.equals("dub", ignoreCase = true)
             val audioBadge = when {
@@ -448,6 +434,24 @@ abstract class Anilight :
                 audioBadge = audioBadge,
                 timeoutMs = RESOLVE_TIMEOUT_MS,
             )
+        }
+
+        // If the web player failed to resolve streams (e.g. Turnstile gate),
+        // fall back to MegaPlay so playback can still succeed.
+        if (videos.isEmpty() && (embedSub.isNotBlank() || embedDub.isNotBlank())) {
+            val fallbackTypes = buildList {
+                if (embedSub.isNotBlank()) add("sub")
+                if (embedDub.isNotBlank()) add("dub")
+            }
+            val megaFallback = fallbackTypes.parallelCatchingFlatMap { rawType ->
+                val isDub = rawType.equals("dub", ignoreCase = true)
+                val embedUrl = if (isDub) embedDub else embedSub
+                if (embedUrl.isBlank()) return@parallelCatchingFlatMap emptyList<Video>()
+                megaPlayExtractor.videosFromEmbed(embedUrl, isDub)
+            }
+            if (megaFallback.isNotEmpty()) {
+                return megaFallback.sortVideos()
+            }
         }
 
         return m3u8Integration.processVideoList(videos.sortVideos())
