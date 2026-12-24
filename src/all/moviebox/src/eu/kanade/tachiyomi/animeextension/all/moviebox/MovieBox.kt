@@ -732,7 +732,7 @@ abstract class MovieBox :
 
     override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = withContext(Dispatchers.IO) {
         val id = anime.url.substringAfterLast("/").substringBefore("|")
-        val subDomain = "https://movie-box.co"
+        val subDomain = "https://moviebox01.com"
         val url = "$subDomain/wefeed-h5api-bff/subject/detail-rec?subjectId=$id&page=1&perPage=12"
         val h5Headers = super.headersBuilder()
             .add("Origin", subDomain)
@@ -985,14 +985,16 @@ abstract class MovieBox :
     private suspend fun getDetailPathForSubject(sid: String): String {
         detailPathCache[sid]?.let { return it }
 
-        // 1. Try movie-box.co H5 detail
+        // 1. Try moviebox01.com H5 detail
         try {
-            val url = "https://movie-box.co/wefeed-h5api-bff/detail?subjectId=$sid"
+            val url = "https://moviebox01.com/wefeed-h5api-bff/detail?subjectId=$sid"
             val req = GET(
                 url,
                 super.headersBuilder()
-                    .add("Origin", "https://movie-box.co")
+                    .add("Origin", "https://moviebox01.com")
+                    .add("Referer", "https://moviebox01.com/")
                     .add("Accept", "application/json")
+                    .addUnsafeNonAscii("x-fetc-url", "h5sec\u00a0")
                     .build(),
             )
             client.newCall(req).execute().use { resp ->
@@ -1039,7 +1041,7 @@ abstract class MovieBox :
 
         // 1. Try web/H5 play endpoint (matches CNCVerse MovieBoxProviderIN)
         if (activeDetailPath.isNotBlank()) {
-            val subDomain = "https://movie-box.co"
+            val subDomain = "https://moviebox01.com"
             val mbUrl = "$subDomain/wefeed-h5api-bff/subject/play?subjectId=$sid&se=$se&ep=$ep&detailPath=$activeDetailPath&streamSignType=1&supportCodecs%5Bhevc%5D=1&supportCodecs%5Bh264%5D=1"
             val token = bearerToken?.takeIf { isTokenValid(it) }
                 ?: preferences.getString("moviebox_bearer_token", null)?.takeIf { isTokenValid(it) }
@@ -1053,6 +1055,7 @@ abstract class MovieBox :
                 .add("x-vip-restrict", "0")
                 .add("x-no-high-risk-restrict", "0")
                 .add("x-source", "")
+                .addUnsafeNonAscii("x-fetc-url", "h5sec\u00a0")
                 .apply {
                     if (token.isNotBlank()) add("Authorization", "Bearer $token")
                 }
@@ -1078,7 +1081,7 @@ abstract class MovieBox :
                             val res = s["resolutions"]?.str ?: "Auto"
                             val streamId = s["id"]?.str ?: ""
                             val headers = Headers.Builder()
-                                .add("Referer", "https://movie-box.co/")
+                                .add("Referer", "https://moviebox01.com/")
                                 .add("User-Agent", movieboxAppUa)
                                 .build()
 
