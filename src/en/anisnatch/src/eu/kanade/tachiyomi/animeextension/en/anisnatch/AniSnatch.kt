@@ -23,6 +23,8 @@ import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.addSwitchPreference
 import keiyoushi.utils.getPreferencesLazy
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -42,8 +44,10 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import uy.kohesive.injekt.injectLazy
 import java.io.ByteArrayInputStream
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.UUID
 import java.util.zip.GZIPInputStream
 import kotlin.time.Duration.Companion.seconds
 
@@ -56,11 +60,20 @@ abstract class AniSnatch :
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 1, period = 1.seconds)
 
+    override fun headersBuilder(): Headers.Builder = super.headersBuilder()
+        .set("User-Agent", BROWSER_USER_AGENT)
+        .set("Accept-Language", "en-US,en;q=0.9")
+
     private val preferences by getPreferencesLazy()
     private val json: Json by injectLazy()
 
     @Volatile
     private var rateLimitUntilMs: Long = 0L
+
+    private val gateMutex = Mutex()
+
+    @Volatile
+    private var lastGateVerifiedAt: Long = 0L
 
     // ─── Dynamic Crypto Config ───────────────────────────────────────────────
 
@@ -250,6 +263,33 @@ abstract class AniSnatch :
 
         private const val MEGAPLAY_AES_KEY = "i?LMTAx0Q6,:}50U"
         private const val MEGAPLAY_AES_IV = "W0;27ToaUpl_P%'c"
+
+        private const val BROWSER_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Mobile Safari/537.36"
+        private const val BROWSER_LANGUAGE = "en-US"
+        private const val BROWSER_TIMEZONE = "Asia/Dhaka"
+
+        // Fingerprint reported by the site's session.js browser check. Refresh it if verification starts failing.
+        private const val BROWSER_SNATCH_JSON = """{"0c12151e181a1d6b":null,"65bca0e9568ba0b7":"Google Inc.","3c689e2f8a3ba77c":"latn","5455a210c26bb6c3":null,"8726f164dbd60962":0,"ea17b42c7e774370":412,"b50156f710adfb63":"function","fea10bc318b855dd":["en-US","en"],"f544fd446262fd47":"en-US","222abcaed7b303b4":"undefined","77a12e4904794dfb":"undefined","693d10eb4be299a5":5,"8f1f62ef88b0279a":"undefined","309d5a8100f7241d":false,"00311abe2c67ad43":true,"f5029548a2d47758":"undefined","3799b4e9e8fa8692":"0cac9fd54f46ff44","c1e2fae0347d7920":"6aa682ee0f7f1887","a4b03000eedb2e51":"Linux armv81","1a75a114fee0d3f2":915,"1a01a3128e3296c2":8,"7ac519bb228a3f6f":"undefined","26b9229bff139de5":"fde6462a","598cbb73843ecd54":"html","36a9f9e5617fa2d4":2400,"7bf86e8eb59df2aa":false,"af483438b566fb09":null,"3f62774ec84c4bfc":null,"1fbc2166e31e1d5d":2.625,"a565dd912b3f542f":1080,"7f6f2c8a411fcbfc":"object","5d9cf3b10e6e445e":"2a2fb843","3d65f8fb4ad47cc8":2400,"3ee88196b860b0a9":null,"6aa682ee0f7f1887":412,"a19043902ee43d96":true,"a51aef48a061a9cb":"ba09d1cb9cb8a11a","07b92325c86ea417":false,"f0af6dfbe41b37e1":"undefined","753cb27a9dc88d86":"Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Mobile Safari/537.36","69f6fd2975910d51":"c3c35e0f","5856ae21ca09be77":"gregory","86555bba33cdbf92":"440317af","306181dafeffcf64":"function","9dce2c1a4672fbf9":false,"336f40f5e2c85fd1":1080,"e385f6498bb8cfd1":24,"0e51aa80868e1b70":false,"8f26e5b3cfea0ccb":null,"10deed2cd78f6d63":null,"eac3fb3110a7bfe7":null,"58e08ad3da2a8ff0":"7ac519bb228a3f6f","0f663ee844d68d88":"Asia/Dhaka","3e332da5cc7c64ba":"00a6c6ad","665cbf89e021b3a3":null,"7d588538e23d37bd":8,"3d917442f77de2d9":"visible","98ae21240c91afa1":"fea10bc318b855dd","b796a40b40746afa":24,"40e00a85f1e59be0":null,"a2e758865e4fff90":915,"7fdb3d832cfcfaef":"ad3a5829","c8414d255ff9f72a":"undefined","5ce044c4968c54f4":"Netscape","593a16419b06eeb7":"56fd2ea0","02614a33796a4e8f":"portrait-primary","18400398aaf15277":"396c7e6b","8e232016d61801f2":"undefined","ba09d1cb9cb8a11a":"undefined","c7c08ec4aed5a7e5":"Mozilla","0cac9fd54f46ff44":"object","de02a3cfdd41bfdd":false,"e0e313fa7e9e7578":"object","f8b502bb95437cb9":null,"555980741d7f36f8":412,"a17b1808754587a8":null,"1c0e225bfd07b53e":"undefined","96b7cc7770528104":"undefined","ae5c63b58954e8b5":null,"0783771562e0ac2e":null,"6c1c2599d9fa37cc":["en-US","en"],"8e6cc17562e8cc50":"undefined","7126f3f4fe9691a9":"undefined","session":"OuJgO4KcGffdKBgfMQg_XqpKIaXOPSob6bPwpbxXMFlV0iKs0Kk0kdWfJYl4YbRXjsBeEiALHTguTQVuDC1C4ZAx1ulhgA4JbtIq2MtgR4uiEdBMq4-IRq_aK-7siQrxBcFcxVvjgmdHRCEF7HA2T5beuxsdk1hymsrP4jogJdDxaW_7Qt8Tb_GgDQxpskVUr5CWOu7m6IQV8X8ME6yTJo-M-B62Dl8INA18jg9iqgr1_RcLliJyb0Pt5i8NrrI_BNH7Ud-EiH6FGf2ztYZ79Af4qLbv-bhB5Yq4vAYbt6OtCs_xJuEfoclYMoLK8Mh1Qm3iGZA6KwvwGmCfWFOFlLLVsc6wMYDA39lrCFoQD4dZQA8BDzdwZ-He05W8CIOahwLydKIGlhJgWqY_MBsYefWl1Sh2FTuPgnTejNU-o2DB-BEaoBt1TmpPcXNEVbgqJXTqkOVXdLsNLhKZ2mQhK9rdphy1k2yeo92NMBpGaBmtzFcyq1Gz_XpGcwZkQXdaGtoH1gp_euRPmiEGgv_YOakDWqwRibSc-mq9hS3ea-Sb0Q4wf_F1vmzvUFXZWCK24-nBVJmqE3eNWNSKrByV-bFtm3ODNS79Ddj-et-2CGWImza-ZO4yycpwN2z1WaXdPRfXBjkmjwbof8Y99g2QTsddgjPER3ql5jOaVvUHKG0D4-Da35E9F0FcpjYwBfBQ"}"""
+
+        // Icons used by the site's image CAPTCHA, keyed by the first 16 hex chars of their SVG SHA-256.
+        private val CAPTCHA_ICON_HASHES = mapOf(
+            "9d03c54388a04657" to "Dinosaur",
+            "5f9730ff83c28414" to "Star",
+            "57e9d56f9d40093e" to "Zebra",
+            "fa757cc41f54fe44" to "Coffee",
+            "ec0f0f50602344d1" to "Burger",
+            "87e1a863d5550d89" to "Pizza",
+            "cf1d5b03908cffea" to "Camera",
+            "c855f9b84ea908fa" to "Apple",
+            "4ca0b6e6165bd50d" to "Lollipop",
+            "0ec33060fb56ecd0" to "Banana",
+            "36d0a7baac7261d0" to "Key",
+            "570d6e0ebf76c0d4" to "Red Heart",
+            "e06677024eba73aa" to "Bell",
+            "844f036c2768da1f" to "Ball",
+            "cb1527f206325827" to "Fish",
+        )
 
         val SERVERS = listOf(
             "AniVibe",
@@ -877,6 +917,176 @@ abstract class AniSnatch :
         }
     }
 
+    private val browserSnatch: JsonObject by lazy {
+        json.parseToJsonElement(BROWSER_SNATCH_JSON).jsonObject
+    }
+
+    private fun sha256Prefix(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.take(8).joinToString("") { (it.toInt() and 0xFF).toString(16).padStart(2, '0') }
+    }
+
+    private fun buildBrowserExtra(origin: String, animeId: Int): JsonObject = buildJsonObject {
+        put("userAgent", BROWSER_USER_AGENT)
+        put("webdriver", false)
+        put("token", snatchToken ?: "")
+        put("language", BROWSER_LANGUAGE)
+        put("isMobile", true)
+        put("languages", JsonArray(listOf(JsonPrimitive(BROWSER_LANGUAGE), JsonPrimitive("en"))))
+        put("animeID", animeId)
+        put("timezone", BROWSER_TIMEZONE)
+        put("referrer", "$origin/")
+        put(
+            "screen",
+            buildJsonObject {
+                put("width", 1080)
+                put("height", 2400)
+                put("availWidth", 1080)
+                put("availHeight", 2400)
+                put("pixelRatio", JsonPrimitive(2.625))
+            },
+        )
+        put(
+            "viewport",
+            buildJsonObject {
+                put("width", 412)
+                put("height", 915)
+            },
+        )
+        put("isFullscreen", false)
+        put("timestamp", System.currentTimeMillis())
+        put(
+            "frame",
+            buildJsonObject {
+                put("isTop", true)
+                put("isSelf", true)
+                put("parentIsTop", true)
+                put("tokenExists", true)
+                put("functionExists", true)
+            },
+        )
+        put("clientNonce", UUID.randomUUID().toString().replace("-", ""))
+    }
+
+    private suspend fun submitVerificationOnce(origin: String, challenge: String, animeId: Int): Pair<Boolean, String> {
+        val body = buildJsonObject {
+            put("challenge", challenge)
+            put("snatch", browserSnatch)
+            put("extra", buildBrowserExtra(origin, animeId))
+        }.toString()
+        val request = Request.Builder()
+            .url("$origin/video/${System.currentTimeMillis()}")
+            .headers(
+                headers.newBuilder()
+                    .set("Content-Type", "application/json")
+                    .set("Accept", "*/*")
+                    .set("Referer", "$origin/")
+                    .set("Origin", origin)
+                    .build(),
+            )
+            .post(body.toRequestBody("application/json".toMediaType()))
+            .build()
+        return try {
+            executeWith429Retry(request).use { response ->
+                if (!response.isSuccessful) return Pair(false, "")
+                val text = response.body.string()
+                val obj = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return Pair(false, "")
+                val success = obj["success"]?.jsonPrimitive?.booleanOrNull == true
+                Pair(success, obj["message"]?.jsonPrimitive?.content ?: "")
+            }
+        } catch (_: Exception) {
+            Pair(false, "")
+        }
+    }
+
+    private suspend fun submitVerification(origin: String, challenge: String, animeId: Int): Boolean {
+        if (ensureSnatchToken().isNullOrBlank()) return false
+        val first = submitVerificationOnce(origin, challenge, animeId)
+        if (first.first) return true
+        if (!first.second.contains("token", ignoreCase = true)) return false
+        synchronized(this) { snatchToken = null }
+        if (ensureSnatchToken().isNullOrBlank()) return false
+        return submitVerificationOnce(origin, challenge, animeId).first
+    }
+
+    private suspend fun submitBrowserCheck(origin: String, html: String, animeId: Int): Boolean {
+        val challenge = Regex("""["']([0-9a-f]{32})["']""").find(html)?.groupValues?.get(1) ?: return false
+        return submitVerification(origin, challenge, animeId)
+    }
+
+    private suspend fun solveCaptcha(origin: String, html: String, animeId: Int): Boolean {
+        val targetName = Regex("""OBJECT_NAME\s*=\s*['"]([^'"]+)['"]""")
+            .find(html)?.groupValues?.get(1) ?: return false
+        val poolJson = Regex("""OBJECT_POOL\s*=\s*(\[[\s\S]*?\]);""")
+            .find(html)?.groupValues?.get(1) ?: return false
+        val pool = runCatching { json.parseToJsonElement(poolJson).jsonArray }.getOrNull() ?: return false
+        val candidates = pool.mapNotNull { element ->
+            val obj = element as? JsonObject ?: return@mapNotNull null
+            val challenge = obj["challenge"]?.jsonPrimitive?.content ?: return@mapNotNull null
+            val svg = obj["svg"]?.jsonPrimitive?.content ?: return@mapNotNull null
+            challenge to CAPTCHA_ICON_HASHES[sha256Prefix(svg)]
+        }
+        if (candidates.isEmpty()) return false
+        val ordered = candidates.sortedBy { (_, name) ->
+            when {
+                name == targetName -> 0
+                name == null -> 1
+                else -> 2
+            }
+        }
+        for ((challenge, _) in ordered) {
+            if (submitVerification(origin, challenge, animeId)) return true
+            delay(1_200)
+        }
+        return false
+    }
+
+    private suspend fun fetchVideoPageHtml(videoUrl: String, animeId: Int): String? {
+        var origin = videoUrl.toHttpUrlOrNull()?.let { "${it.scheme}://${it.host}" } ?: baseUrl
+        repeat(3) {
+            val fetchedAt = System.currentTimeMillis()
+            val (pageOrigin, html) = executeWith429Retry(
+                Request.Builder()
+                    .url(videoUrl)
+                    .headers(
+                        headers.newBuilder()
+                            .set("Referer", "$origin/")
+                            .build(),
+                    )
+                    .build(),
+            ).use { response ->
+                if (!response.isSuccessful) return null
+                val finalUrl = response.request.url
+                "${finalUrl.scheme}://${finalUrl.host}" to response.body.string()
+            }
+            origin = pageOrigin
+            val captcha = html.contains("OBJECT_POOL")
+            val browserCheck = !captcha && (
+                html.contains("session.js") ||
+                    html.contains("Checking your browser", ignoreCase = true)
+                )
+            if (!captcha && !browserCheck) return html
+            val verified = gateMutex.withLock {
+                if (lastGateVerifiedAt >= fetchedAt) {
+                    true
+                } else {
+                    val ok = if (captcha) {
+                        solveCaptcha(origin, html, animeId)
+                    } else {
+                        submitBrowserCheck(origin, html, animeId)
+                    }
+                    if (ok) lastGateVerifiedAt = System.currentTimeMillis()
+                    ok
+                }
+            }
+            if (!verified) {
+                throw BrowserCheckException("AniSnatch browser verification failed. Try again in a moment.")
+            }
+            delay(500)
+        }
+        throw BrowserCheckException("AniSnatch browser verification did not complete. Try again in a moment.")
+    }
+
     private class BrowserCheckException(message: String) : Exception(message)
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
@@ -927,23 +1137,8 @@ abstract class AniSnatch :
 
     private suspend fun resolveVideoPage(source: String, audioPrefix: String, serverName: String): List<Video> = try {
         val videoUrl = "$baseUrl/video/$source"
-        val html = executeWith429Retry(
-            Request.Builder()
-                .url(videoUrl)
-                .headers(
-                    headers.newBuilder()
-                        .set("Referer", "$baseUrl/")
-                        .build(),
-                )
-                .build(),
-        ).use { resp ->
-            if (!resp.isSuccessful) return emptyList()
-            resp.body.string()
-        }
-
-        if (html.contains("assets/script/session.js") || html.contains("Checking your browser", ignoreCase = true)) {
-            throw BrowserCheckException("Open AniSnatch in WebView, complete the browser check, and retry")
-        }
+        val animeId = source.substringAfterLast("/").substringBefore("-").toIntOrNull() ?: 0
+        val html = fetchVideoPageHtml(videoUrl, animeId) ?: return emptyList()
 
         var targetUrl = videoUrl
         var targetHtml = html
