@@ -60,9 +60,11 @@ abstract class AniSnatch :
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 1, period = 1.seconds)
 
+    // Several AniSnatch CDNs gzip playlists; the local M3U8 proxy expects plain text.
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .set("User-Agent", BROWSER_USER_AGENT)
         .set("Accept-Language", "en-US,en;q=0.9")
+        .set("Accept-Encoding", "identity")
 
     private val preferences by getPreferencesLazy()
     private val json: Json by injectLazy()
@@ -1223,7 +1225,7 @@ abstract class AniSnatch :
                                 emptyList()
                             }
                             if (hlsVideos.isNotEmpty()) {
-                                videos.addAll(m3u8Integration.processVideoList(hlsVideos))
+                                videos.addAll(m3u8Integration.processVideoList(hlsVideos, force = true))
                             } else {
                                 videos.addAll(
                                     m3u8Integration.processVideoList(
@@ -1235,6 +1237,7 @@ abstract class AniSnatch :
                                                 subtitleTracks = subtitleTracks,
                                             ),
                                         ),
+                                        force = true,
                                     ),
                                 )
                             }
@@ -1325,7 +1328,7 @@ abstract class AniSnatch :
                                 emptyList()
                             }
                             if (hlsVideos.isNotEmpty()) {
-                                videos.addAll(m3u8Integration.processVideoList(hlsVideos))
+                                videos.addAll(m3u8Integration.processVideoList(hlsVideos, force = true))
                             } else {
                                 videos.addAll(
                                     m3u8Integration.processVideoList(
@@ -1337,6 +1340,7 @@ abstract class AniSnatch :
                                                 subtitleTracks = subtitleTracks,
                                             ),
                                         ),
+                                        force = true,
                                     ),
                                 )
                             }
@@ -1364,7 +1368,7 @@ abstract class AniSnatch :
                     emptyList()
                 }
                 if (hlsVideos.isNotEmpty()) {
-                    videos.addAll(m3u8Integration.processVideoList(hlsVideos))
+                    videos.addAll(m3u8Integration.processVideoList(hlsVideos, force = true))
                 } else {
                     videos.addAll(
                         m3u8Integration.processVideoList(
@@ -1376,6 +1380,7 @@ abstract class AniSnatch :
                                     subtitleTracks = subtitleTracks,
                                 ),
                             ),
+                            force = true,
                         ),
                     )
                 }
@@ -1429,7 +1434,7 @@ abstract class AniSnatch :
             }
 
             if (hlsVideos.isNotEmpty()) {
-                m3u8Integration.processVideoList(hlsVideos)
+                m3u8Integration.processVideoList(hlsVideos, force = true)
             } else {
                 m3u8Integration.processVideoList(
                     listOf(
@@ -1439,6 +1444,7 @@ abstract class AniSnatch :
                             headers = streamHeaders,
                         ),
                     ),
+                    force = true,
                 )
             }
         } catch (e: Exception) {

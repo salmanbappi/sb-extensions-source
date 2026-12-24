@@ -57,14 +57,15 @@ class M3u8Integration(
      * Processes a list of videos, identifying and processing only M3U8 files.
      * The M3U8 files should be a direct link to the M3U8 file which consists of segments, not a playlist.
      * @param videos Original video list
+     * @param force process every video as M3U8, even when its URL does not end in `.m3u8`
      * @return Processed video list
      */
-    fun processVideoList(videos: List<Video>): List<Video> {
-        if (videos.none { isM3u8Url(it.videoUrl) }) return videos
+    fun processVideoList(videos: List<Video>, force: Boolean = false): List<Video> {
+        if (!force && videos.none { isM3u8Url(it.videoUrl) }) return videos
 
         initializeServer()
         return videos.map { video ->
-            if (isM3u8Url(video.videoUrl)) {
+            if (force || isM3u8Url(video.videoUrl)) {
                 processM3u8Video(video)
             } else {
                 video

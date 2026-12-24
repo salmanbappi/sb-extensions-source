@@ -272,7 +272,11 @@ class M3u8HttpServer(
             } else {
                 rawSegment
             }
-            val stripped = stripInterleavedJunk(plaintext)
+            val stripped = if (AutoDetector.detectSkipBytes(plaintext) > 0) {
+                stripInterleavedJunk(plaintext)
+            } else {
+                plaintext
+            }
             Log.d(tag, "Segment processing completed, final size: ${stripped.size} bytes")
             stripped
         } catch (e: UpstreamStatusException) {
@@ -291,6 +295,7 @@ class M3u8HttpServer(
         headers.forEach { (key, value) ->
             requestBuilder.addHeader(key, value)
         }
+        requestBuilder.header("Accept-Encoding", "identity")
         val request = requestBuilder.build()
 
         try {
@@ -380,6 +385,7 @@ class M3u8HttpServer(
         headers.forEach { (key, value) ->
             requestBuilder.addHeader(key, value)
         }
+        requestBuilder.header("Accept-Encoding", "identity")
         val request = requestBuilder.build()
 
         try {
@@ -509,8 +515,28 @@ class M3u8HttpServer(
                     }
                 }
 
-                line.startsWith("#") || line.isBlank() -> {
+                line.isBlank() -> {
                     modifiedLines.add(line)
+                }
+
+                line.startsWith("#") -> {
+                    val uriMatch = URI_ATTRIBUTE_REGEX.find(line)
+                    val keepSubtitleMedia = line.startsWith("#EXT-X-MEDIA:") && !line.contains("TYPE=AUDIO")
+                    if (uriMatch == null || keepSubtitleMedia) {
+                        modifiedLines.add(line)
+                    } else {
+                        val resolvedUrl = resolveHlsUrl(baseHttpUrl, uriMatch.groupValues[1])
+                        val isPlaylist = line.startsWith("#EXT-X-MEDIA:") ||
+                            line.startsWith("#EXT-X-I-FRAME-STREAM-INF:") ||
+                            resolvedUrl.contains(".m3u8", ignoreCase = true)
+                        val localUrl = if (isPlaylist) {
+                            buildChildM3u8Url(serverPort, resolvedUrl, referer, userAgent)
+                        } else {
+                            createLocalSegmentUrl(serverPort, resolvedUrl, currentKey, referer, userAgent)
+                        }
+                        val uriRange = uriMatch.groups[1]!!.range
+                        modifiedLines.add(line.replaceRange(uriRange.first, uriRange.last + 1, localUrl))
+                    }
                 }
 
                 else -> {
@@ -556,6 +582,7 @@ class M3u8HttpServer(
 
     companion object {
         private val RANGE_REGEX = Regex("""bytes=(\d*)-(\d*)""")
+        private val URI_ATTRIBUTE_REGEX = Regex("URI=\"([^\"]+)\"")
     }
 
     private fun parseHlsAttributes(line: String): Map<String, String> = hlsAttributeRegex.findAll(line.substringAfter(":")).associate {
