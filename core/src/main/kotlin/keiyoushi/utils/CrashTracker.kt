@@ -113,13 +113,15 @@ object CrashTracker {
         metadata: Map<String, Any?> = emptyMap(),
     ) {
         if (!isEnabled() || throwable is CancellationException) return
+        val rawMsg = throwable.message ?: throwable.toString()
+        if (rawMsg.contains("has no stream for this title", ignoreCase = true)) return
         sendAsync(
             appName = sanitizeAppName(appName),
             versionName = versionName,
             versionCode = versionCode,
             severity = severity,
             errorType = throwable.javaClass.simpleName.ifBlank { "Exception" },
-            message = redact(throwable.message ?: throwable.toString()),
+            message = redact(rawMsg),
             stackTrace = redact(Log.getStackTraceString(throwable)),
             component = component,
             tags = tags,
@@ -238,6 +240,10 @@ object CrashTracker {
                 contentType.contains("text/html", ignoreCase = true)
 
             if (response.code >= 400 || isApiHtml) {
+                val encodedPath = request.url.encodedPath
+                if (encodedPath.contains("/tracking", ignoreCase = true)) {
+                    return@Interceptor response
+                }
                 val basePath = request.url.newBuilder().query(null).fragment(null).build().toString()
                 val errorType = if (isApiHtml) "UnexpectedHtmlResponse" else "Http${response.code}"
                 val msg = if (isApiHtml) {
