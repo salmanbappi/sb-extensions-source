@@ -300,70 +300,63 @@ abstract class Oneshows :
         val hosters = mutableListOf<Hoster>()
 
         // 1. Direct Vidrock Sub-Servers (Nova, Atlas, Astra, Orion, etc.)
-        val vidrockHeaders = super.headersBuilder()
-            .set("Referer", "https://vidrock.to/")
-            .set("Origin", "https://vidrock.to")
-            .build()
-
-        try {
-            val apiRes = network.client.newCall(GET("https://vidrock.to/api/$path", vidrockHeaders)).execute()
-            val serverMap = apiRes.parseAs<Map<String, VidrockServerDto?>>(json)
-            serverMap.forEach { (serverName, dto) ->
-                if (dto != null && !dto.url.isNullOrBlank()) {
-                    val lang = dto.language ?: ""
-                    val langSuffix = if (lang.isNotBlank() && !lang.equals("English", true)) " [$lang]" else ""
-                    val label = when (serverName) {
-                        "Nova" -> "Vidrock (Nova)"
-                        "Atlas" -> "Vidrock (Atlas - Multi-Quality)"
-                        "Astra" -> "Vidrock (Astra - Direct MP4)"
-                        "Orion" -> "Vidrock (Orion)"
-                        "Luna" -> "Vidrock (Luna)"
-                        "Lyra" -> "Vidrock (Lyra)"
-                        "Vega" -> "Vidrock (Vega)"
-                        else -> "Vidrock ($serverName$langSuffix)"
-                    }
-                    hosters.add(Hoster(hosterName = label, hosterUrl = "vidrock:$serverName:$path"))
+        val serverMap = fetchVidrockServers(path)?.second
+        serverMap?.forEach { (serverName, dto) ->
+            if (dto != null && !dto.url.isNullOrBlank()) {
+                val lang = dto.language ?: ""
+                val langSuffix = if (lang.isNotBlank() && !lang.equals("English", true)) " [$lang]" else ""
+                val label = when (serverName) {
+                    "Nova" -> "Vidrock (Nova)"
+                    "Atlas" -> "Vidrock (Atlas)"
+                    "Astra" -> "Vidrock (Astra)"
+                    "Orion" -> "Vidrock (Orion)"
+                    "Luna" -> "Vidrock (Luna)"
+                    "Lyra" -> "Vidrock (Lyra)"
+                    "Vega" -> "Vidrock (Vega)"
+                    else -> "Vidrock ($serverName$langSuffix)"
                 }
+                hosters.add(Hoster(hosterName = label, hosterUrl = "vidrock:$serverName:$path"))
             }
-        } catch (_: Exception) {}
+        }
 
-        // 2. Direct MoviesAPI (VidSpark/NetroCDN - 1080p HLS)
-        hosters.add(Hoster(hosterName = "MoviesAPI (Direct HLS)", hosterUrl = "moviesapi:$path"))
-
-        // 3. 1shows Embedded Site Providers
+        // 2. 1waves (formerly 1shows) Embedded Site Providers
         try {
+            val siteOrigin = baseUrl.trimEnd('/')
             val providerHeaders = super.headersBuilder()
-                .set("Referer", "https://www.1shows.bz/")
-                .set("Origin", "https://www.1shows.bz")
+                .set("Referer", "$siteOrigin/")
+                .set("Origin", siteOrigin)
                 .set("Accept", "application/json, text/plain, */*")
                 .build()
-            val req = GET("https://api.viduki.net/embed_providers?site=1shows", providerHeaders)
-            val res = network.client.newCall(req).execute()
-            val dto = res.parseAs<EmbedProvidersResponseDto>(json)
-            dto.providers?.forEach { p ->
-                val template = if (isMovie) p.movie else p.tv
-                val targetUrl = template
-                    ?.replace("{id}", id)
-                    ?.replace("{s}", season)
-                    ?.replace("{e}", ep)
-                    ?: return@forEach
-                val baseLabel = p.label ?: p.id ?: "Server"
-                val serviceTag = when {
-                    targetUrl.contains("vidrock", ignoreCase = true) -> "Vidrock"
-                    targetUrl.contains("vidfast", ignoreCase = true) -> "VidFast"
-                    targetUrl.contains("vidlink", ignoreCase = true) -> "VidLink"
-                    targetUrl.contains("vidy.st", ignoreCase = true) -> "Vidy"
-                    targetUrl.contains("viduki.net", ignoreCase = true) -> "Viduki"
-                    targetUrl.contains("vidzee", ignoreCase = true) -> "Vidzee"
-                    else -> ""
-                }
-                if (serviceTag != "Vidrock" && serviceTag != "Vidzee") {
-                    val label = if (serviceTag.isNotEmpty() && !baseLabel.contains(serviceTag, ignoreCase = true)) {
-                        "$baseLabel ($serviceTag)"
-                    } else {
-                        baseLabel
+            val req = GET("https://api.viduki.net/embed_providers?site=1waves", providerHeaders)
+            network.client.newCall(req).execute().use { res ->
+                if (res.isSuccessful) {
+                    val dto = res.parseAs<EmbedProvidersResponseDto>(json)
+                    dto.providers?.forEach { p ->
+                        val template = if (isMovie) p.movie else p.tv
+                        val targetUrl = template
+                            ?.replace("{id}", id)
+                            ?.replace("{s}", season)
+                            ?.replace("{e}", ep)
+                            ?: return@forEach
+                        val baseLabel = p.label ?: p.id ?: "Server"
+                        val serviceTag = when {
+                            targetUrl.contains("vidrock", ignoreCase = true) -> "Vidrock"
+                            targetUrl.contains("vidfast", ignoreCase = true) -> "VidFast"
+                            targetUrl.contains("vidlink", ignoreCase = true) -> "VidLink"
+                            targetUrl.contains("vidy.st", ignoreCase = true) -> "Vidy"
+                            targetUrl.contains("viduki.net", ignoreCase = true) -> "Viduki"
+                            targetUrl.contains("vidzee", ignoreCase = true) -> "Vidzee"
+                            else -> ""
+                        }
+                        if (serviceTag != "Vidrock" && serviceTag != "Vidzee") {
+                            val label = if (serviceTag.isNotEmpty() && !baseLabel.contains(serviceTag, ignoreCase = true)) {
+                                "$baseLabel ($serviceTag)"
+                            } else {
+                                baseLabel
+                            }
+                            hosters.add(Hoster(hosterName = label, hosterUrl = targetUrl))
+                        }
                     }
-                    hosters.add(Hoster(hosterName = label, hosterUrl = targetUrl))
                 }
             }
         } catch (_: Exception) {}
@@ -372,10 +365,10 @@ abstract class Oneshows :
         if (hosters.isEmpty()) {
             hosters.add(Hoster(hosterName = "Vidrock (Nova)", hosterUrl = "vidrock:Nova:$path"))
             hosters.add(Hoster(hosterName = "Vidrock (Atlas)", hosterUrl = "vidrock:Atlas:$path"))
-            hosters.add(Hoster(hosterName = "MoviesAPI (Direct HLS)", hosterUrl = "moviesapi:$path"))
+            hosters.add(Hoster(hosterName = "Vidrock (Astra)", hosterUrl = "vidrock:Astra:$path"))
             hosters.add(Hoster(hosterName = "Main 3 (VidFast)", hosterUrl = "https://vidfast.vc/$path"))
             hosters.add(Hoster(hosterName = "Main 4 (VidLink)", hosterUrl = "https://vidlink.pro/$path"))
-            hosters.add(Hoster(hosterName = "Main 1 (Viduki)", hosterUrl = "https://www.viduki.net/1/$path"))
+            hosters.add(Hoster(hosterName = "Main 2 (Viduki)", hosterUrl = "https://www.viduki.net/1/$path"))
         }
 
         return orderHostersByPref(hosters.distinctBy { it.hosterUrl })
@@ -419,19 +412,22 @@ abstract class Oneshows :
         // Multi-source Subtitle Resolution
         if (id.isNotBlank()) {
             val subHeaders = super.headersBuilder()
-                .set("Referer", "https://vidrock.to/")
+                .set("Referer", "https://vidrock.net/")
                 .build()
 
             // 1. SubVdrk
             try {
                 val subReq = GET("https://sub.vdrk.site/v2/$subPath", subHeaders)
-                val subRes = network.client.newCall(subReq).execute()
-                val subList = subRes.parseAs<List<SubtitleDto>>(json)
-                subList.forEach { sub ->
-                    val subUrl = sub.file ?: sub.url
-                    val subLabel = sub.display ?: sub.label ?: sub.language ?: "Subtitle"
-                    if (!subUrl.isNullOrBlank()) {
-                        subTracks.add(Track(subUrl, subLabel))
+                network.client.newCall(subReq).execute().use { subRes ->
+                    if (subRes.isSuccessful) {
+                        val subList = subRes.parseAs<List<SubtitleDto>>(json)
+                        subList.forEach { sub ->
+                            val subUrl = sub.file ?: sub.url
+                            val subLabel = sub.display ?: sub.label ?: sub.language ?: "Subtitle"
+                            if (!subUrl.isNullOrBlank()) {
+                                subTracks.add(Track(subUrl, subLabel))
+                            }
+                        }
                     }
                 }
             } catch (_: Exception) {}
@@ -447,13 +443,16 @@ abstract class Oneshows :
                     .set("Referer", "https://vidfast.vc/")
                     .build()
                 val subReq = GET(wyzieUrl, wyzieHeaders)
-                val subRes = network.client.newCall(subReq).execute()
-                val subList = subRes.parseAs<List<SubtitleDto>>(json)
-                subList.forEach { sub ->
-                    val subUrl = sub.url ?: sub.file
-                    val subLabel = sub.display ?: sub.label ?: sub.language ?: "Subtitle"
-                    if (!subUrl.isNullOrBlank()) {
-                        subTracks.add(Track(subUrl, subLabel))
+                network.client.newCall(subReq).execute().use { subRes ->
+                    if (subRes.isSuccessful) {
+                        val subList = subRes.parseAs<List<SubtitleDto>>(json)
+                        subList.forEach { sub ->
+                            val subUrl = sub.url ?: sub.file
+                            val subLabel = sub.display ?: sub.label ?: sub.language ?: "Subtitle"
+                            if (!subUrl.isNullOrBlank()) {
+                                subTracks.add(Track(subUrl, subLabel))
+                            }
+                        }
                     }
                 }
             } catch (_: Exception) {}
@@ -502,27 +501,36 @@ abstract class Oneshows :
     }
 
     // ============================ Provider: Vidrock ========================
-    private suspend fun extractSingleVidrock(serverName: String, vPath: String, subTracks: List<Track>): List<Video> {
-        val vidrockHeaders = super.headersBuilder()
-            .set("Referer", "https://vidrock.to/")
-            .set("Origin", "https://vidrock.to")
-            .build()
-
-        val hosts = listOf("vidrock.to", "vidrock.ru")
-        var serverMap: Map<String, VidrockServerDto?> = emptyMap()
-        for (h in hosts) {
+    private fun fetchVidrockServers(vPath: String): Pair<String, Map<String, VidrockServerDto?>>? {
+        for (h in VIDROCK_HOSTS) {
             try {
-                val apiReq = GET("https://$h/api/$vPath", vidrockHeaders.newBuilder().set("Referer", "https://$h/").set("Origin", "https://$h").build())
-                val apiRes = network.client.newCall(apiReq).execute()
-                if (apiRes.isSuccessful) {
-                    val map = apiRes.parseAs<Map<String, VidrockServerDto?>>(json)
-                    if (map.values.any { it?.url?.isNotBlank() == true }) {
-                        serverMap = map
-                        break
+                val reqHeaders = super.headersBuilder()
+                    .set("Referer", "https://$h/")
+                    .set("Origin", "https://$h")
+                    .build()
+                val apiReq = GET("https://$h/api/$vPath", reqHeaders)
+                network.client.newCall(apiReq).execute().use { apiRes ->
+                    if (apiRes.isSuccessful) {
+                        val contentType = apiRes.header("Content-Type").orEmpty()
+                        if (contentType.contains("json", ignoreCase = true) || contentType.isBlank()) {
+                            val map = apiRes.parseAs<Map<String, VidrockServerDto?>>(json)
+                            if (map.values.any { it?.url?.isNotBlank() == true }) {
+                                return h to map
+                            }
+                        }
                     }
                 }
             } catch (_: Exception) {}
         }
+        return null
+    }
+
+    private suspend fun extractSingleVidrock(serverName: String, vPath: String, subTracks: List<Track>): List<Video> {
+        val (activeHost, serverMap) = fetchVidrockServers(vPath) ?: return emptyList()
+        val vidrockHeaders = super.headersBuilder()
+            .set("Referer", "https://$activeHost/")
+            .set("Origin", "https://$activeHost")
+            .build()
 
         val serverDto = serverMap[serverName] ?: serverMap.values.firstOrNull { it?.url?.isNotBlank() == true } ?: return emptyList()
         val encUrl = serverDto.url ?: return emptyList()
@@ -535,28 +543,10 @@ abstract class Oneshows :
 
         return try {
             when {
-                serverName.equals("Astra", ignoreCase = true) -> {
-                    val astraRes = network.client.newCall(GET(streamUrl, vidrockHeaders)).execute()
-                    val astraItems = astraRes.parseAs<List<AstraItemDto>>(json)
-                    astraItems.mapNotNull { item ->
-                        if (!item.url.isNullOrBlank()) {
-                            val res = item.resolution ?: 720
-                            Video(
-                                videoUrl = item.url,
-                                videoTitle = "$prefix${res}p (MP4)",
-                                headers = vidrockHeaders,
-                                subtitleTracks = subTracks,
-                            )
-                        } else {
-                            null
-                        }
-                    }
-                }
-
-                streamUrl.contains(".m3u8", ignoreCase = true) -> {
+                streamUrl.contains(".m3u8", ignoreCase = true) || serverDto.type.equals("hls", ignoreCase = true) -> {
                     val extracted = playlistUtils.extractFromHls(
                         playlistUrl = streamUrl,
-                        referer = "https://vidrock.to/",
+                        referer = "https://$activeHost/",
                         masterHeaders = vidrockHeaders,
                         videoHeaders = vidrockHeaders,
                         videoNameGen = { q -> "$prefix$q" },
@@ -573,6 +563,25 @@ abstract class Oneshows :
                                 subtitleTracks = subTracks,
                             ),
                         )
+                    }
+                }
+
+                serverName.equals("Astra", ignoreCase = true) -> {
+                    network.client.newCall(GET(streamUrl, vidrockHeaders)).execute().use { astraRes ->
+                        val astraItems = astraRes.parseAs<List<AstraItemDto>>(json)
+                        astraItems.mapNotNull { item ->
+                            if (!item.url.isNullOrBlank()) {
+                                val res = item.resolution ?: 720
+                                Video(
+                                    videoUrl = item.url,
+                                    videoTitle = "$prefix${res}p (MP4)",
+                                    headers = vidrockHeaders,
+                                    subtitleTracks = subTracks,
+                                )
+                            } else {
+                                null
+                            }
+                        }
                     }
                 }
 
@@ -633,9 +642,10 @@ abstract class Oneshows :
         val embedUri = Uri.parse(embedUrl)
         val embedHost = embedUri.host ?: "vidfast.vc"
 
+        val siteOrigin = baseUrl.trimEnd('/')
         val embedHeaders = super.headersBuilder()
-            .set("Referer", "https://www.1shows.bz/")
-            .set("Origin", "https://www.1shows.bz")
+            .set("Referer", "$siteOrigin/")
+            .set("Origin", siteOrigin)
             .build()
 
         val videoHeaders = super.headersBuilder()
@@ -666,11 +676,12 @@ abstract class Oneshows :
             embedUrl = embedUrl.replace("vidy.st", "www.vidy.st")
         }
         val embedUri = Uri.parse(embedUrl)
-        val embedHost = embedUri.host ?: "1shows.bz"
+        val embedHost = embedUri.host ?: "1waves.gd"
 
+        val siteOrigin = baseUrl.trimEnd('/')
         val embedHeaders = super.headersBuilder()
-            .set("Referer", "https://www.1shows.bz/")
-            .set("Origin", "https://www.1shows.bz")
+            .set("Referer", "$siteOrigin/")
+            .set("Origin", siteOrigin)
             .build()
 
         val videoHeaders = super.headersBuilder()
@@ -728,7 +739,6 @@ abstract class Oneshows :
                 "Vidrock (Nova)",
                 "Vidrock (Atlas)",
                 "Vidrock (Astra)",
-                "MoviesAPI",
                 "VidFast",
                 "VidLink",
                 "Viduki",
@@ -738,7 +748,6 @@ abstract class Oneshows :
                 "Nova",
                 "Atlas",
                 "Astra",
-                "MoviesAPI",
                 "VidFast",
                 "VidLink",
                 "Viduki",
@@ -771,6 +780,8 @@ abstract class Oneshows :
 
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_DEFAULT = "1080"
+
+        private val VIDROCK_HOSTS = listOf("vidrock.net", "vidrock.to", "vidrock.ru")
 
         private val VIDZEE_RC4_KEY = "e4f9b27d8c1a6ef5037db98ac54e21f0b9d6c3a781fe42ad65c0e9b73f148a2d"
             .chunked(2).map { it.toInt(16).toByte() }.toByteArray()
