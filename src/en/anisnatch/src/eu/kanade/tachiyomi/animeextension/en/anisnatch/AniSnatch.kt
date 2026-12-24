@@ -54,7 +54,7 @@ abstract class AniSnatch :
 
     override val supportsLatest = true
 
-    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 2, period = 1.seconds)
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 1, period = 1.seconds)
 
     private val preferences by getPreferencesLazy()
     private val json: Json by injectLazy()
@@ -877,12 +877,15 @@ abstract class AniSnatch :
         }
     }
 
+    private class BrowserCheckException(message: String) : Exception(message)
+
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val serverName = hoster.hosterName
         val sourcesEncoded = hoster.hosterUrl.split(",")
 
-        return sourcesEncoded.flatMap { item ->
-            runCatching {
+        var browserCheckError: BrowserCheckException? = null
+        val videos = sourcesEncoded.flatMap { item ->
+            try {
                 val parts = item.split("|")
                 val audioPrefix = parts.getOrNull(0) ?: ""
                 val source = parts.getOrNull(1) ?: return@flatMap emptyList<Video>()
@@ -909,8 +912,17 @@ abstract class AniSnatch :
                         resolveVideoPage(source, audioPrefix, serverName)
                     }
                 }
-            }.getOrElse { emptyList() }
+            } catch (e: BrowserCheckException) {
+                browserCheckError = e
+                emptyList()
+            } catch (_: Exception) {
+                emptyList()
+            }
         }
+        if (videos.isEmpty()) {
+            browserCheckError?.let { throw it }
+        }
+        return videos
     }
 
     private suspend fun resolveVideoPage(source: String, audioPrefix: String, serverName: String): List<Video> = try {
@@ -927,6 +939,10 @@ abstract class AniSnatch :
         ).use { resp ->
             if (!resp.isSuccessful) return emptyList()
             resp.body.string()
+        }
+
+        if (html.contains("assets/script/session.js") || html.contains("Checking your browser", ignoreCase = true)) {
+            throw BrowserCheckException("Open AniSnatch in WebView, complete the browser check, and retry")
         }
 
         var targetUrl = videoUrl
@@ -1173,6 +1189,8 @@ abstract class AniSnatch :
         }
 
         videos
+    } catch (e: BrowserCheckException) {
+        throw e
     } catch (e: Exception) {
         emptyList()
     }
