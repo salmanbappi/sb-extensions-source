@@ -3,8 +3,10 @@
 
 package keiyoushi.source
 
+import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Build
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimeRelation
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -39,6 +41,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
 import eu.kanade.tachiyomi.animesource.model.SAnimeSeasonUpdate as AppSAnimeSeasonUpdate
 
 /**
@@ -52,7 +56,26 @@ abstract class AniSource : AniSourceBase() {
     /** Videos with a url one of these handles are played through a local proxy. */
     protected open val streamInterceptors: List<StreamInterceptor> = emptyList()
 
+    private val crashVersion: Pair<String, String> by lazy {
+        runCatching {
+            val pkgName = javaClass.name.substringBeforeLast('.')
+            val info = Injekt.get<Application>().packageManager.getPackageInfo(pkgName, 0)
+            val vName = info.versionName.orEmpty()
+            val vCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode.toString()
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toString()
+            }
+            vName to vCode
+        }.getOrDefault("" to "")
+    }
+
     private fun crashAppName(): String = CrashTracker.sanitizeAppName(name)
+
+    private fun crashVersionName(): String = crashVersion.first
+
+    private fun crashVersionCode(): String = crashVersion.second
 
     private fun crashTags(): Map<String, String> = mapOf(
         "source_id" to id.toString(),
@@ -66,6 +89,8 @@ abstract class AniSource : AniSourceBase() {
                 apiKey = BuildConfig.TRACKER_API_KEY,
                 appName = crashAppName(),
                 endpoint = BuildConfig.TRACKER_API_URL,
+                versionName = crashVersionName(),
+                versionCode = crashVersionCode(),
             )
         }
     }
@@ -81,6 +106,8 @@ abstract class AniSource : AniSourceBase() {
                 addInterceptor(
                     CrashTracker.networkInterceptor(
                         appNameProvider = ::crashAppName,
+                        versionNameProvider = ::crashVersionName,
+                        versionCodeProvider = ::crashVersionCode,
                         tagsProvider = ::crashTags,
                     ),
                 )
@@ -116,6 +143,8 @@ abstract class AniSource : AniSourceBase() {
     final override suspend fun getAnimeDetails(anime: SAnime): SAnime = CrashTracker.trackCall(
         component = "getAnimeDetails",
         appName = crashAppName(),
+        versionName = crashVersionName(),
+        versionCode = crashVersionCode(),
         tags = crashTags(),
         metadata = mapOf("anime_url" to anime.url),
     ) {
@@ -130,6 +159,8 @@ abstract class AniSource : AniSourceBase() {
     final override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> = CrashTracker.trackCall(
         component = "getEpisodeList",
         appName = crashAppName(),
+        versionName = crashVersionName(),
+        versionCode = crashVersionCode(),
         tags = crashTags(),
         metadata = mapOf("anime_url" to anime.url),
     ) {
@@ -139,6 +170,8 @@ abstract class AniSource : AniSourceBase() {
     final override suspend fun getSeasonList(anime: SAnime): List<SAnime> = CrashTracker.trackCall(
         component = "getSeasonList",
         appName = crashAppName(),
+        versionName = crashVersionName(),
+        versionCode = crashVersionCode(),
         tags = crashTags(),
         metadata = mapOf("anime_url" to anime.url),
     ) {
@@ -153,6 +186,8 @@ abstract class AniSource : AniSourceBase() {
     ): SAnimeEpisodeUpdate = CrashTracker.trackCall(
         component = "getAnimeEpisodeUpdate",
         appName = crashAppName(),
+        versionName = crashVersionName(),
+        versionCode = crashVersionCode(),
         tags = crashTags(),
         metadata = mapOf(
             "anime_url" to anime.url,
@@ -173,6 +208,8 @@ abstract class AniSource : AniSourceBase() {
     ): AppSAnimeSeasonUpdate = CrashTracker.trackCall(
         component = "getAnimeSeasonUpdate",
         appName = crashAppName(),
+        versionName = crashVersionName(),
+        versionCode = crashVersionCode(),
         tags = crashTags(),
         metadata = mapOf(
             "anime_url" to anime.url,
@@ -231,24 +268,58 @@ abstract class AniSource : AniSourceBase() {
     final override suspend fun getHosterList(episode: SEpisode): List<Hoster> = CrashTracker.trackCall(
         component = "getHosterList",
         appName = crashAppName(),
+        versionName = crashVersionName(),
+        versionCode = crashVersionCode(),
         tags = crashTags(),
         metadata = mapOf("episode_url" to episode.url),
     ) {
-        fetchHosterList(episode).map(::proxied)
+        val result = fetchHosterList(episode).map(::proxied)
+        if (result.isEmpty()) {
+            CrashTracker.reportMessage(
+                message = "Empty hoster list for episode: ${episode.name}",
+                errorType = "EmptyHosterList",
+                component = "getHosterList",
+                appName = crashAppName(),
+                versionName = crashVersionName(),
+                versionCode = crashVersionCode(),
+                severity = "warning",
+                tags = crashTags(),
+                metadata = mapOf("episode_url" to episode.url),
+            )
+        }
+        result
     }
 
     final override suspend fun getVideoList(hoster: Hoster): List<Video> = CrashTracker.trackCall(
         component = "getVideoList",
         appName = crashAppName(),
+        versionName = crashVersionName(),
+        versionCode = crashVersionCode(),
         tags = crashTags() + mapOf("hoster" to hoster.hosterName),
         metadata = mapOf("hoster_url" to hoster.hosterUrl),
     ) {
-        fetchVideoList(hoster).map(::proxied)
+        val result = fetchVideoList(hoster).map(::proxied)
+        if (result.isEmpty()) {
+            CrashTracker.reportMessage(
+                message = "Empty video list for hoster: ${hoster.hosterName}",
+                errorType = "EmptyVideoList",
+                component = "getVideoList",
+                appName = crashAppName(),
+                versionName = crashVersionName(),
+                versionCode = crashVersionCode(),
+                severity = "warning",
+                tags = crashTags() + mapOf("hoster" to hoster.hosterName),
+                metadata = mapOf("hoster_url" to hoster.hosterUrl),
+            )
+        }
+        result
     }
 
     final override suspend fun resolveVideo(video: Video): Video? = CrashTracker.trackCall(
         component = "resolveVideo",
         appName = crashAppName(),
+        versionName = crashVersionName(),
+        versionCode = crashVersionCode(),
         tags = crashTags(),
         metadata = mapOf("video_url" to video.videoUrl),
     ) {

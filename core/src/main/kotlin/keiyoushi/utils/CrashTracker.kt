@@ -163,6 +163,8 @@ object CrashTracker {
     inline fun <T> trackCall(
         component: String,
         appName: String = "",
+        versionName: String = "",
+        versionCode: String = "",
         tags: Map<String, String> = emptyMap(),
         metadata: Map<String, Any?> = emptyMap(),
         block: () -> T,
@@ -174,6 +176,8 @@ object CrashTracker {
                 throwable = t,
                 component = component,
                 appName = appName,
+                versionName = versionName,
+                versionCode = versionCode,
                 tags = tags,
                 metadata = metadata,
             )
@@ -187,6 +191,8 @@ object CrashTracker {
      */
     fun networkInterceptor(
         appNameProvider: () -> String = { defaultAppName },
+        versionNameProvider: () -> String = { defaultVersionName },
+        versionCodeProvider: () -> String = { defaultVersionCode },
         tagsProvider: () -> Map<String, String> = { emptyMap() },
         component: String = "network",
     ): Interceptor = Interceptor { chain ->
@@ -200,18 +206,22 @@ object CrashTracker {
         val response = try {
             chain.proceed(request)
         } catch (e: IOException) {
-            val latencyMs = (System.nanoTime() - startNs) / 1_000_000L
-            reportNonFatal(
-                throwable = e,
-                component = component,
-                appName = appNameProvider(),
-                severity = "error",
-                tags = tagsProvider() + mapOf("method" to request.method),
-                metadata = mapOf(
-                    "url" to urlStr,
-                    "latency_ms" to latencyMs,
-                ),
-            )
+            if (!chain.call().isCanceled() && !e.message.equals("Canceled", ignoreCase = true)) {
+                val latencyMs = (System.nanoTime() - startNs) / 1_000_000L
+                reportNonFatal(
+                    throwable = e,
+                    component = component,
+                    appName = appNameProvider(),
+                    versionName = versionNameProvider(),
+                    versionCode = versionCodeProvider(),
+                    severity = "error",
+                    tags = tagsProvider() + mapOf("method" to request.method),
+                    metadata = mapOf(
+                        "url" to urlStr,
+                        "latency_ms" to latencyMs,
+                    ),
+                )
+            }
             throw e
         }
 
@@ -234,6 +244,8 @@ object CrashTracker {
                     errorType = errorType,
                     component = component,
                     appName = appNameProvider(),
+                    versionName = versionNameProvider(),
+                    versionCode = versionCodeProvider(),
                     severity = if (response.code >= 500 || isApiHtml) "error" else "warning",
                     tags = tagsProvider() + mapOf(
                         "method" to request.method,
