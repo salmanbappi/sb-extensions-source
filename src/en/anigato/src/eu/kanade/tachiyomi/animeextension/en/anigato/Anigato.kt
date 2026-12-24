@@ -59,11 +59,14 @@ abstract class Anigato :
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 4, period = 1.seconds)
         .addInterceptor(selfPlaylistInterceptor())
+        .addInterceptor(siteFetchModeInterceptor())
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .set("Referer", "$baseUrl/")
         .set("Origin", baseUrl)
         .set("Accept", "application/json, text/plain, */*")
+        // The site rejects watch, stream and subtitle requests that don't look like a browser fetch.
+        .set("Sec-Fetch-Mode", "cors")
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
@@ -402,6 +405,14 @@ abstract class Anigato :
     }
 
     // ============================== Helpers ===============================
+
+    private fun siteFetchModeInterceptor(): Interceptor = Interceptor { chain ->
+        val request = chain.request()
+        if (request.url.host != baseUrl.toHttpUrl().host || request.header("Sec-Fetch-Mode") != null) {
+            return@Interceptor chain.proceed(request)
+        }
+        chain.proceed(request.newBuilder().header("Sec-Fetch-Mode", "cors").build())
+    }
 
     private fun selfPlaylistInterceptor(): Interceptor = Interceptor { chain ->
         val request = chain.request()
