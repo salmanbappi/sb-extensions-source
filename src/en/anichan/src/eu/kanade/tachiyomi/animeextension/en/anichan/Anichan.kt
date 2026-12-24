@@ -245,41 +245,57 @@ abstract class Anichan :
         var keysAreFresh = cached == null
         while (true) {
             val session = fetchWithWatchSession(baseUrl, pageUrl, headers["User-Agent"], requests.map { it.second }, mapOf("X-Wk" to keys.keyId))
-                ?: throw SessionException()
+                ?: throw SessionException("No watch session found (anichan_ws_n missing). Open AniChan in WebView and play an episode, then retry")
             if (session.responses.size != requests.size) throw IOException("AniChan's server list didn't load")
-            val lists = session.responses.map { it.toServers(keys, session.key) }
-            if (lists.all { it != null }) {
-                return requests.zip(lists) { (category, _), servers -> category to servers!! }
+            val results = session.responses.map { it.toServers(keys, session.key) }
+            if (results.all { it is ServerResult.Ok }) {
+                return requests.zip(results) { (category, _), result -> category to (result as ServerResult.Ok).servers }
                     .groupBy({ it.first }, { it.second })
                     .mapValues { (_, tiers) -> tiers.flatten().distinctBy { it.name ?: it.label ?: it.stream ?: it.embed } }
             }
-            if (keysAreFresh) throw SessionException()
+            if (keysAreFresh) {
+                val reasons = results.filterIsInstance<ServerResult.Retryable>()
+                    .map { it.reason }
+                    .distinct()
+                    .joinToString(", ")
+                throw SessionException("AniChan server request failed ($reasons). Open AniChan in WebView and play an episode, then retry")
+            }
             // The site may have rotated its keys; reload them once before giving up.
             keys = loadSiteKeys(pageUrl)
             keysAreFresh = true
         }
     }
 
+    private sealed class ServerResult {
+        class Ok(val servers: List<ServerDto>) : ServerResult()
+        class Retryable(val reason: String) : ServerResult()
+    }
+
     /**
-     * The servers in this response, or null if it was refused or can't be decrypted with [keys]: both
-     * happen with an expired session, and also with keys the site has since rotated.
+     * The servers in this response, or [ServerResult.Retryable] if it was refused or can't be
+     * decrypted with [keys]: both happen with an expired session, and also with keys the site has
+     * since rotated.
      */
-    private fun WebResponse.toServers(keys: SiteKeys, sessionKey: String): List<ServerDto>? {
+    private fun WebResponse.toServers(keys: SiteKeys, sessionKey: String): ServerResult {
         when {
-            status == 401 || status == 403 -> return null
+            status == 401 || status == 403 -> return ServerResult.Retryable("HTTP $status")
 
             status == 0 -> throw IOException("Couldn't reach AniChan")
 
             status !in 200..299 -> {
                 val detail = runCatching { body.parseAs<ErrorDto>().detail }.getOrNull()
-                if (detail == "session") return null
+                if (detail == "session") return ServerResult.Retryable("HTTP $status: session")
                 throw IOException("HTTP error $status")
             }
         }
         val dto = body.parseAs<ServersDto>()
-        if (dto.v != 1) return dto.servers
-        val plain = runCatching { keys.decrypt(sessionKey, dto.i!!, dto.d!!) }.getOrNull() ?: return null
-        return plain.parseAs<ServersDto>().servers
+        if (dto.v != 1) return ServerResult.Ok(dto.servers)
+        val iv = dto.i ?: return ServerResult.Retryable("missing iv")
+        val data = dto.d ?: return ServerResult.Retryable("missing data")
+        val plain = runCatching { keys.decrypt(sessionKey, iv, data) }.getOrElse {
+            return ServerResult.Retryable("decrypt failed: ${it.javaClass.simpleName}")
+        }
+        return ServerResult.Ok(plain.parseAs<ServersDto>().servers)
     }
 
     @Volatile
@@ -406,7 +422,7 @@ abstract class Anichan :
 
     private fun String.toAbsoluteUrl() = if (startsWith("/")) baseUrl + this else this
 
-    private class SessionException : IOException("Open AniChan in WebView and play an episode there to pass its check, then retry")
+    private class SessionException(message: String) : IOException(message)
 
     // ============================ Preferences =============================
 
