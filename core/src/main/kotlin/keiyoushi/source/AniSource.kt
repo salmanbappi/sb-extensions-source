@@ -58,8 +58,15 @@ abstract class AniSource : AniSourceBase() {
 
     private val crashVersion: Pair<String, String> by lazy {
         runCatching {
+            val pm = Injekt.get<Application>().packageManager
             val pkgName = javaClass.name.substringBeforeLast('.')
-            val info = Injekt.get<Application>().packageManager.getPackageInfo(pkgName, 0)
+            val info = runCatching { pm.getPackageInfo(pkgName, 0) }.getOrNull()
+                ?: Regex("""zip file "([^"]+\.apk)"""")
+                    .find(javaClass.classLoader?.toString().orEmpty())
+                    ?.groupValues
+                    ?.getOrNull(1)
+                    ?.let { apkPath -> runCatching { pm.getPackageArchiveInfo(apkPath, 0) }.getOrNull() }
+                ?: return@runCatching "" to ""
             val vName = info.versionName.orEmpty()
             val vCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 info.longVersionCode.toString()
