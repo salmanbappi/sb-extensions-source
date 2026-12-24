@@ -342,7 +342,7 @@ abstract class Anitusk :
             var offset = 0
             var hasMore = true
             while (hasMore) {
-                val epUrl = "https://kitsu.app/api/edge/anime/$kitsuId/episodes?page[limit]=100&page[offset]=$offset"
+                val epUrl = "https://kitsu.app/api/edge/anime/$kitsuId/episodes?page[limit]=20&page[offset]=$offset"
                 val epRequest = Request.Builder()
                     .url(epUrl)
                     .headers(Headers.Builder().add("Accept", "application/vnd.api+json").build())
@@ -364,7 +364,7 @@ abstract class Anitusk :
                     kitsuMap[epNum] = Pair(summaryText, thumbnailText)
                 }
                 offset += episodesData.size
-                hasMore = episodesData.size >= 100
+                hasMore = episodesData.size >= 20
             }
         } catch (_: Exception) {
             // Fallback on error

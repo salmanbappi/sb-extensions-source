@@ -71,13 +71,18 @@ abstract class AniSource : AniSourceBase() {
         }.getOrDefault("" to "")
     }
 
-    private fun crashAppName(): String = CrashTracker.sanitizeAppName(name)
+    private fun crashExtId(): String = CrashTracker.sanitizeAppName(name)
+
+    private fun crashAppName(): String = "sb-extensions"
+
+    private fun crashComponent(method: String): String = "${crashExtId()}:$method"
 
     private fun crashVersionName(): String = crashVersion.first
 
     private fun crashVersionCode(): String = crashVersion.second
 
     private fun crashTags(): Map<String, String> = mapOf(
+        "extension" to crashExtId(),
         "source_id" to id.toString(),
         "lang" to lang,
         "base_url" to baseUrl,
@@ -109,6 +114,7 @@ abstract class AniSource : AniSourceBase() {
                         versionNameProvider = ::crashVersionName,
                         versionCodeProvider = ::crashVersionCode,
                         tagsProvider = ::crashTags,
+                        component = crashComponent("network"),
                     ),
                 )
                 if (streamInterceptors.isNotEmpty()) addInterceptor(StreamDispatchInterceptor(streamInterceptors))
@@ -141,7 +147,7 @@ abstract class AniSource : AniSourceBase() {
     ): SAnimeSeasonUpdate = throw UnsupportedOperationException()
 
     final override suspend fun getAnimeDetails(anime: SAnime): SAnime = CrashTracker.trackCall(
-        component = "getAnimeDetails",
+        component = crashComponent("getAnimeDetails"),
         appName = crashAppName(),
         versionName = crashVersionName(),
         versionCode = crashVersionCode(),
@@ -157,7 +163,7 @@ abstract class AniSource : AniSourceBase() {
     }
 
     final override suspend fun getEpisodeList(anime: SAnime): List<SEpisode> = CrashTracker.trackCall(
-        component = "getEpisodeList",
+        component = crashComponent("getEpisodeList"),
         appName = crashAppName(),
         versionName = crashVersionName(),
         versionCode = crashVersionCode(),
@@ -168,7 +174,7 @@ abstract class AniSource : AniSourceBase() {
     }
 
     final override suspend fun getSeasonList(anime: SAnime): List<SAnime> = CrashTracker.trackCall(
-        component = "getSeasonList",
+        component = crashComponent("getSeasonList"),
         appName = crashAppName(),
         versionName = crashVersionName(),
         versionCode = crashVersionCode(),
@@ -184,7 +190,7 @@ abstract class AniSource : AniSourceBase() {
         fetchDetails: Boolean,
         fetchEpisodes: Boolean,
     ): SAnimeEpisodeUpdate = CrashTracker.trackCall(
-        component = "getAnimeEpisodeUpdate",
+        component = crashComponent("getAnimeEpisodeUpdate"),
         appName = crashAppName(),
         versionName = crashVersionName(),
         versionCode = crashVersionCode(),
@@ -206,7 +212,7 @@ abstract class AniSource : AniSourceBase() {
         fetchDetails: Boolean,
         fetchSeasons: Boolean,
     ): AppSAnimeSeasonUpdate = CrashTracker.trackCall(
-        component = "getAnimeSeasonUpdate",
+        component = crashComponent("getAnimeSeasonUpdate"),
         appName = crashAppName(),
         versionName = crashVersionName(),
         versionCode = crashVersionCode(),
@@ -238,7 +244,7 @@ abstract class AniSource : AniSourceBase() {
     final override val supportsRelatedAnime: Boolean get() = hasRelatedAnime
 
     final override suspend fun getRelatedAnimeList(anime: SAnime): List<AnimeRelation> = CrashTracker.trackCall(
-        component = "getRelatedAnimeList",
+        component = crashComponent("getRelatedAnimeList"),
         appName = crashAppName(),
         tags = crashTags(),
     ) {
@@ -252,7 +258,7 @@ abstract class AniSource : AniSourceBase() {
     final override val disableRelatedAnimes: Boolean get() = false
 
     final override suspend fun fetchRelatedAnimeList(anime: SAnime): List<SAnime> = CrashTracker.trackCall(
-        component = "fetchRelatedAnimeList",
+        component = crashComponent("fetchRelatedAnimeList"),
         appName = crashAppName(),
         tags = crashTags(),
     ) {
@@ -266,7 +272,7 @@ abstract class AniSource : AniSourceBase() {
     protected open suspend fun fetchResolvedVideo(video: Video): Video? = video
 
     final override suspend fun getHosterList(episode: SEpisode): List<Hoster> = CrashTracker.trackCall(
-        component = "getHosterList",
+        component = crashComponent("getHosterList"),
         appName = crashAppName(),
         versionName = crashVersionName(),
         versionCode = crashVersionCode(),
@@ -278,7 +284,7 @@ abstract class AniSource : AniSourceBase() {
             CrashTracker.reportMessage(
                 message = "Empty hoster list for episode: ${episode.name}",
                 errorType = "EmptyHosterList",
-                component = "getHosterList",
+                component = crashComponent("getHosterList"),
                 appName = crashAppName(),
                 versionName = crashVersionName(),
                 versionCode = crashVersionCode(),
@@ -291,7 +297,7 @@ abstract class AniSource : AniSourceBase() {
     }
 
     final override suspend fun getVideoList(hoster: Hoster): List<Video> = CrashTracker.trackCall(
-        component = "getVideoList",
+        component = crashComponent("getVideoList"),
         appName = crashAppName(),
         versionName = crashVersionName(),
         versionCode = crashVersionCode(),
@@ -303,7 +309,7 @@ abstract class AniSource : AniSourceBase() {
             CrashTracker.reportMessage(
                 message = "Empty video list for hoster: ${hoster.hosterName}",
                 errorType = "EmptyVideoList",
-                component = "getVideoList",
+                component = crashComponent("getVideoList"),
                 appName = crashAppName(),
                 versionName = crashVersionName(),
                 versionCode = crashVersionCode(),
@@ -316,7 +322,7 @@ abstract class AniSource : AniSourceBase() {
     }
 
     final override suspend fun resolveVideo(video: Video): Video? = CrashTracker.trackCall(
-        component = "resolveVideo",
+        component = crashComponent("resolveVideo"),
         appName = crashAppName(),
         versionName = crashVersionName(),
         versionCode = crashVersionCode(),

@@ -171,7 +171,12 @@ object CrashTracker {
     ): T = try {
         block()
     } catch (t: Throwable) {
-        if (isEnabled() && t !is CancellationException && t !is UnsupportedOperationException) {
+        if (
+            isEnabled() &&
+            t !is CancellationException &&
+            t !is UnsupportedOperationException &&
+            t !is IOException
+        ) {
             reportNonFatal(
                 throwable = t,
                 component = component,
@@ -233,11 +238,12 @@ object CrashTracker {
                 contentType.contains("text/html", ignoreCase = true)
 
             if (response.code >= 400 || isApiHtml) {
+                val basePath = request.url.newBuilder().query(null).fragment(null).build().toString()
                 val errorType = if (isApiHtml) "UnexpectedHtmlResponse" else "Http${response.code}"
                 val msg = if (isApiHtml) {
-                    "HTTP ${response.code} returned HTML for API path: $urlStr"
+                    "HTTP ${response.code} returned HTML for API path: $basePath"
                 } else {
-                    "HTTP ${response.code} ${response.message} for $urlStr"
+                    "HTTP ${response.code} ${response.message} for $basePath"
                 }
                 reportMessage(
                     message = msg,
