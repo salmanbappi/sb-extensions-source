@@ -305,7 +305,11 @@ abstract class Flixer :
         val rawUrl = hoster.hosterUrl
         val subTracks = mutableListOf<Track>()
 
-        val path = rawUrl.substringAfter(":")
+        val path = if (rawUrl.startsWith("vidrock:")) {
+            rawUrl.removePrefix("vidrock:").substringAfter(":")
+        } else {
+            rawUrl.substringAfter(":")
+        }
         val isMovie = path.startsWith("movie") || rawUrl.endsWith(":movie")
         val id = when {
             path.startsWith("movie/") -> path.substringAfter("movie/")

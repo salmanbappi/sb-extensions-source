@@ -296,7 +296,7 @@ abstract class Pornhub :
                 }
                 baseCatalog.toHttpUrl().newBuilder().apply {
                     addQueryParameter("page", page.toString())
-                    if (filterData.categoryId.isNotBlank()) addQueryParameter("c", filterData.categoryId)
+                    if (filterData.categoryId.isNotBlank() && filterData.categoryId.all { it.isDigit() }) addQueryParameter("c", filterData.categoryId)
                     if (filterData.sort.isNotBlank()) addQueryParameter("o", filterData.sort)
                     if (filterData.production in setOf("professional", "homemade")) {
                         addQueryParameter("p", filterData.production)
@@ -709,9 +709,9 @@ abstract class Pornhub :
                     val name = element.text().trim()
                     val href = element.attr("href")
                     val id = href.toHttpUrlOrNull()?.queryParameter("c")
-                        ?: href.substringAfter("c=").substringBefore('&')
+                        ?: href.substringAfter("c=", "").substringBefore('&')
 
-                    if (name.isNotEmpty() && id.isNotEmpty() && parsedList.none { it.second == id }) {
+                    if (name.isNotEmpty() && id.isNotEmpty() && id.all { it.isDigit() } && parsedList.none { it.second == id }) {
                         parsedList.add(name to id)
                     }
                 }
@@ -776,7 +776,7 @@ abstract class Pornhub :
         private const val PREF_QUALITY_KEY = "preferred_video_quality"
         private const val PREF_QUALITY_DEFAULT = "1080"
 
-        private const val PREF_CATEGORIES_CACHE_KEY = "cached_categories_v1"
+        private const val PREF_CATEGORIES_CACHE_KEY = "cached_categories_v2"
 
         private val FLASHVARS_REGEX = Regex(
             """var\s+flashvars_\d+\s*=\s*(\{.*?\});""",
