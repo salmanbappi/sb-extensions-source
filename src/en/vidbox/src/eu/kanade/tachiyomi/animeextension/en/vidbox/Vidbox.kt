@@ -379,18 +379,7 @@ abstract class Vidbox :
                 }
             } catch (_: Exception) {}
 
-            try {
-                val subReq = GET("https://sub.wyzie.ru/v2/$subPath", subHeaders)
-                val subRes = client.newCall(subReq).execute()
-                val subList = subRes.parseAs<List<SubtitleDto>>(json)
-                subList.forEach { sub ->
-                    val subUrl = sub.url ?: sub.file
-                    val subLabel = sub.display ?: sub.label ?: sub.language ?: "Subtitle"
-                    if (!subUrl.isNullOrBlank()) {
-                        subTracks.add(Track(subUrl, subLabel))
-                    }
-                }
-            } catch (_: Exception) {}
+            // dead: sub.wyzie.ru 301s to sub.wyzie.io which returns 404 on /v2/ and 401 on /search
         }
 
         val videoList = mutableListOf<Video>()
@@ -504,7 +493,16 @@ abstract class Vidbox :
                     val langSuffix = if (lang.isNotBlank() && !lang.equals("English", true)) " [$lang]" else ""
                     val prefix = "$serverName$langSuffix - "
 
-                    if (serverName.equals("Astra", ignoreCase = true)) {
+                    if (streamUrl.contains(".m3u8", ignoreCase = true)) {
+                        playlistUtils.extractFromHls(
+                            playlistUrl = streamUrl,
+                            referer = "https://vidrock.net/",
+                            masterHeaders = vidrockHeaders,
+                            videoHeaders = vidrockHeaders,
+                            videoNameGen = { q -> "$prefix$q" },
+                            subtitleList = subTracks,
+                        )
+                    } else if (serverName.equals("Astra", ignoreCase = true)) {
                         val astraRes = client.newCall(GET(streamUrl, vidrockHeaders)).execute()
                         val astraItems = astraRes.parseAs<List<AstraItemDto>>(json)
                         astraItems.mapNotNull { item ->
@@ -520,15 +518,6 @@ abstract class Vidbox :
                                 null
                             }
                         }
-                    } else if (streamUrl.contains(".m3u8", ignoreCase = true)) {
-                        playlistUtils.extractFromHls(
-                            playlistUrl = streamUrl,
-                            referer = "https://vidrock.net/",
-                            masterHeaders = vidrockHeaders,
-                            videoHeaders = vidrockHeaders,
-                            videoNameGen = { q -> "$prefix$q" },
-                            subtitleList = subTracks,
-                        )
                     } else {
                         listOf(
                             Video(
@@ -560,7 +549,16 @@ abstract class Vidbox :
             val langSuffix = if (lang.isNotBlank() && !lang.equals("English", true)) " [$lang]" else ""
             val prefix = "$serverName$langSuffix - "
 
-            if (serverName.equals("Astra", ignoreCase = true)) {
+            if (streamUrl.contains(".m3u8", ignoreCase = true)) {
+                playlistUtils.extractFromHls(
+                    playlistUrl = streamUrl,
+                    referer = "https://vidrock.net/",
+                    masterHeaders = vidrockHeaders,
+                    videoHeaders = vidrockHeaders,
+                    videoNameGen = { q -> "$prefix$q" },
+                    subtitleList = subTracks,
+                )
+            } else if (serverName.equals("Astra", ignoreCase = true)) {
                 val astraRes = client.newCall(GET(streamUrl, vidrockHeaders)).execute()
                 val astraItems = astraRes.parseAs<List<AstraItemDto>>(json)
                 astraItems.mapNotNull { item ->
@@ -576,15 +574,6 @@ abstract class Vidbox :
                         null
                     }
                 }
-            } else if (streamUrl.contains(".m3u8", ignoreCase = true)) {
-                playlistUtils.extractFromHls(
-                    playlistUrl = streamUrl,
-                    referer = "https://vidrock.net/",
-                    masterHeaders = vidrockHeaders,
-                    videoHeaders = vidrockHeaders,
-                    videoNameGen = { q -> "$prefix$q" },
-                    subtitleList = subTracks,
-                )
             } else {
                 listOf(
                     Video(
