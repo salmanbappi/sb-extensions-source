@@ -5,15 +5,23 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Color
+import android.graphics.Typeface
+import android.text.SpannableString
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import android.util.Base64
 import android.util.Log
 import android.widget.Toast
 import androidx.preference.EditTextPreference
 import androidx.preference.ListPreference
 import androidx.preference.MultiSelectListPreference
+import androidx.preference.Preference
 import androidx.preference.PreferenceCategory
 import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
+import androidx.preference.newPlainPreference
+import androidx.preference.unselectable
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -39,10 +47,13 @@ import keiyoushi.utils.rc4
 import keiyoushi.utils.tryParse
 import keiyoushi.utils.useAsJsoup
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -81,7 +92,10 @@ abstract class AnikotoTheme(
     }
     private val webViewFetcher by lazy { WebViewFetcher(Injekt.get<Application>()) }
     private val smartSearch by lazy { SmartSearch(webViewFetcher) }
-    private val metadataFetcher by lazy { EpisodeMetadataFetcher(client, json, tmdbApiKey()) }
+    private val metadataFetcher by lazy { EpisodeMetadataFetcher(client, json, webViewFetcher, tmdbApiKey()) }
+
+    /** The read-only "Details" row, kept so phrase examples stay in sync while editing. */
+    private var smartDetailsPref: Preference? = null
 
     open val mapperUrl = "https://mapper.nekostream.site/api"
 
@@ -111,7 +125,17 @@ abstract class AnikotoTheme(
         .protocols(listOf(Protocol.HTTP_1_1))
         .build()
 
-    private val extractors by lazy { AnikotoExtractor(this) }
+    private val proxyFetchClient by lazy {
+        client.newBuilder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(0, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    private val extractors by lazy { AnikotoExtractor(this, webViewFetcher) }
 
     private var discoveredHtmlServersCache: Set<String>? = null
     private var discoveredMapperServersCache: Set<String>? = null
@@ -299,6 +323,11 @@ abstract class AnikotoTheme(
         ) {
             is SmartSearch.ResolveResult.Success -> {
                 smartSearch.cacheTitle(stripped, resolved.title)
+                if (copySmartSearchResponse &&
+                    copyToClipboard("Query: $stripped\nTitle: ${resolved.title}")
+                ) {
+                    showToast("Smart search: query and result copied to clipboard", Toast.LENGTH_SHORT)
+                }
                 resolved.title
             }
 
@@ -763,13 +792,83 @@ abstract class AnikotoTheme(
         }
         if (streams.isEmpty()) return@coroutineScope emptyList()
 
+        if (useLocalProxy) {
+            val resolvedStreams = streams.mapIndexed { idx, server ->
+                async(Dispatchers.IO) {
+                    withTimeoutOrNull(25.seconds) {
+                        val rawId = "${hoster.hosterName}_${idx}_${server.type}"
+                        val streamId = rawId.replace(SANITIZE_STREAM_ID_REGEX, "_").trim('_').ifEmpty { "s$idx" }
+                        extractors.extractStream(server, epUrl, streamId)
+                    }
+                }
+            }.awaitAll().filterNotNull()
+
+            if (resolvedStreams.isEmpty()) return@coroutineScope emptyList()
+
+            val proxyServer = LocalProxyServer(
+                client = proxyFetchClient,
+                segmentHeaders = Headers.Builder()
+                    .set("User-Agent", headers["User-Agent"] ?: USER_AGENT)
+                    .set("Referer", "$baseUrl/")
+                    .set("Accept", "*/*")
+                    .build(),
+                webViewFetcher = webViewFetcher,
+            )
+            val proxyUrl = runCatching {
+                proxyServer.playlist = LocalProxyServer.Playlist(resolvedStreams)
+                proxyServer.reResolveStream = { staleStream ->
+                    runBlocking(Dispatchers.IO) {
+                        extractors.reResolveStream(staleStream)
+                    }
+                }
+                proxyServer.prefetchCount = prefetchBuffer.toIntOrNull() ?: PREF_BUFFER_DEFAULT.toInt()
+                proxyServer.start()
+                registerProxyServer(proxyServer)
+                proxyServer.baseUrl
+            }.onFailure {
+                runCatching { proxyServer.stop() }
+                Log.w("AnikotoTheme", "Local proxy failed to start; falling back to direct HLS", it)
+            }.getOrNull()
+
+            if (proxyUrl != null) {
+                val proxiedVideos = resolvedStreams.flatMap { stream ->
+                    val subtitleTracks = proxyServer.getSubtitleTracks(stream.streamId)
+                    val audioTracks = proxyServer.getAudioTracks(stream.streamId)
+                    val thumbnailsData = stream.thumbnailsVttUrl?.let { vttUrl ->
+                        val referer = stream.headers["Referer"].orEmpty()
+                        "$THUMBNAILS_PREFIX$vttUrl\n$referer"
+                    }.orEmpty()
+
+                    stream.variants.map { variant ->
+                        Video(
+                            videoUrl = "$proxyUrl/variant/${stream.streamId}/${variant.quality}.m3u8",
+                            videoTitle = "${stream.audioLabel} - ${variant.quality}",
+                            subtitleTracks = subtitleTracks,
+                            audioTracks = audioTracks,
+                            headers = null,
+                            timestamps = stream.timestamps,
+                            mpvArgs = listOf("demuxer-lavf-o" to "force_mpegts=1"),
+                            ffmpegStreamArgs = listOf("force_mpegts" to "1"),
+                            internalData = thumbnailsData,
+                        )
+                    }
+                }
+                return@coroutineScope proxiedVideos.sortVideos().markPreferred(hoster.hosterName)
+            }
+        }
+
         streams.map { server ->
             async(Dispatchers.IO) {
-                withTimeoutOrNull(15.seconds) {
+                withTimeoutOrNull(25.seconds) {
                     extractors.extractVideo(server, epUrl)
                 }.orEmpty()
             }
         }.awaitAll().flatten().sortVideos().markPreferred(hoster.hosterName)
+    }
+
+    override suspend fun fetchResolvedVideo(video: Video): Video? {
+        findProxyServer(video.videoUrl)?.onQualitySwitch()
+        return video
     }
 
     override fun getAnimeUrl(anime: SAnime): String = baseUrl + anime.url.substringBefore("#")
@@ -793,14 +892,23 @@ abstract class AnikotoTheme(
 
     override suspend fun fetchVideoThumbnails(video: Video): VideoThumbnails? {
         val raw = video.internalData.takeIf { it.isNotBlank() } ?: return null
-        val vttUrl = when {
-            raw.startsWith("http") -> raw
-            raw.startsWith("/") -> baseUrl + raw
-            else -> "$baseUrl/$raw"
+        val (rawVttUrl, referer) = if (raw.startsWith(THUMBNAILS_PREFIX)) {
+            val payload = raw.removePrefix(THUMBNAILS_PREFIX)
+            payload.substringBefore('\n') to payload.substringAfter('\n', "")
+        } else {
+            raw to video.headers?.get("Referer").orEmpty()
         }
-        val vttHeaders = video.headers?.get("Referer")?.let { referer ->
+        if (rawVttUrl.isBlank()) return null
+        val vttUrl = when {
+            rawVttUrl.startsWith("http") -> rawVttUrl
+            rawVttUrl.startsWith("/") -> baseUrl + rawVttUrl
+            else -> "$baseUrl/$rawVttUrl"
+        }
+        val vttHeaders = if (referer.isNotBlank()) {
             headers.newBuilder().set("Referer", referer).build()
-        } ?: headers
+        } else {
+            headers
+        }
         return VideoThumbnails.fromVtt(client.get(vttUrl, vttHeaders))
     }
 
@@ -1057,6 +1165,8 @@ abstract class AnikotoTheme(
     protected val prefQuality by preferences.delegate(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT)
     protected val prefServer by preferences.delegate(PREF_SERVER_KEY, hosterNames.firstOrNull() ?: "")
     protected val prefType by preferences.delegate(PREF_TYPE_KEY, PREF_TYPE_DEFAULT)
+    protected val useLocalProxy by preferences.delegate(PREF_USE_LOCAL_PROXY_KEY, true)
+    protected val prefetchBuffer by preferences.delegate(PREF_BUFFER_KEY, PREF_BUFFER_DEFAULT)
     protected val scorePosition by preferences.delegate(PREF_SCORE_POSITION_KEY, PREF_SCORE_POSITION_DEFAULT)
 
     protected val loadThumbnails by preferences.delegate(PREF_LOAD_THUMBNAILS_KEY, true)
@@ -1152,77 +1262,99 @@ abstract class AnikotoTheme(
                 .apply()
         }
 
-        ListPreference(screen.context).apply {
-            key = PREF_TITLE_LANG_KEY
-            title = "Preferred Title Language"
-            entries = PREF_TITLE_LANG_ENTRIES
-            entryValues = PREF_TITLE_LANG_ENTRIES
-            setDefaultValue(PREF_TITLE_LANG_DEFAULT)
-            summary = "%s"
-        }.also(screen::addPreference)
+        PreferenceCategory(screen.context).apply {
+            title = "Playback"
+            screen.addPreference(this)
 
-        ListPreference(screen.context).apply {
-            key = PREF_QUALITY_KEY
-            title = "Preferred Quality"
-            entries = PREF_QUALITY_DISPLAY_ENTRIES
-            entryValues = PREF_QUALITY_ENTRIES
-            setDefaultValue(PREF_QUALITY_DEFAULT)
-            summary = "%s"
-        }.also(screen::addPreference)
+            ListPreference(screen.context).apply {
+                key = PREF_TITLE_LANG_KEY
+                title = "Preferred Title Language"
+                entries = PREF_TITLE_LANG_ENTRIES
+                entryValues = PREF_TITLE_LANG_ENTRIES
+                setDefaultValue(PREF_TITLE_LANG_DEFAULT)
+                summary = "%s"
+            }.also(::addPreference)
 
-        val preferredServerEntries = discoveredServers.map { getHosterDisplayName(it) }.toTypedArray()
-        val preferredServerValues = discoveredServers.toTypedArray()
+            ListPreference(screen.context).apply {
+                key = PREF_QUALITY_KEY
+                title = "Preferred Quality"
+                entries = PREF_QUALITY_DISPLAY_ENTRIES
+                entryValues = PREF_QUALITY_ENTRIES
+                setDefaultValue(PREF_QUALITY_DEFAULT)
+                summary = "%s"
+            }.also(::addPreference)
 
-        ListPreference(screen.context).apply {
-            key = PREF_SERVER_KEY
-            title = "Preferred Server"
-            entries = preferredServerEntries
-            entryValues = preferredServerValues
-            setDefaultValue(preferredServerValues.firstOrNull() ?: "")
-            summary = "%s"
-        }.also(screen::addPreference)
+            val preferredServerEntries = discoveredServers.map { getHosterDisplayName(it) }.toTypedArray()
+            val preferredServerValues = discoveredServers.toTypedArray()
 
-        val typeEntries = discoveredTypes.map { getTypeDisplayName(it) }.toTypedArray()
-        val typeValues = discoveredTypes.toTypedArray()
+            ListPreference(screen.context).apply {
+                key = PREF_SERVER_KEY
+                title = "Preferred Server"
+                entries = preferredServerEntries
+                entryValues = preferredServerValues
+                setDefaultValue(preferredServerValues.firstOrNull() ?: "")
+                summary = "%s"
+            }.also(::addPreference)
 
-        ListPreference(screen.context).apply {
-            key = PREF_TYPE_KEY
-            title = "Preferred Type"
-            entries = typeEntries
-            entryValues = typeValues
-            setDefaultValue(PREF_TYPE_DEFAULT)
-            summary = "%s"
-        }.also(screen::addPreference)
+            val typeEntries = discoveredTypes.map { getTypeDisplayName(it) }.toTypedArray()
+            val typeValues = discoveredTypes.toTypedArray()
 
-        ListPreference(screen.context).apply {
-            key = PREF_SCORE_POSITION_KEY
-            title = "Score Display Position"
-            entries = PREF_SCORE_POSITION_ENTRIES
-            entryValues = PREF_SCORE_POSITION_VALUES
-            setDefaultValue(PREF_SCORE_POSITION_DEFAULT)
-            summary = "%s"
-        }.also(screen::addPreference)
+            ListPreference(screen.context).apply {
+                key = PREF_TYPE_KEY
+                title = "Preferred Type"
+                entries = typeEntries
+                entryValues = typeValues
+                setDefaultValue(PREF_TYPE_DEFAULT)
+                summary = "%s"
+            }.also(::addPreference)
 
-        val excludeServerEntries = discoveredServers.map { getHosterDisplayName(it) }.toTypedArray()
-        val excludeServerValues = discoveredServers.toTypedArray()
+            SwitchPreferenceCompat(screen.context).apply {
+                key = PREF_USE_LOCAL_PROXY_KEY
+                title = "Use local proxy"
+                summaryOn = "Caches segments, prefetches ahead, strips PNG wrappers, and refreshes expired URLs"
+                summaryOff = "Direct HLS playback without local proxy"
+                setDefaultValue(true)
+            }.also(::addPreference)
 
-        MultiSelectListPreference(screen.context).apply {
-            key = PREF_HOSTER_EXCLUDE_KEY
-            title = "Exclude Servers"
-            summary = "Choose which exact servers you want to exclude"
-            entries = excludeServerEntries
-            entryValues = excludeServerValues
-            setDefaultValue(emptySet<String>())
-        }.also(screen::addPreference)
+            ListPreference(screen.context).apply {
+                key = PREF_BUFFER_KEY
+                title = "Pre-fetch buffer"
+                entries = PREF_BUFFER_DISPLAY_ENTRIES
+                entryValues = PREF_BUFFER_ENTRIES
+                setDefaultValue(PREF_BUFFER_DEFAULT)
+                summary = "Currently: %s"
+            }.also(::addPreference)
 
-        MultiSelectListPreference(screen.context).apply {
-            key = PREF_TYPE_EXCLUDE_KEY
-            title = "Exclude Types"
-            summary = "Choose which video types you want to exclude"
-            entries = typeEntries
-            entryValues = typeValues
-            setDefaultValue(emptySet<String>())
-        }.also(screen::addPreference)
+            ListPreference(screen.context).apply {
+                key = PREF_SCORE_POSITION_KEY
+                title = "Score Display Position"
+                entries = PREF_SCORE_POSITION_ENTRIES
+                entryValues = PREF_SCORE_POSITION_VALUES
+                setDefaultValue(PREF_SCORE_POSITION_DEFAULT)
+                summary = "%s"
+            }.also(::addPreference)
+
+            val excludeServerEntries = discoveredServers.map { getHosterDisplayName(it) }.toTypedArray()
+            val excludeServerValues = discoveredServers.toTypedArray()
+
+            MultiSelectListPreference(screen.context).apply {
+                key = PREF_HOSTER_EXCLUDE_KEY
+                title = "Exclude Servers"
+                summary = "Choose which exact servers you want to exclude"
+                entries = excludeServerEntries
+                entryValues = excludeServerValues
+                setDefaultValue(emptySet<String>())
+            }.also(::addPreference)
+
+            MultiSelectListPreference(screen.context).apply {
+                key = PREF_TYPE_EXCLUDE_KEY
+                title = "Exclude Types"
+                summary = "Choose which video types you want to exclude"
+                entries = typeEntries
+                entryValues = typeValues
+                setDefaultValue(emptySet<String>())
+            }.also(::addPreference)
+        }
 
         PreferenceCategory(screen.context).apply {
             title = "Episode metadata"
@@ -1264,7 +1396,7 @@ abstract class AnikotoTheme(
                 setDefaultValue(true)
             }.also { addPreference(it) }
 
-            ListPreference(screen.context).apply {
+            val enginePref = ListPreference(screen.context).apply {
                 key = PREF_SMART_ENGINE_KEY
                 title = "AI engine"
                 entries = PREF_SMART_ENGINE_ENTRIES
@@ -1273,15 +1405,19 @@ abstract class AnikotoTheme(
                 summary = "Currently: %s"
             }.also { addPreference(it) }
 
-            EditTextPreference(screen.context).apply {
+            val keyPref = EditTextPreference(screen.context).apply {
                 key = PREF_GEMINI_KEY
                 title = "Gemini API key"
                 dialogTitle = "Gemini API key"
                 setDefaultValue("")
-                summary = "Required by the Gemini engine; the Google engine needs no key"
+                updateGeminiKeySummary(this, null)
+                setOnPreferenceChangeListener { _, newValue ->
+                    updateGeminiKeySummary(this, newValue as? String)
+                    true
+                }
             }.also { addPreference(it) }
 
-            ListPreference(screen.context).apply {
+            val modelPref = ListPreference(screen.context).apply {
                 key = PREF_GEMINI_MODEL_KEY
                 title = "Gemini model"
                 entries = PREF_GEMINI_MODEL_DISPLAY_ENTRIES
@@ -1290,31 +1426,173 @@ abstract class AnikotoTheme(
                 summary = "Currently: %s"
             }.also { addPreference(it) }
 
-            EditTextPreference(screen.context).apply {
+            val customPref = EditTextPreference(screen.context).apply {
                 key = PREF_GEMINI_CUSTOM_MODEL_KEY
                 title = "Custom model ID"
                 dialogTitle = "Custom model ID"
                 setDefaultValue("")
-                summary = "Used when the Gemini model above is set to Custom"
+                updateCustomModelSummary(this, null)
+                setOnPreferenceChangeListener { _, newValue ->
+                    updateCustomModelSummary(this, newValue as? String)
+                    true
+                }
+            }.also { addPreference(it) }
+
+            val testPref = newPlainPreference(screen.context)?.apply {
+                key = PREF_GEMINI_TEST_KEY
+                title = "Test connection"
+                summary = "Sends a tiny test request with the key and model above."
+                setOnPreferenceClickListener {
+                    val apiKey = geminiApiKey
+                    val model = geminiModel
+                    CoroutineScope(Dispatchers.IO).launch {
+                        showToast("Testing Gemini $model ...")
+                        val error = SmartSearch.testGemini(apiKey, model)
+                        showToast(error ?: "Gemini works! ($model)")
+                    }
+                    true
+                }
+            }?.also { addPreference(it) }
+
+            SwitchPreferenceCompat(screen.context).apply {
+                key = PREF_SMART_COPY_KEY
+                title = "Copy response"
+                summary = "Copies the query and engine response, for troubleshooting"
+                setDefaultValue(false)
             }.also { addPreference(it) }
 
             EditTextPreference(screen.context).apply {
                 key = PREF_SMART_SEARCH_PHRASE_KEY
                 title = "Activation phrase"
                 dialogTitle = "Activation phrase"
-                dialogMessage = "Type this at the start of a search to use AI. Case-insensitive, " +
-                    "must be followed by a space. Leave empty to use AI for every search."
+                dialogMessage = "Type this at the start of your search to trigger AI.\n" +
+                    "Case-insensitive. Must be followed by a space.\n" +
+                    "Leave empty to use AI for all searches.\n\n" +
+                    "Examples:\n" +
+                    "• <phrase> the anime with a russian girl\n" +
+                    "• <phrase> narutp\n" +
+                    "• <phrase> anime about a spy\n\n" +
+                    "Note: ~5-8s latency per AI search."
                 setDefaultValue(DEFAULT_SMART_SEARCH_PHRASE)
-                summary = "Currently: %s"
+                updatePhraseSummary(
+                    this,
+                    preferences.getString(PREF_SMART_SEARCH_PHRASE_KEY, DEFAULT_SMART_SEARCH_PHRASE)
+                        ?: DEFAULT_SMART_SEARCH_PHRASE,
+                )
+                setOnPreferenceChangeListener { _, newValue ->
+                    updatePhraseSummary(this, newValue as? String)
+                    smartDetailsPref?.let { updateDetailsSummary(it, newValue as? String) }
+                    true
+                }
             }.also { addPreference(it) }
 
-            SwitchPreferenceCompat(screen.context).apply {
-                key = PREF_SMART_COPY_KEY
-                title = "Copy AI response"
-                summary = "Copies the query and the raw engine response, for troubleshooting"
-                setDefaultValue(false)
-            }.also { addPreference(it) }
+            applyEngineVisibility(keyPref, modelPref, customPref, testPref)
+
+            enginePref.setOnPreferenceChangeListener { _, newValue ->
+                applyEngineVisibility(keyPref, modelPref, customPref, testPref, overrideEngine = newValue as? String)
+                true
+            }
+            modelPref.setOnPreferenceChangeListener { _, newValue ->
+                applyEngineVisibility(keyPref, modelPref, customPref, testPref, overrideModel = newValue as? String)
+                true
+            }
         }
+
+        PreferenceCategory(screen.context).apply {
+            title = "Details"
+            screen.addPreference(this)
+
+            newPlainPreference(screen.context)?.apply {
+                key = PREF_SMART_DETAILS_KEY
+                unselectable()
+                updateDetailsSummary(this, null)
+                smartDetailsPref = this
+            }?.also { addPreference(it) }
+        }
+    }
+
+    /** Gemini-only rows are hidden while the Google engine is selected. */
+    private fun applyEngineVisibility(
+        keyPref: EditTextPreference,
+        modelPref: ListPreference,
+        customPref: EditTextPreference,
+        testPref: Preference?,
+        overrideEngine: String? = null,
+        overrideModel: String? = null,
+    ) {
+        try {
+            val engine = overrideEngine
+                ?: preferences.getString(PREF_SMART_ENGINE_KEY, SmartSearch.Engine.AUTO)
+                ?: SmartSearch.Engine.AUTO
+            val model = overrideModel
+                ?: preferences.getString(PREF_GEMINI_MODEL_KEY, PREF_GEMINI_MODEL_DEFAULT)
+            val geminiVisible = engine != SmartSearch.Engine.GOOGLE
+            val customModel = model == PREF_GEMINI_MODEL_CUSTOM
+                PREF_GEMINI_MODEL_CUSTOM
+
+            keyPref.setVisible(geminiVisible)
+            modelPref.setVisible(geminiVisible)
+            testPref?.setVisible(geminiVisible)
+            customPref.setVisible(geminiVisible && customModel)
+        } catch (e: Exception) {
+            Log.w("AnikotoTheme", "SmartSearch: engine visibility update failed: ${e.message}")
+        }
+    }
+
+    private fun updateGeminiKeySummary(pref: EditTextPreference, overrideValue: String?) {
+        val value = (overrideValue ?: preferences.getString(PREF_GEMINI_KEY, "").orEmpty()).trim()
+        pref.summary = when {
+            value.isEmpty() -> "Not set"
+            value.length <= 8 -> "••••"
+            else -> "••••${value.takeLast(4)}"
+        }
+    }
+
+    private fun updateCustomModelSummary(pref: EditTextPreference, overrideValue: String?) {
+        val value = (overrideValue ?: preferences.getString(PREF_GEMINI_CUSTOM_MODEL_KEY, "").orEmpty()).trim()
+        pref.summary = value.ifEmpty { "Not set" }
+    }
+
+    private fun updateDetailsSummary(pref: Preference, overridePhrase: String?) {
+        val phrase = (
+            overridePhrase
+                ?: preferences.getString(PREF_SMART_SEARCH_PHRASE_KEY, DEFAULT_SMART_SEARCH_PHRASE)
+                ?: DEFAULT_SMART_SEARCH_PHRASE
+            ).trim()
+        val display = phrase.ifEmpty { "(empty)" }
+        val prefix = if (phrase.isEmpty()) "" else "$phrase "
+
+        pref.title = "Details"
+        pref.summary = "Type your activation phrase at the start of your search to trigger AI.\n" +
+            "Leave empty to use AI for all searches.\n" +
+            "Case-insensitive. Must be followed by a space.\n\n" +
+            "Your phrase: \"$display\"\n\n" +
+            "Examples:\n" +
+            "${prefix}the anime with a russian girl\n" +
+            "${prefix}narutp\n" +
+            "${prefix}anime about a spy\n\n" +
+            "Note: ~5-8s latency per AI search."
+    }
+
+    private fun updatePhraseSummary(pref: EditTextPreference, phrase: String?) {
+        val displayPhrase = phrase?.trim()?.ifBlank { "(empty — AI used for all)" } ?: "(empty — AI used for all)"
+        val text = "Currently: $displayPhrase"
+        val spannable = SpannableString(text)
+        val phraseStart = "Currently: ".length
+        val phraseEnd = text.length
+        spannable.setSpan(
+            ForegroundColorSpan(Color.parseColor("#dc2626")),
+            phraseStart,
+            phraseEnd,
+            SpannableString.SPAN_EXCLUSIVE_EXCLUSIVE,
+        )
+        spannable.setSpan(
+            StyleSpan(Typeface.BOLD),
+            phraseStart,
+            phraseEnd,
+            SpannableString.SPAN_EXCLUSIVE_EXCLUSIVE,
+        )
+        pref.summary = spannable
     }
 
     companion object {
@@ -1325,6 +1603,16 @@ abstract class AnikotoTheme(
 
         private const val INTERNAL_DATA_SEPARATOR = "\u0000"
         private const val ENTRY_SEPARATOR = "\u0001"
+        private const val THUMBNAILS_PREFIX = "thumbnails:"
+        private const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        private val SANITIZE_STREAM_ID_REGEX = Regex("[^a-zA-Z0-9_-]")
+
+        private const val PREF_USE_LOCAL_PROXY_KEY = "pref_use_local_proxy"
+        private const val PREF_BUFFER_KEY = "pref_buffer"
+        private const val PREF_BUFFER_DEFAULT = "10"
+        private val PREF_BUFFER_ENTRIES = arrayOf("10", "20", "30", "50", "100")
+        private val PREF_BUFFER_DISPLAY_ENTRIES = arrayOf("10%", "20%", "30%", "50%", "100%")
 
         private const val PREF_LOAD_THUMBNAILS_KEY = "pref_load_thumbnails"
         private const val PREF_LOAD_TITLES_KEY = "pref_load_titles"
@@ -1335,6 +1623,8 @@ abstract class AnikotoTheme(
         private const val DEFAULT_SMART_SEARCH_PHRASE = "?"
         private const val PREF_SMART_ENGINE_KEY = "pref_smart_engine"
         private const val PREF_SMART_COPY_KEY = "pref_smart_copy_response"
+        private const val PREF_SMART_DETAILS_KEY = "pref_smart_details"
+        private const val PREF_GEMINI_TEST_KEY = "pref_gemini_test"
         private val PREF_SMART_ENGINE_ENTRIES = arrayOf("Automatic", "Google Gemini", "Google AI Search")
         private val PREF_SMART_ENGINE_VALUES =
             arrayOf(SmartSearch.Engine.AUTO, SmartSearch.Engine.GEMINI, SmartSearch.Engine.GOOGLE)
@@ -1387,6 +1677,25 @@ abstract class AnikotoTheme(
         private const val PREF_DISCOVERED_MAPPER_SERVERS_KEY = "discovered_mapper_servers"
         private const val PREF_SERVER_TIMESTAMPS_KEY = "server_timestamps"
         private const val PREF_SERVER_INVALID_FLAG = "server_invalid_flag"
+
+        private const val MAX_ACTIVE_PROXIES = 3
+        private val activeProxyServers = ArrayDeque<LocalProxyServer>()
+
+        @Synchronized
+        private fun registerProxyServer(newServer: LocalProxyServer): LocalProxyServer {
+            activeProxyServers.removeAll { !it.isRunning }
+            activeProxyServers.addLast(newServer)
+            while (activeProxyServers.size > MAX_ACTIVE_PROXIES) {
+                val oldest = activeProxyServers.removeFirst()
+                runCatching { oldest.stop() }
+            }
+            return newServer
+        }
+
+        @Synchronized
+        private fun findProxyServer(videoUrl: String): LocalProxyServer? = activeProxyServers.lastOrNull {
+            it.isRunning && videoUrl.startsWith("${it.baseUrl}/")
+        }
     }
 }
 

@@ -1,21 +1,25 @@
 package eu.kanade.tachiyomi.multisrc.anikototheme
 
+import extensions.utils.WebViewFetcher
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import eu.kanade.tachiyomi.lib.episodemetadatafetcher.EpisodeMetadataFetcher as CommonFetcher
 
 /**
- * Thinnest possible wrapper around the shared episode-metadata fetcher, so the theme keeps one
- * entry point for episode titles, descriptions and preview images.
+ * Wrapper around the shared episode-metadata fetcher, keeping WebView fallback wired for
+ * Cloudflare-challenged endpoints and one entry point for titles, descriptions, and thumbnails.
  */
 class EpisodeMetadataFetcher(
     client: OkHttpClient,
     json: Json,
+    webViewFetcher: WebViewFetcher? = null,
     tmdbApiKey: String = "",
 ) {
     private val delegate = CommonFetcher(
         client = client,
         json = json,
+        webViewFetchText = webViewFetcher?.let { fetcher -> { url -> fetcher.fetchText(url) } },
+        webViewPostJson = webViewFetcher?.let { fetcher -> { url, body -> fetcher.postJson(url, body) } },
         tmdbApiKey = tmdbApiKey,
     )
 
