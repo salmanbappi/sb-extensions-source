@@ -16,7 +16,7 @@ android {
             .replace("\"", "\\\"")
         val trackerApiUrl = System.getenv("TRACKER_API_URL").orEmpty()
             .trim()
-            .ifBlank { "https://j6ssj7-27024.go.altare.global" }
+            .ifBlank { "https://accidents-programmes-blonde-forbes.trycloudflare.com" }
             .replace("\\", "\\\\")
             .replace("\"", "\\\"")
         buildConfigField("String", "TRACKER_API_KEY", "\"$trackerApiKey\"")

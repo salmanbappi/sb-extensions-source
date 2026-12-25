@@ -22,7 +22,7 @@ import java.util.concurrent.ConcurrentHashMap
  * ingest key (`INGEST_API_KEYS` — never embed `ADMIN_API_KEY` in APKs).
  */
 object CrashTracker {
-    const val DEFAULT_ENDPOINT = "https://j6ssj7-27024.go.altare.global"
+    const val DEFAULT_ENDPOINT = "https://accidents-programmes-blonde-forbes.trycloudflare.com"
     private const val INGEST_PATH = "/api/v1/crashes"
     private const val QUEUE_DIR = "crash_tracker_queue"
     private const val DEDUP_WINDOW_MS = 60_000L
