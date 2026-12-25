@@ -48,9 +48,11 @@ internal object HlsPlaylistParser {
                 line.startsWith("#EXTINF:") -> {
                     pendingDuration = line.substringAfter("#EXTINF:").substringBefore(",").trim().toDoubleOrNull() ?: 0.0
                 }
+
                 line.startsWith("#EXT-X-BYTERANGE:") -> {
                     pendingByteRange = line.substringAfter("#EXT-X-BYTERANGE:").trim()
                 }
+
                 !line.startsWith("#") && pendingDuration != null -> {
                     val fullUrl = resolveUrl(variantUrl, line)
                     result.add(LocalProxyServer.SegmentInfo(fullUrl, pendingDuration, pendingByteRange))
@@ -84,6 +86,7 @@ internal object HlsPlaylistParser {
                 line.startsWith("#EXT-X-STREAM-INF:") -> {
                     pendingAttrs = parseAttributes(line.substringAfter("#EXT-X-STREAM-INF:"))
                 }
+
                 !line.startsWith("#") && pendingAttrs != null -> {
                     val attrs = pendingAttrs
                     pendingAttrs = null

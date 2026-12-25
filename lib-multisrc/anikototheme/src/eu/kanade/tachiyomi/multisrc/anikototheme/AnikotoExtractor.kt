@@ -566,8 +566,8 @@ class AnikotoExtractor(
                     }
                 }
             }.awaitAll().filterNotNull()
-            .sortedByDescending { it.bandwidth }
-            .distinctBy { it.quality }
+                .sortedByDescending { it.bandwidth }
+                .distinctBy { it.quality }
         }
 
         val audioDataList = parsedAudio.map { ar ->

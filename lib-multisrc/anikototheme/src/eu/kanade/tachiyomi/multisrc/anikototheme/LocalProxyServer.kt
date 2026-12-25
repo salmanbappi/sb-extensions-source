@@ -334,16 +334,19 @@ class LocalProxyServer(
             parts.size >= 3 && parts[0] == "variant" -> {
                 serveVariantPlaylist(parts[1], parts[2].removeSuffix(".m3u8"), output)
             }
+
             parts.size >= 4 && parts[0] == "seg" -> {
                 val index = parts[3].toIntOrNull()
                     ?: return sendError(output, 400, "Bad segment index")
                 serveSegment(parts[1], parts[2], index, output)
             }
+
             parts.size >= 3 && parts[0] == "audio" -> {
                 val audioIdx = parts[2].removeSuffix(".m3u8").toIntOrNull()
                     ?: return sendError(output, 400, "Bad audio index")
                 serveAudioPlaylist(parts[1], audioIdx, output)
             }
+
             parts.size >= 4 && parts[0] == "aseg" -> {
                 val audioIdx = parts[2].toIntOrNull()
                     ?: return sendError(output, 400, "Bad audio index")
@@ -351,11 +354,13 @@ class LocalProxyServer(
                     ?: return sendError(output, 400, "Bad segment index")
                 serveAudioSegment(parts[1], audioIdx, segIdx, output)
             }
+
             parts.size >= 3 && parts[0] == "sub" -> {
                 val subIndex = parts[2].toIntOrNull()
                     ?: return sendError(output, 400, "Bad subtitle index")
                 serveSubtitle(parts[1], subIndex, output)
             }
+
             else -> sendError(output, 404, "Not Found: $path")
         }
     }
@@ -461,10 +466,12 @@ class LocalProxyServer(
                 sendBytes(output, "video/MP2T", cached.data)
                 Unit
             }
+
             cached.file != null && cached.file.exists() -> {
                 sendFile(output, "video/MP2T", cached.file)
                 Unit
             }
+
             else -> null
         }
     }
@@ -937,6 +944,7 @@ class LocalProxyServer(
         val contentType = when {
             sub.url.substringBefore('?').endsWith(".ass", ignoreCase = true) ||
                 sub.url.substringBefore('?').endsWith(".ssa", ignoreCase = true) -> "text/x-ssa"
+
             else -> "text/vtt"
         }
 

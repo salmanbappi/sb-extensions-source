@@ -1528,7 +1528,7 @@ abstract class AnikotoTheme(
                 ?: preferences.getString(PREF_GEMINI_MODEL_KEY, PREF_GEMINI_MODEL_DEFAULT)
             val geminiVisible = engine != SmartSearch.Engine.GOOGLE
             val customModel = model == PREF_GEMINI_MODEL_CUSTOM
-                PREF_GEMINI_MODEL_CUSTOM
+            PREF_GEMINI_MODEL_CUSTOM
 
             keyPref.setVisible(geminiVisible)
             modelPref.setVisible(geminiVisible)
