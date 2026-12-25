@@ -257,17 +257,17 @@ abstract class Flixer :
         val hosters = mutableListOf<Hoster>()
 
         val vidrockHeaders = headers.newBuilder()
-            .set("Referer", "https://vidrock.ru/")
-            .set("Origin", "https://vidrock.ru")
+            .set("Referer", "https://vidrock.net/")
+            .set("Origin", "https://vidrock.net")
             .build()
 
         try {
-            val serverMap = client.newCall(GET("https://vidrock.ru/api/$path", vidrockHeaders)).execute().use { apiRes ->
+            val serverMap = client.newCall(GET("https://vidrock.net/api/$path", vidrockHeaders)).execute().use { apiRes ->
                 apiRes.parseAs<Map<String, VidrockServerDto?>>(json)
             }
 
             serverMap.forEach { (serverName, dto) ->
-                if (dto?.url != null) {
+                if (!dto?.url.isNullOrBlank()) {
                     val label = when (serverName) {
                         "Nova" -> "Server 1 (Nova)"
                         "Luna" -> "Server 2 (Luna)"
@@ -356,7 +356,7 @@ abstract class Flixer :
             // 2. Fetch Subtitles from SubVdrk
             try {
                 val subPath = if (isMovie) "movie/$id" else "tv/$id/$season/$ep"
-                val subReq = GET("https://sub.vdrk.site/v2/$subPath", headers.newBuilder().set("Referer", "https://vidrock.ru/").build())
+                val subReq = GET("https://sub.vdrk.site/v2/$subPath", headers.newBuilder().set("Referer", "https://vidrock.net/").build())
                 val subList = client.newCall(subReq).execute().use { it.parseAs<List<SubtitleDto>>(json) }
                 subList.forEach { sub ->
                     val subUrl = sub.file ?: sub.url
@@ -378,20 +378,32 @@ abstract class Flixer :
                 val vPath = parts.getOrNull(1) ?: ""
 
                 val vidrockHeaders = headers.newBuilder()
-                    .set("Referer", "https://vidrock.ru/")
-                    .set("Origin", "https://vidrock.ru")
+                    .set("Referer", "https://vidrock.net/")
+                    .set("Origin", "https://vidrock.net")
                     .build()
 
                 try {
-                    val serverMap = client.newCall(GET("https://vidrock.ru/api/$vPath", vidrockHeaders)).execute().use {
+                    val serverMap = client.newCall(GET("https://vidrock.net/api/$vPath", vidrockHeaders)).execute().use {
                         it.parseAs<Map<String, VidrockServerDto?>>(json)
                     }
-                    val serverDto = serverMap[targetServer] ?: serverMap.values.filterNotNull().firstOrNull()
+                    val encryptedUrl = serverMap[targetServer]?.url?.takeIf { it.isNotBlank() }
+                        ?: serverMap.values.firstNotNullOfOrNull { it?.url?.takeIf(String::isNotBlank) }
 
-                    if (serverDto?.url != null) {
-                        val streamUrl = decryptVidrock(serverDto.url)
+                    if (encryptedUrl != null) {
+                        val streamUrl = decryptVidrock(encryptedUrl)
                         if (streamUrl.isNotBlank()) {
-                            if (targetServer.equals("Astra", ignoreCase = true)) {
+                            if (streamUrl.contains(".m3u8", ignoreCase = true)) {
+                                videoList.addAll(
+                                    playlistUtils.extractFromHls(
+                                        playlistUrl = streamUrl,
+                                        referer = "https://vidrock.net/",
+                                        masterHeaders = vidrockHeaders,
+                                        videoHeaders = vidrockHeaders,
+                                        videoNameGen = { q -> q },
+                                        subtitleList = subTracks,
+                                    ),
+                                )
+                            } else if (targetServer.equals("Astra", ignoreCase = true)) {
                                 // Direct MP4 playlist json
                                 val astraItems = client.newCall(GET(streamUrl, vidrockHeaders)).execute().use {
                                     it.parseAs<List<AstraItemDto>>(json)
@@ -409,17 +421,6 @@ abstract class Flixer :
                                         )
                                     }
                                 }
-                            } else if (streamUrl.contains(".m3u8", ignoreCase = true)) {
-                                videoList.addAll(
-                                    playlistUtils.extractFromHls(
-                                        playlistUrl = streamUrl,
-                                        referer = "https://vidrock.ru/",
-                                        masterHeaders = vidrockHeaders,
-                                        videoHeaders = vidrockHeaders,
-                                        videoNameGen = { q -> q },
-                                        subtitleList = subTracks,
-                                    ),
-                                )
                             } else {
                                 videoList.add(
                                     Video(

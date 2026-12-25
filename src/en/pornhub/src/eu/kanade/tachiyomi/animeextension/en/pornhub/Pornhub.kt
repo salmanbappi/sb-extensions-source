@@ -289,14 +289,18 @@ abstract class Pornhub :
                     // Do NOT add 'c' here because /video/search returns 404 if 'c' is passed
                 }.build()
             } else {
-                val baseCatalog = when (filterData.orientation) {
-                    "gay" -> "$baseUrl/gay/video"
-                    "transgender" -> "$baseUrl/transgender"
+                val isCategoryPath = CATEGORY_PATH_REGEX.matches(filterData.categoryId)
+                val baseCatalog = when {
+                    isCategoryPath && filterData.orientation.isBlank() -> "$baseUrl${filterData.categoryId}"
+                    filterData.orientation == "gay" -> "$baseUrl/gay/video"
+                    filterData.orientation == "transgender" -> "$baseUrl/transgender"
                     else -> "$baseUrl/video"
                 }
                 baseCatalog.toHttpUrl().newBuilder().apply {
                     addQueryParameter("page", page.toString())
-                    if (filterData.categoryId.isNotBlank() && filterData.categoryId.all { it.isDigit() }) addQueryParameter("c", filterData.categoryId)
+                    if (!isCategoryPath && filterData.categoryId.isNotBlank() && filterData.categoryId.all { it.isDigit() }) {
+                        addQueryParameter("c", filterData.categoryId)
+                    }
                     if (filterData.sort.isNotBlank()) addQueryParameter("o", filterData.sort)
                     if (filterData.production in setOf("professional", "homemade")) {
                         addQueryParameter("p", filterData.production)
@@ -704,14 +708,21 @@ abstract class Pornhub :
                 val document = response.asJsoup()
                 val categoryElements = document.select("ul#categoriesWorldMenu li a, ul#categoriesListSection li a, div.category-wrapper a")
 
-                val parsedList = mutableListOf<Pair<String, String>>()
+                val parsedList = mutableListOf<Pair<String, String>>("All Categories" to "")
                 for (element in categoryElements) {
                     val name = element.text().trim()
-                    val href = element.attr("href")
-                    val id = href.toHttpUrlOrNull()?.queryParameter("c")
+                    val href = element.attr("href").trim()
+                    val path = href.substringBefore('?').trimEnd('/')
+                    val numericId = href.toHttpUrlOrNull()?.queryParameter("c")
                         ?: href.substringAfter("c=", "").substringBefore('&')
 
-                    if (name.isNotEmpty() && id.isNotEmpty() && id.all { it.isDigit() } && parsedList.none { it.second == id }) {
+                    val id = when {
+                        numericId.isNotEmpty() && numericId.all { it.isDigit() } -> numericId
+                        CATEGORY_PATH_REGEX.matches(path) -> path
+                        else -> ""
+                    }
+
+                    if (name.isNotEmpty() && id.isNotEmpty() && parsedList.none { it.second == id }) {
                         parsedList.add(name to id)
                     }
                 }
@@ -776,7 +787,8 @@ abstract class Pornhub :
         private const val PREF_QUALITY_KEY = "preferred_video_quality"
         private const val PREF_QUALITY_DEFAULT = "1080"
 
-        private const val PREF_CATEGORIES_CACHE_KEY = "cached_categories_v2"
+        private const val PREF_CATEGORIES_CACHE_KEY = "cached_categories_v3"
+        private val CATEGORY_PATH_REGEX = Regex("^/categories/[a-z0-9-]+$")
 
         private val FLASHVARS_REGEX = Regex(
             """var\s+flashvars_\d+\s*=\s*(\{.*?\});""",
