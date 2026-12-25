@@ -10,6 +10,7 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.lib.playlistutils.parseHlsMasterPlaylist
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import eu.kanade.tachiyomi.network.awaitSuccess
@@ -227,6 +228,7 @@ abstract class Anv :
         // Group Sub & Dub together under ONE Hoster folder per server name.
         // Inside each Hoster, videoTitle shows only variant + quality (no server name).
         val prefAudio = (preferences.getString(PREF_AUDIO_KEY, PREF_AUDIO_DEFAULT) ?: PREF_AUDIO_DEFAULT).lowercase()
+        val prefAudioLang = preferences.getString(PREF_AUDIO_LANG_KEY, PREF_AUDIO_LANG_DEFAULT) ?: PREF_AUDIO_LANG_DEFAULT
         val prefServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT) ?: PREF_SERVER_DEFAULT
         val prefQuality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT) ?: PREF_QUALITY_DEFAULT
         val excludedServers = preferences.getStringSet(PREF_EXCLUDE_SERVERS_KEY, emptySet()).orEmpty()
@@ -259,6 +261,8 @@ abstract class Anv :
                     variantLabel = variantLabel,
                     videoHeaders = videoHeaders,
                     tracks = tracks,
+                    preferredAudio = prefAudio,
+                    preferredAudioLang = prefAudioLang,
                     onError = { err -> errors.add("$variantLabel/$serverName: $err") },
                 )
                 if (extracted.isEmpty()) return@forEach
@@ -295,6 +299,8 @@ abstract class Anv :
         variantLabel: String,
         videoHeaders: Headers,
         tracks: List<Track>,
+        preferredAudio: String,
+        preferredAudioLang: String,
         onError: (String) -> Unit,
     ): List<Video> {
         return try {
@@ -311,9 +317,8 @@ abstract class Anv :
                 return emptyList()
             }
 
-            // If this is already a media playlist, return it directly
-            if (!body.contains("#EXT-X-STREAM-INF")) {
-                return listOf(
+            val variants = parseHlsMasterPlaylist(streamUrl, body)
+                ?: return listOf(
                     Video(
                         videoUrl = streamUrl,
                         videoTitle = variantLabel,
@@ -321,39 +326,36 @@ abstract class Anv :
                         subtitleTracks = tracks,
                     ),
                 )
+
+            val targetAudioName = if (preferredAudioLang != PREF_AUDIO_LANG_DEFAULT) {
+                preferredAudioLang
+            } else if (preferredAudio == "dub") {
+                "English"
+            } else {
+                "Japanese"
             }
 
-            val lines = body.lines()
-            val videos = mutableListOf<Video>()
-            var i = 0
-            while (i < lines.size) {
-                val line = lines[i].trim()
-                if (line.startsWith("#EXT-X-STREAM-INF")) {
-                    val res = RESOLUTION_REGEX.find(line)?.groupValues?.get(1)
-                    val quality = res?.let { "${it.substringAfter("x")}p" } ?: "Auto"
-                    var j = i + 1
-                    while (j < lines.size && (lines[j].isBlank() || lines[j].trim().startsWith("#"))) {
-                        j++
+            val videos = variants.map { variant ->
+                val res = variant.attributes["RESOLUTION"]
+                val quality = res?.substringAfter('x', missingDelimiterValue = "")
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { "${it}p" }
+                    ?: "Auto"
+                val orderedAudio = if (variant.audioTracks.isEmpty()) {
+                    emptyList()
+                } else {
+                    val (matched, rest) = variant.audioTracks.partition {
+                        it.lang.equals(targetAudioName, ignoreCase = true)
                     }
-                    if (j < lines.size) {
-                        val rawUrl = lines[j].trim()
-                        val mediaUrl = when {
-                            rawUrl.startsWith("http") -> rawUrl
-                            rawUrl.startsWith("/") -> "$baseUrl$rawUrl"
-                            else -> streamUrl.substringBeforeLast("/") + "/$rawUrl"
-                        }
-                        videos.add(
-                            Video(
-                                videoUrl = mediaUrl,
-                                videoTitle = "$variantLabel - $quality",
-                                headers = videoHeaders,
-                                subtitleTracks = tracks,
-                            ),
-                        )
-                    }
-                    i = j
+                    matched + rest
                 }
-                i++
+                Video(
+                    videoUrl = variant.url,
+                    videoTitle = "$variantLabel - $quality",
+                    headers = videoHeaders,
+                    subtitleTracks = tracks + variant.subtitleTracks,
+                    audioTracks = orderedAudio,
+                )
             }
 
             videos.ifEmpty {
@@ -382,6 +384,15 @@ abstract class Anv :
             summary = "%s",
             entries = listOf("Sub", "Dub"),
             entryValues = listOf("sub", "dub"),
+        )
+
+        screen.addListPreference(
+            key = PREF_AUDIO_LANG_KEY,
+            title = "Preferred audio language",
+            default = PREF_AUDIO_LANG_DEFAULT,
+            summary = "%s",
+            entries = listOf("Auto (follow Sub/Dub)") + AUDIO_LANGUAGES,
+            entryValues = listOf(PREF_AUDIO_LANG_DEFAULT) + AUDIO_LANGUAGES,
         )
 
         screen.addListPreference(
@@ -423,11 +434,28 @@ abstract class Anv :
 
     companion object {
         private const val PER_PAGE = 24
-        private val RESOLUTION_REGEX = Regex("""RESOLUTION=(\d+x\d+)""")
         private val QUALITY_NUMBER_REGEX = Regex("""(\d+)p""")
 
         private const val PREF_AUDIO_KEY = "pref_audio"
         private const val PREF_AUDIO_DEFAULT = "sub"
+
+        private const val PREF_AUDIO_LANG_KEY = "pref_audio_lang"
+        private const val PREF_AUDIO_LANG_DEFAULT = "auto"
+
+        private val AUDIO_LANGUAGES = listOf(
+            "Japanese",
+            "English",
+            "French",
+            "German",
+            "Hindi",
+            "Italian",
+            "Polish",
+            "Portuguese",
+            "Spanish",
+            "Tamil",
+            "Telugu",
+            "Thai",
+        )
 
         private const val PREF_SERVER_KEY = "pref_server"
         private const val PREF_SERVER_DEFAULT = "Orange"
