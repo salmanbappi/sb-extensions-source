@@ -296,11 +296,22 @@ abstract class Hianimes :
         val decrypted = runCatching { decodeZokoPayload(encrypted) }.getOrNull() ?: return@withContext emptyList()
         val source = json.parseToJsonElement(decrypted).jsonObject.string("src")
         if (!source.startsWith("https://") && !source.startsWith("http://")) return@withContext emptyList()
-        playlistUtils.extractFromHls(
+        // Strip Origin: hls.dramahot.top returns 404 {"error":"upstream"} for Origin: zokoanime.video
+        // and 403 for Origin: hianimes.se, while Referer-only returns 200. Route through M3U8 proxy
+        // because segments use disguised .ts.jpg URLs with image/jpeg content-type.
+        val streamHeaders = headers.newBuilder()
+            .removeAll("Origin")
+            .set("Referer", embedUrl)
+            .set("Accept", "*/*")
+            .build()
+        val videos = playlistUtils.extractFromHls(
             playlistUrl = source,
             referer = embedUrl,
+            masterHeaders = streamHeaders,
+            videoHeaders = streamHeaders,
             videoNameGen = { quality -> "$quality [$audio]" },
         )
+        m3u8Integration.processVideoList(videos)
     }
 
     private suspend fun megaPlayVideos(embedUrl: String, audio: String): List<Video> = withContext(Dispatchers.IO) {
