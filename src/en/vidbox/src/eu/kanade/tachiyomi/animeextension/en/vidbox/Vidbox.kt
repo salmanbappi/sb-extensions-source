@@ -59,8 +59,8 @@ abstract class Vidbox :
     private val universalExtractor by lazy { UniversalExtractor(client) }
     private val vidrockHeaders: Headers by lazy {
         super.headersBuilder()
-            .set("Referer", "https://vidrock.ru/")
-            .set("Origin", "https://vidrock.ru")
+            .set("Referer", "https://vidrock.net/")
+            .set("Origin", "https://vidrock.net")
             .build()
     }
 
@@ -278,7 +278,7 @@ abstract class Vidbox :
 
         // 2. Query active dynamic servers
         try {
-            val apiRes = client.newCall(GET("https://vidrock.ru/api/$path", vidrockHeaders)).execute()
+            val apiRes = client.newCall(GET("https://vidrock.net/api/$path", vidrockHeaders)).execute()
             val serverMap = apiRes.parseAs<Map<String, VidrockServerDto?>>(json)
 
             serverMap.forEach { (serverName, dto) ->
@@ -330,7 +330,10 @@ abstract class Vidbox :
         val rawUrl = hoster.hosterUrl
         val subTracks = mutableListOf<Track>()
 
-        val path = rawUrl.substringAfter(":")
+        val path = when {
+            rawUrl.startsWith("vidrock:") -> rawUrl.removePrefix("vidrock:").substringAfter(":")
+            else -> rawUrl.substringAfter(":")
+        }
         val isMovie = path.startsWith("movie") || rawUrl.endsWith(":movie")
         val id = when {
             path.startsWith("movie/") -> path.substringAfter("movie/").substringBefore("?")
@@ -360,7 +363,7 @@ abstract class Vidbox :
         // 1. Multi-Language Subtitles Extraction
         if (id.isNotBlank()) {
             val subHeaders = super.headersBuilder()
-                .set("Referer", "https://vidrock.ru/")
+                .set("Referer", "https://vidrock.net/")
                 .build()
 
             try {
@@ -484,7 +487,7 @@ abstract class Vidbox :
 
     private suspend fun extractAllVidrock(vPath: String, subTracks: List<Track>): List<Video> = coroutineScope {
         val serverMap: Map<String, VidrockServerDto?> = try {
-            val apiRes = client.newCall(GET("https://vidrock.ru/api/$vPath", vidrockHeaders)).execute()
+            val apiRes = client.newCall(GET("https://vidrock.net/api/$vPath", vidrockHeaders)).execute()
             apiRes.parseAs<Map<String, VidrockServerDto?>>(json)
         } catch (_: Exception) {
             emptyMap()
@@ -520,7 +523,7 @@ abstract class Vidbox :
                     } else if (streamUrl.contains(".m3u8", ignoreCase = true)) {
                         playlistUtils.extractFromHls(
                             playlistUrl = streamUrl,
-                            referer = "https://vidrock.ru/",
+                            referer = "https://vidrock.net/",
                             masterHeaders = vidrockHeaders,
                             videoHeaders = vidrockHeaders,
                             videoNameGen = { q -> "$prefix$q" },
@@ -545,7 +548,7 @@ abstract class Vidbox :
 
     private fun extractSingleVidrock(serverName: String, vPath: String, subTracks: List<Track>): List<Video> {
         return try {
-            val apiRes = client.newCall(GET("https://vidrock.ru/api/$vPath", vidrockHeaders)).execute()
+            val apiRes = client.newCall(GET("https://vidrock.net/api/$vPath", vidrockHeaders)).execute()
             val serverMap = apiRes.parseAs<Map<String, VidrockServerDto?>>(json)
             val serverDto = serverMap[serverName] ?: return emptyList()
 
@@ -576,7 +579,7 @@ abstract class Vidbox :
             } else if (streamUrl.contains(".m3u8", ignoreCase = true)) {
                 playlistUtils.extractFromHls(
                     playlistUrl = streamUrl,
-                    referer = "https://vidrock.ru/",
+                    referer = "https://vidrock.net/",
                     masterHeaders = vidrockHeaders,
                     videoHeaders = vidrockHeaders,
                     videoNameGen = { q -> "$prefix$q" },

@@ -217,7 +217,7 @@ abstract class CastleTv :
     // ============================== Hosters ===============================
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val parts = episode.url.split("/", "_")
+        val parts = episode.url.trimStart('/').split("/", "_")
         if (parts.size != 2) return emptyList()
         val (movieId, episodeId) = parts
         val details = fetchMovie(movieId).episodes.orEmpty().firstOrNull { it.id.toString() == episodeId }

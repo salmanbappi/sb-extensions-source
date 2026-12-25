@@ -144,7 +144,7 @@ class EpisodeDto(
 ) {
     /** @param season the season number, or null if the anime has only one */
     fun toSEpisode(movie: MovieDto, season: Int?) = SEpisode.create().apply {
-        url = "${movie.id}/${this@EpisodeDto.id}"
+        url = "/${movie.id}/${this@EpisodeDto.id}"
         name = when {
             movie.isMovie -> "Movie"
 
