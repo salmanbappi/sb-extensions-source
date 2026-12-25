@@ -1185,7 +1185,13 @@ abstract class MovieBox :
         elements?.forEach { streamEl ->
             val s = streamEl.obj ?: return@forEach
             val streamUrl = s["url"]?.str ?: return@forEach
-            if (streamUrl.isBlank() || streamUrl.startsWith("magnet:")) return@forEach
+            if (streamUrl.isBlank() ||
+                streamUrl.startsWith("magnet:") ||
+                streamUrl.contains("b164fbfb43477929") ||
+                streamUrl.contains("macdn.aoneroom.com/other/")
+            ) {
+                return@forEach
+            }
             val res = s["resolutions"]?.str ?: "Auto"
             val streamId = s["id"]?.str ?: ""
             val signCookie = s["signCookie"]?.str?.trim()?.trimEnd(';')
