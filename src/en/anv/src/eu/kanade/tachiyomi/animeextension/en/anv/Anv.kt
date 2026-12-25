@@ -225,15 +225,14 @@ abstract class Anv :
             }
             .build()
 
-        // Group Sub & Dub together under ONE Hoster folder per server name.
-        // Inside each Hoster, videoTitle shows only variant + quality (no server name).
-        val prefAudio = (preferences.getString(PREF_AUDIO_KEY, PREF_AUDIO_DEFAULT) ?: PREF_AUDIO_DEFAULT).lowercase()
+        // Group all languages together under ONE Hoster folder per server name.
+        // Inside each Hoster, videoTitle shows language + quality (no server name).
         val prefAudioLang = preferences.getString(PREF_AUDIO_LANG_KEY, PREF_AUDIO_LANG_DEFAULT) ?: PREF_AUDIO_LANG_DEFAULT
         val prefServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT) ?: PREF_SERVER_DEFAULT
         val prefQuality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT) ?: PREF_QUALITY_DEFAULT
         val excludedServers = preferences.getStringSet(PREF_EXCLUDE_SERVERS_KEY, emptySet()).orEmpty()
-        val excludedAudio = preferences.getStringSet(PREF_EXCLUDE_AUDIO_KEY, emptySet())
-            .orEmpty()
+        val enabledAudio = (preferences.getStringSet(PREF_ENABLED_AUDIO_LANGS_KEY, PREF_ENABLED_AUDIO_LANGS_DEFAULT)
+            ?: PREF_ENABLED_AUDIO_LANGS_DEFAULT)
             .map { it.lowercase() }
             .toSet()
 
@@ -242,9 +241,11 @@ abstract class Anv :
         val errors = mutableListOf<String>()
 
         apiRes.variants.forEach { variant ->
-            val variantId = variant.id.lowercase()
-            if (variantId in excludedAudio) return@forEach
-            val variantLabel = variant.label.ifBlank { variant.id.replaceFirstChar { it.uppercase() } }
+            val variantLabel = when (variant.id.lowercase()) {
+                "sub" -> "Japanese"
+                "dub" -> "English"
+                else -> variant.label.ifBlank { variant.id.replaceFirstChar { it.uppercase() } }
+            }
             variant.sources.forEach { source ->
                 if (source.url.isBlank()) return@forEach
                 val serverName = source.label.ifBlank { "Server" }
@@ -261,8 +262,6 @@ abstract class Anv :
                     variantLabel = variantLabel,
                     videoHeaders = videoHeaders,
                     tracks = tracks,
-                    preferredAudio = prefAudio,
-                    preferredAudioLang = prefAudioLang,
                     onError = { err -> errors.add("$variantLabel/$serverName: $err") },
                 )
                 if (extracted.isEmpty()) return@forEach
@@ -279,11 +278,20 @@ abstract class Anv :
         return serverVideos.entries
             .sortedBy { (serverName, _) -> if (serverName.equals(prefServer, ignoreCase = true)) 0 else 1 }
             .map { (serverName, videos) ->
-                val sortedVideos = videos.sortedWith(
+                val uniqueVideos = videos.distinctBy { it.videoTitle.lowercase() }
+                val filteredVideos = if (enabledAudio.isEmpty()) {
+                    uniqueVideos
+                } else {
+                    uniqueVideos
+                        .filter { video -> video.videoTitle.substringBefore(" - ").lowercase() in enabledAudio }
+                        .ifEmpty { uniqueVideos }
+                }
+                val sortedVideos = filteredVideos.sortedWith(
                     compareBy<Video>(
-                        { if (it.videoTitle.lowercase().startsWith(prefAudio)) 0 else 1 },
+                        { if (it.videoTitle.startsWith(prefAudioLang, ignoreCase = true)) 0 else 1 },
                         { if (it.videoTitle.contains(prefQuality)) 0 else 1 },
-                    ).thenByDescending { QUALITY_NUMBER_REGEX.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
+                    ).thenByDescending { QUALITY_NUMBER_REGEX.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 }
+                        .thenBy { it.videoTitle.lowercase() },
                 )
                 Hoster(
                     hosterUrl = serverUrls[serverName].orEmpty(),
@@ -299,8 +307,6 @@ abstract class Anv :
         variantLabel: String,
         videoHeaders: Headers,
         tracks: List<Track>,
-        preferredAudio: String,
-        preferredAudioLang: String,
         onError: (String) -> Unit,
     ): List<Video> {
         return try {
@@ -327,47 +333,37 @@ abstract class Anv :
                     ),
                 )
 
-            val targetAudioName = if (preferredAudioLang != PREF_AUDIO_LANG_DEFAULT) {
-                preferredAudioLang
-            } else if (preferredAudio == "dub") {
-                "English"
-            } else {
-                "Japanese"
-            }
-
-            val videos = variants.map { variant ->
+            val videos = variants.flatMap { variant ->
                 val res = variant.attributes["RESOLUTION"]
                 val quality = res?.substringAfter('x', missingDelimiterValue = "")
                     ?.takeIf { it.isNotBlank() }
                     ?.let { "${it}p" }
                     ?: "Auto"
-                val orderedAudio = if (variant.audioTracks.isEmpty()) {
-                    emptyList()
+                if (variant.audioTracks.isNotEmpty()) {
+                    variant.audioTracks
+                        .distinctBy { it.lang.lowercase() }
+                        .map { audioTrack ->
+                            Video(
+                                videoUrl = variant.url,
+                                videoTitle = "${audioTrack.lang} - $quality",
+                                headers = videoHeaders,
+                                subtitleTracks = tracks + variant.subtitleTracks,
+                                audioTracks = listOf(audioTrack),
+                            )
+                        }
                 } else {
-                    val (matched, rest) = variant.audioTracks.partition {
-                        it.lang.equals(targetAudioName, ignoreCase = true)
-                    }
-                    matched + rest
+                    listOf(
+                        Video(
+                            videoUrl = variant.url,
+                            videoTitle = "$variantLabel - $quality",
+                            headers = videoHeaders,
+                            subtitleTracks = tracks + variant.subtitleTracks,
+                        ),
+                    )
                 }
-                Video(
-                    videoUrl = variant.url,
-                    videoTitle = "$variantLabel - $quality",
-                    headers = videoHeaders,
-                    subtitleTracks = tracks + variant.subtitleTracks,
-                    audioTracks = orderedAudio,
-                )
             }
 
-            videos.ifEmpty {
-                listOf(
-                    Video(
-                        videoUrl = streamUrl,
-                        videoTitle = variantLabel,
-                        headers = videoHeaders,
-                        subtitleTracks = tracks,
-                    ),
-                )
-            }
+            videos
         } catch (e: Exception) {
             onError(e.message ?: e.javaClass.simpleName)
             emptyList()
@@ -378,21 +374,12 @@ abstract class Anv :
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         screen.addListPreference(
-            key = PREF_AUDIO_KEY,
-            title = "Preferred audio",
-            default = PREF_AUDIO_DEFAULT,
-            summary = "%s",
-            entries = listOf("Sub", "Dub"),
-            entryValues = listOf("sub", "dub"),
-        )
-
-        screen.addListPreference(
             key = PREF_AUDIO_LANG_KEY,
-            title = "Preferred audio language",
+            title = "Preferred audio",
             default = PREF_AUDIO_LANG_DEFAULT,
             summary = "%s",
-            entries = listOf("Auto (follow Sub/Dub)") + AUDIO_LANGUAGES,
-            entryValues = listOf(PREF_AUDIO_LANG_DEFAULT) + AUDIO_LANGUAGES,
+            entries = AUDIO_LANGUAGES,
+            entryValues = AUDIO_LANGUAGES,
         )
 
         screen.addListPreference(
@@ -423,12 +410,12 @@ abstract class Anv :
         )
 
         screen.addSetPreference(
-            key = PREF_EXCLUDE_AUDIO_KEY,
-            title = "Hide audio types",
-            summary = "Audio types left out of the server list",
-            entries = listOf("Sub", "Dub"),
-            entryValues = listOf("sub", "dub"),
-            default = emptySet(),
+            key = PREF_ENABLED_AUDIO_LANGS_KEY,
+            title = "Audio languages",
+            summary = "Audio languages shown in the server list",
+            entries = AUDIO_LANGUAGES,
+            entryValues = AUDIO_LANGUAGES,
+            default = PREF_ENABLED_AUDIO_LANGS_DEFAULT,
         )
     }
 
@@ -436,11 +423,8 @@ abstract class Anv :
         private const val PER_PAGE = 24
         private val QUALITY_NUMBER_REGEX = Regex("""(\d+)p""")
 
-        private const val PREF_AUDIO_KEY = "pref_audio"
-        private const val PREF_AUDIO_DEFAULT = "sub"
-
-        private const val PREF_AUDIO_LANG_KEY = "pref_audio_lang"
-        private const val PREF_AUDIO_LANG_DEFAULT = "auto"
+        private const val PREF_AUDIO_LANG_KEY = "pref_audio_language"
+        private const val PREF_AUDIO_LANG_DEFAULT = "Japanese"
 
         private val AUDIO_LANGUAGES = listOf(
             "Japanese",
@@ -464,7 +448,8 @@ abstract class Anv :
         private const val PREF_QUALITY_DEFAULT = "1080"
 
         private const val PREF_EXCLUDE_SERVERS_KEY = "pref_exclude_servers"
-        private const val PREF_EXCLUDE_AUDIO_KEY = "pref_exclude_audio"
+        private const val PREF_ENABLED_AUDIO_LANGS_KEY = "pref_enabled_audio_langs"
+        private val PREF_ENABLED_AUDIO_LANGS_DEFAULT = setOf("Japanese", "English")
 
         private val SERVERS = listOf("Orange", "Banana", "Pear")
     }
