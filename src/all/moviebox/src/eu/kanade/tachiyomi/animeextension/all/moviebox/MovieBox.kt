@@ -456,11 +456,12 @@ abstract class MovieBox :
     }
 
     /**
-     * MovieBox's H5 API requires `x-fetc-url` to end with a single non-breaking
-     * space byte (0xA0). OkHttp's Headers.Builder trims all trailing Unicode
-     * whitespace (including \u00a0) and encodes Strings as UTF-8, so normal
-     * requests arrive as "h5sec" or "h5sec" + C2 A0 and are rejected with 403.
-     * This writes the HTTP request directly so the exact byte can be sent.
+     * MovieBox's H5 API only serves the real streams when both `x-fetc-url` and
+     * `x-fetch-thief` end with a single non-breaking-space byte (0xA0); without
+     * them it returns the 23-second "update the app" decoy video. OkHttp's
+     * Headers.Builder trims trailing Unicode whitespace (including \u00a0) and
+     * encodes Strings as UTF-8, so normal requests never carry the required
+     * byte. This writes the HTTP request directly so the exact bytes are sent.
      */
     private fun rawH5Get(urlString: String, headers: Headers): String {
         val url = urlString.toHttpUrlOrNull() ?: throw IOException("Invalid URL: $urlString")
@@ -493,13 +494,16 @@ abstract class MovieBox :
                     name.equals("Connection", true) ||
                     name.equals("Content-Length", true) ||
                     name.equals("Accept-Encoding", true) ||
-                    name.equals("x-fetc-url", true)
+                    name.equals("x-fetc-url", true) ||
+                    name.equals("x-fetch-thief", true)
                 ) {
                     continue
                 }
                 writeText("$name: ${headers.value(i)}\r\n")
             }
             writeText("x-fetc-url: h5sec")
+            request.write(0xA0)
+            writeText("\r\nx-fetch-thief: everyday")
             request.write(0xA0)
             writeText("\r\nConnection: close\r\n\r\n")
 
@@ -1263,7 +1267,8 @@ abstract class MovieBox :
             // H5 endpoints reject requests that still carry the default
             // moviebox.ph Referer from headersBuilder(); set (not add) these
             // headers so only the H5 origin is sent. rawH5Get supplies the
-            // x-fetc-url trailing 0xA0 byte that OkHttp would trim.
+            // x-fetc-url and x-fetch-thief trailing 0xA0 bytes that OkHttp
+            // would trim; without x-fetch-thief the API returns a decoy video.
             val mbHeaders = super.headersBuilder()
                 .set("Origin", subDomain)
                 .set("Referer", "$subDomain/movies/$activeDetailPath?id=$sid&type=/movie/detail&detailSe=&detailEp=&lang=en")
@@ -1389,7 +1394,11 @@ abstract class MovieBox :
                 val obj = videoEl.obj ?: return@forEach
                 val link = obj["resourceLink"]?.str ?: return@forEach
                 if (link.startsWith("magnet:")) return@forEach
-                if (link.contains("b164fbfb43477929") || link.contains("/other/2026/09/04/")) return@forEach
+                if (link.contains("b164fbfb43477929") ||
+                    link.contains("macdn.aoneroom.com/other/")
+                ) {
+                    return@forEach
+                }
 
                 val isDash = link.contains("/dash/") || link.endsWith(".mpd")
                 if (isDash && !enableDash) return@forEach
