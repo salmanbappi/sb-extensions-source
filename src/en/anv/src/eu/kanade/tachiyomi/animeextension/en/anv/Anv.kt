@@ -231,8 +231,10 @@ abstract class Anv :
         val prefServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT) ?: PREF_SERVER_DEFAULT
         val prefQuality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT) ?: PREF_QUALITY_DEFAULT
         val excludedServers = preferences.getStringSet(PREF_EXCLUDE_SERVERS_KEY, emptySet()).orEmpty()
-        val enabledAudio = (preferences.getStringSet(PREF_ENABLED_AUDIO_LANGS_KEY, PREF_ENABLED_AUDIO_LANGS_DEFAULT)
-            ?: PREF_ENABLED_AUDIO_LANGS_DEFAULT)
+        val enabledAudio = (
+            preferences.getStringSet(PREF_ENABLED_AUDIO_LANGS_KEY, PREF_ENABLED_AUDIO_LANGS_DEFAULT)
+                ?: PREF_ENABLED_AUDIO_LANGS_DEFAULT
+            )
             .map { it.lowercase() }
             .toSet()
 
