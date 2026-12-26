@@ -26,6 +26,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.IvParameterSpec
@@ -442,7 +443,12 @@ class AnikotoExtractor(
 
         val skipTimeStamps = buildSkipTimeStamps(data.dto)
 
-        val (variants, audioTracks, extraSubs) = loadHlsStreamAssets(data.masterText, data.masterM3u8, vidHeaders)
+        val (variants, audioTracks, extraSubs) = loadHlsStreamAssets(
+            data.masterText,
+            data.masterM3u8,
+            vidHeaders,
+            server.type,
+        )
         if (variants.isEmpty()) return null
 
         val allSubtitles = (subtitles + extraSubs).distinctBy { it.label.lowercase() }
@@ -480,7 +486,12 @@ class AnikotoExtractor(
         val masterText = fetchString(m3u8Url, vidHeaders)
         if (!masterText.trimStart().startsWith("#EXTM3U")) return null
 
-        val (variants, audioTracks, extraSubs) = loadHlsStreamAssets(masterText, m3u8Url, vidHeaders)
+        val (variants, audioTracks, extraSubs) = loadHlsStreamAssets(
+            masterText,
+            m3u8Url,
+            vidHeaders,
+            server.type,
+        )
         if (variants.isEmpty()) return null
 
         return LocalProxyServer.AudioStream(
@@ -508,9 +519,15 @@ class AnikotoExtractor(
         masterText: String,
         masterUrl: String,
         headers: Headers,
+        audioType: String = "",
     ): HlsAssets {
         val parsedVariants = HlsPlaylistParser.parseMasterPlaylist(masterText, masterUrl)
-        val parsedAudio = HlsPlaylistParser.parseAudioRenditions(masterText, masterUrl)
+        val parsedAudio = filterAudioByType(
+            HlsPlaylistParser.parseAudioRenditions(masterText, masterUrl),
+            audioType,
+            nameOf = { it.name },
+            langOf = { it.language },
+        )
         val parsedSubs = HlsPlaylistParser.parseSubtitleRenditions(masterText, masterUrl)
             .map { LocalProxyServer.SubtitleData(it.url, it.name, it.language.ifBlank { inferLang(it.name) }) }
 
@@ -618,6 +635,7 @@ class AnikotoExtractor(
 
         return videos.map {
             it.copy(
+                audioTracks = filterAudioByType(it.audioTracks, server.type, nameOf = { t -> t.lang }),
                 timestamps = skipTimeStamps.ifEmpty { it.timestamps },
                 internalData = thumbnailsVtt,
             )
@@ -646,6 +664,48 @@ class AnikotoExtractor(
         label.contains("Portuguese", ignoreCase = true) -> "por"
         label.contains("Japanese", ignoreCase = true) -> "jpn"
         else -> "und"
+    }
+
+    private fun <T> filterAudioByType(
+        tracks: List<T>,
+        audioType: String,
+        nameOf: (T) -> String,
+        langOf: (T) -> String = { "" },
+    ): List<T> {
+        if (tracks.isEmpty()) return tracks
+        val type = audioType.lowercase(Locale.ROOT)
+        val isSub = type.contains("sub")
+        val isDub = type.contains("dub")
+        if (!isSub && !isDub) return tracks
+
+        val preferred = when {
+            isSub -> tracks.filter { isJapaneseAudio(nameOf(it), langOf(it)) && !isEnglishAudio(nameOf(it), langOf(it)) }
+            else -> tracks.filter { isEnglishAudio(nameOf(it), langOf(it)) && !isJapaneseAudio(nameOf(it), langOf(it)) }
+        }
+        if (preferred.isNotEmpty()) return preferred
+
+        // Fallback: drop the opposite language when upstream doesn't tag the expected track cleanly
+        val withoutOpposite = when {
+            isSub -> tracks.filterNot { isEnglishAudio(nameOf(it), langOf(it)) }
+            else -> tracks.filterNot { isJapaneseAudio(nameOf(it), langOf(it)) }
+        }
+        return withoutOpposite.ifEmpty { tracks }
+    }
+
+    private fun isJapaneseAudio(name: String, language: String): Boolean {
+        val lang = language.trim().lowercase(Locale.ROOT)
+        val label = name.trim().lowercase(Locale.ROOT)
+        return lang == "ja" || lang == "jp" || lang == "jpn" ||
+            lang.startsWith("ja-") || lang.startsWith("jpn-") ||
+            label.contains("japanese") || JAPANESE_TOKEN_REGEX.containsMatchIn(label)
+    }
+
+    private fun isEnglishAudio(name: String, language: String): Boolean {
+        val lang = language.trim().lowercase(Locale.ROOT)
+        val label = name.trim().lowercase(Locale.ROOT)
+        return lang == "en" || lang == "eng" ||
+            lang.startsWith("en-") || lang.startsWith("eng-") ||
+            label.contains("english") || ENGLISH_TOKEN_REGEX.containsMatchIn(label)
     }
 
     private fun parseMegaPlayMediaId(html: String): String? {
@@ -759,7 +819,11 @@ class AnikotoExtractor(
             referer = referer,
             masterHeaders = vidHeaders,
             videoHeaders = vidHeaders,
-        )
+        ).map { video ->
+            video.copy(
+                audioTracks = filterAudioByType(video.audioTracks, server.type, nameOf = { t -> t.lang }),
+            )
+        }
     }
 
     companion object {
@@ -780,5 +844,7 @@ class AnikotoExtractor(
         private val FILE_JSON_REGEX = Regex(""""file"\s*:\s*"([^"]+)"""")
         private val TOKEN_PARAM_REGEX = Regex("""[?&]token=""", RegexOption.IGNORE_CASE)
         private val PATH_KEY_REGEX = Regex("""/([a-f0-9]{32})/([a-f0-9]{32})/""", RegexOption.IGNORE_CASE)
+        private val JAPANESE_TOKEN_REGEX = Regex("""\b(ja|jp|jpn)\b""")
+        private val ENGLISH_TOKEN_REGEX = Regex("""\b(en|eng)\b""")
     }
 }
