@@ -242,10 +242,18 @@ abstract class MovieBox :
     // canonical string is re-signed with this key and the request retried once.
     private val signingKeyAlt = "WHFuMm5uTzQxL0w5Mm8xaXVYaFNMSFRiWHZZNFo1Wlo2Mm04bVNMQQ=="
 
-    // Native TV BFF host. The mobile `play-info` route only returns the
-    // 23-second "update the app" decoy to guest identities, while this route
-    // returns the real `resources[]` list using the same mobile signing key and
-    // headers, with no account/login required.
+    // The mobile BFF returns the real streams (instead of the 23-second guest
+    // decoy) only when version_code is 50020132 or lower and the request carries
+    // the certificate-salted X-Client-Build stamp. Version codes 50020139+ get
+    // the decoy even with the stamp.
+    private val clientBuildCertSha256 = "03d4b741632d136bc23e2de4c6adcdb7712f1980b619c183221801730bbd0410"
+    private val clientBuildSalt = "oneroom"
+
+    private val secureRandom by lazy { SecureRandom() }
+
+    // Native TV BFF host, used as a fallback when the mobile play-info stream
+    // is DASH-only and DASH is disabled. It returns the real `resources[]` list
+    // using the same mobile signing key and headers, with no account/login.
     private val tvBffHost = "https://tv.aoneroom.com"
 
     // The stream/resource CDNs (sacdn/macdn/bcdn.hakunaymatata.com, *.aoneroom.com)
@@ -317,8 +325,9 @@ abstract class MovieBox :
             .add("content-type", contentType)
             .add("connection", "keep-alive")
             .add("x-client-token", generateXClientToken(timestamp))
+            .add("x-client-build", generateXClientBuild(timestamp))
             .add("x-tr-signature", generateXTrSignature(method, "application/json", contentType, url, body, timestamp = timestamp, useAltKey = useAltKey))
-            .add("x-client-info", getClientInfo())
+            .add("x-client-info", getClientInfo(if (isPlayback) PLAYBACK_VERSION_CODE else CLIENT_VERSION_CODE))
             .add("x-client-status", "0")
             .apply {
                 if (isDetails) add("x-play-mode", "2")
@@ -333,7 +342,7 @@ abstract class MovieBox :
             .build()
     }
 
-    private fun getClientInfo(): String {
+    private fun getClientInfo(versionCode: Int = CLIENT_VERSION_CODE): String {
         val locale = Locale.getDefault()
         val brand = Build.BRAND?.takeIf { it.isNotBlank() } ?: "Redmi"
         val model = Build.MODEL?.takeIf { it.isNotBlank() } ?: "M2101K6P"
@@ -346,7 +355,7 @@ abstract class MovieBox :
             mapOf(
                 "package_name" to kotlinx.serialization.json.JsonPrimitive("com.community.oneroom"),
                 "version_name" to kotlinx.serialization.json.JsonPrimitive("4.0.05.1221"),
-                "version_code" to kotlinx.serialization.json.JsonPrimitive(50020142),
+                "version_code" to kotlinx.serialization.json.JsonPrimitive(versionCode),
                 "os" to kotlinx.serialization.json.JsonPrimitive("android"),
                 "os_version" to kotlinx.serialization.json.JsonPrimitive(osVersion),
                 "device_id" to kotlinx.serialization.json.JsonPrimitive(deviceId),
@@ -367,6 +376,12 @@ abstract class MovieBox :
         val tsStr = timestamp.toString()
         val hash = tsStr.reversed().md5()
         return "$tsStr,$hash"
+    }
+
+    private fun generateXClientBuild(timestamp: Long): String {
+        val stamp = "${timestamp / 1000}${(timestamp % 1000).toString().padStart(3, '0')}000${secureRandom.nextInt(1000)}"
+        val hash = "$clientBuildCertSha256$clientBuildSalt$stamp".md5()
+        return "$stamp.$hash"
     }
 
     private val deviceId by lazy {
@@ -1473,15 +1488,90 @@ abstract class MovieBox :
         return videos
     }
 
+    private suspend fun fetchMobilePlayInfoVideos(
+        sid: String,
+        lang: String,
+        se: String,
+        ep: String,
+        captionCache: MutableMap<String, List<Track>>,
+    ): List<Video> {
+        val enableDash = preferences.getBoolean(PREF_ENABLE_DASH_KEY, PREF_ENABLE_DASH_DEFAULT)
+        val playUrl = "/wefeed-mobile-bff/subject-api/play-info/v2?subjectId=$sid&se=$se&ep=$ep"
+        val jsonRes = safeGetJsonWithHeaders(playUrl, isPlayback = true)?.first ?: return emptyList()
+        val dataObj = jsonRes.obj?.get("data")?.obj ?: return emptyList()
+        val internalSubs = parseCaptionTracks(dataObj)
+        val videos = mutableListOf<Video>()
+
+        dataObj["streams"]?.arr?.forEach { stream ->
+            val obj = stream.obj ?: return@forEach
+            val rawUrl = obj["url"]?.str ?: return@forEach
+            val signCookie = obj["signCookie"]?.str
+            val cleanCookie = signCookie?.trim()?.trimEnd(';')
+            val resolvedUrl = extractRealStreamUrl(rawUrl, cleanCookie)
+            if (resolvedUrl.startsWith("magnet:") ||
+                resolvedUrl.contains("b164fbfb43477929") ||
+                resolvedUrl.contains("macdn.aoneroom.com/other/")
+            ) {
+                return@forEach
+            }
+
+            val res = obj["resolutions"]?.str ?: "Auto"
+            val streamId = obj["id"]?.str ?: ""
+            val headers = Headers.Builder()
+                .add("User-Agent", movieboxAppUa)
+                .apply { if (!cleanCookie.isNullOrBlank()) add("Cookie", cleanCookie) }
+                .build()
+
+            val subtitleTracks = mutableListOf<Track>()
+            subtitleTracks.addAll(internalSubs)
+            subtitleTracks.addAll(parseCaptionTracks(obj))
+            if (streamId.isNotBlank()) {
+                val dataResourceId = dataObj["resourceId"]?.str
+                val resId = obj["resourceId"]?.str ?: dataResourceId
+                val capKey = "$streamId|${resId.orEmpty()}"
+                val cachedCaps = captionCache[capKey] ?: fetchExternalCaptions(sid, streamId, se, ep, resId).also {
+                    captionCache[capKey] = it
+                }
+                subtitleTracks.addAll(cachedCaps)
+            }
+            val distinctSubs = subtitleTracks.distinctBy { it.url }
+
+            val isDash = resolvedUrl.endsWith(".mpd") || resolvedUrl.contains("/dash/")
+            if (isDash && !enableDash) return@forEach
+            val formatTag = if (isDash) "DASH" else "MP4"
+            val langSuffix = getLangSuffix(lang)
+            res.split(",").forEach { r ->
+                val cleanRes = r.trim()
+                val resInt = cleanRes.toIntOrNull()
+                videos.add(
+                    Video(
+                        videoUrl = resolvedUrl,
+                        videoTitle = "$cleanRes ($formatTag$langSuffix)",
+                        headers = headers,
+                        resolution = resInt,
+                        subtitleTracks = distinctSubs,
+                    ),
+                )
+            }
+        }
+        return videos
+    }
+
     private suspend fun fetchVideosForSubject(sid: String, lang: String, se: String, ep: String, detailPath: String = ""): List<Video> {
         val enableDash = preferences.getBoolean(PREF_ENABLE_DASH_KEY, PREF_ENABLE_DASH_DEFAULT)
         val videos = mutableListOf<Video>()
         val captionCache = HashMap<String, List<Track>>()
 
-        // 0. Native BFF playback (no login required). The mobile play-info
-        // route is poisoned with a 23-second decoy for guests, but the TV BFF
-        // route returns the real per-resolution resources. Prefer it over the
-        // H5 web API, which is limited and currently also serves the decoy.
+        // 1. Mobile play-info/v2. The mobile BFF returns real streams when the
+        // request carries the legacy playback version_code (50020132) and the
+        // certificate-salted X-Client-Build header. Newer version codes
+        // (50020139+) still get the 23-second guest decoy.
+        val mobileVideos = fetchMobilePlayInfoVideos(sid, lang, se, ep, captionCache)
+        if (mobileVideos.isNotEmpty()) return mobileVideos
+
+        // 2. Native TV BFF fallback (no login required). The TV BFF returns the
+        // real per-resolution resources and covers titles where the mobile
+        // play-info stream is DASH-only and DASH is disabled.
         val nativeVideos = fetchTvBffPlayback(sid, se, ep, lang, captionCache)
         if (nativeVideos.isNotEmpty()) return nativeVideos
 
@@ -1491,68 +1581,8 @@ abstract class MovieBox :
             activeDetailPath = getDetailPathForSubject(sid)
         }
 
-        suspend fun tryMobilePlayInfo(): Boolean {
-            val playUrl = "/wefeed-mobile-bff/subject-api/play-info/v2?subjectId=$sid&se=$se&ep=$ep"
-            val jsonRes = safeGetJsonWithHeaders(playUrl, isPlayback = true)?.first
-            val dataObj = jsonRes?.obj?.get("data")?.obj
-            val internalSubs = parseCaptionTracks(dataObj)
-            dataObj?.get("streams")?.arr?.forEach { stream ->
-                val obj = stream.obj ?: return@forEach
-                val rawUrl = obj["url"]?.str ?: return@forEach
-                val signCookie = obj["signCookie"]?.str
-                val cleanCookie = signCookie?.trim()?.trimEnd(';')
-                val resolvedUrl = extractRealStreamUrl(rawUrl, cleanCookie)
-                if (resolvedUrl.startsWith("magnet:") ||
-                    resolvedUrl.contains("b164fbfb43477929") ||
-                    resolvedUrl.contains("macdn.aoneroom.com/other/")
-                ) {
-                    return@forEach
-                }
-
-                val res = obj["resolutions"]?.str ?: "Auto"
-                val streamId = obj["id"]?.str ?: ""
-                val headers = Headers.Builder()
-                    .add("User-Agent", movieboxAppUa)
-                    .apply { if (!cleanCookie.isNullOrBlank()) add("Cookie", cleanCookie) }
-                    .build()
-
-                val subtitleTracks = mutableListOf<Track>()
-                subtitleTracks.addAll(internalSubs)
-                subtitleTracks.addAll(parseCaptionTracks(obj))
-                if (streamId.isNotBlank()) {
-                    val dataResourceId = dataObj?.get("resourceId")?.str
-                    val resId = obj["resourceId"]?.str ?: dataResourceId
-                    val capKey = "$streamId|${resId.orEmpty()}"
-                    val cachedCaps = captionCache[capKey] ?: fetchExternalCaptions(sid, streamId, se, ep, resId).also {
-                        captionCache[capKey] = it
-                    }
-                    subtitleTracks.addAll(cachedCaps)
-                }
-                val distinctSubs = subtitleTracks.distinctBy { it.url }
-
-                val isDash = resolvedUrl.endsWith(".mpd") || resolvedUrl.contains("/dash/")
-                if (isDash && !enableDash) return@forEach
-                val formatTag = if (isDash) "DASH" else "MP4"
-                val langSuffix = getLangSuffix(lang)
-                res.split(",").forEach { r ->
-                    val cleanRes = r.trim()
-                    val resInt = cleanRes.toIntOrNull()
-                    videos.add(
-                        Video(
-                            videoUrl = resolvedUrl,
-                            videoTitle = "$cleanRes ($formatTag$langSuffix)",
-                            headers = headers,
-                            resolution = resInt,
-                            subtitleTracks = distinctSubs,
-                        ),
-                    )
-                }
-            }
-            return videos.isNotEmpty()
-        }
-
-        // 1. Try web/H5 play endpoint on movieboxhd.net (serves real full streams;
-        // mobile play-info/v2 currently returns the 23s decoy on all tested hosts)
+        // 3. Try web/H5 play endpoint on movieboxhd.net (serves real full streams
+        // as a last-resort fallback)
         if (activeDetailPath.isNotBlank()) {
             val subDomain = "https://movieboxhd.net"
             val mbUrl = "$subDomain/wefeed-h5api-bff/subject/play?subjectId=$sid&se=$se&ep=$ep&detailPath=$activeDetailPath&streamSignType=1&supportCodecs%5Bhevc%5D=1&supportCodecs%5Bh264%5D=1"
@@ -1596,16 +1626,13 @@ abstract class MovieBox :
                     }
                 }
             } catch (_: Exception) {
-                // Ignore and fall back to play-info/v2 below
+                // Ignore and fall back to resourceDetectors below
             }
         }
 
         if (videos.isNotEmpty()) return videos
 
-        // 2. Fallback to mobile play-info/v2
-        tryMobilePlayInfo()
-
-        // 3. Fallback to resourceDetectors
+        // 4. Fallback to resourceDetectors
         if (videos.isEmpty()) {
             videos.addAll(fetchDetectorFallbackVideos(sid, lang))
         }
@@ -2020,6 +2047,9 @@ abstract class MovieBox :
     }
 
     companion object {
+        private const val CLIENT_VERSION_CODE = 50020142
+        private const val PLAYBACK_VERSION_CODE = 50020132
+
         private const val PREF_HOST_KEY = "api_host"
         private const val PREF_HOST_TITLE = "API Host"
 
