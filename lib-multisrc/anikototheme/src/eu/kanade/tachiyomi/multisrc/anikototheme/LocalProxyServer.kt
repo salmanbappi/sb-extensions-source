@@ -461,7 +461,10 @@ class LocalProxyServer(
             val offset = detectSegmentOffset(segBytes)
             requireValidSegment(segBytes, offset, cacheKey)
             sendBytes(output, "video/MP2T", segBytes, offset)
-            cacheSegment(cacheKey, segBytes, offset)
+            // Skip disk/RAM caching when a multi-threaded downloader is actively pulling segments
+            if (fetching.size < DOWNLOADER_CONCURRENCY_THRESHOLD) {
+                cacheSegment(cacheKey, segBytes, offset)
+            }
         } catch (e: UpstreamHttpException) {
             loge("Audio segment fetch failed ($cacheKey): ${e.message}")
             if (e.code == 429) {
@@ -540,7 +543,10 @@ class LocalProxyServer(
                 logw("segment $cacheKey doesn't start with 0x47 (first 8 bytes: $hexStr)")
             }
             sendBytes(output, "video/MP2T", segBytes, offset)
-            cacheSegment(cacheKey, segBytes, offset)
+            // Skip disk/RAM caching when a multi-threaded downloader is actively pulling segments
+            if (fetching.size < DOWNLOADER_CONCURRENCY_THRESHOLD) {
+                cacheSegment(cacheKey, segBytes, offset)
+            }
             triggerPrefetch(state, streamId, quality, index)
         } catch (e: UpstreamHttpException) {
             loge("Segment fetch failed ($cacheKey): ${e.message}")
@@ -1086,7 +1092,11 @@ class LocalProxyServer(
 
             val cached = CachedSegment(
                 file = tempFile,
-                data = if (servedSize <= MAX_RAM_SEGMENT_BYTES) data.copyOfRange(offset, data.size) else null,
+                data = when {
+                    servedSize > MAX_RAM_SEGMENT_BYTES -> null
+                    offset == 0 -> data
+                    else -> data.copyOfRange(offset, data.size)
+                },
                 size = servedSize.toLong(),
             )
 
