@@ -22,6 +22,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.max
@@ -37,6 +38,9 @@ class LocalProxyServer(
         private const val MAX_CACHE_ENTRIES = 30
         private const val MAX_RAM_SEGMENT_BYTES = 4 * 1024 * 1024
         private const val MAX_CONCURRENT_PREFETCHES = 2
+        private const val MAX_GLOBAL_PREFETCHES = 2
+        private const val DOWNLOADER_CONCURRENCY_THRESHOLD = 3
+        private const val WEBVIEW_SEGMENT_TIMEOUT_MS = 20_000L
         private const val SOCKET_READ_TIMEOUT_MS = 120_000
 
         // Hosters (VidTube/Kiwi/MegaPlay) mint segment URLs that expire some minutes after the
@@ -53,6 +57,7 @@ class LocalProxyServer(
         private val BROWSER_FALLBACK_CODES = setOf(403, 429, 503)
 
         private val instanceCounter = AtomicLong(0L)
+        private val globalActivePrefetches = AtomicInteger(0)
     }
 
     private val instanceId = instanceCounter.incrementAndGet()
@@ -831,7 +836,7 @@ class LocalProxyServer(
 
     private fun fetchSegment(url: String, headers: Headers, retry: Boolean = true): ByteArray {
         if (isWafBlockedHost(url) && webViewFetcher != null) {
-            return webViewFetcher.fetchBytes(url)
+            return webViewFetcher.fetchBytes(url, WEBVIEW_SEGMENT_TIMEOUT_MS)
         }
         val request = Request.Builder().url(url).headers(headers).build()
         var lastError: Exception? = null
@@ -852,7 +857,7 @@ class LocalProxyServer(
                     usedWebView = true
                     logi("fetchSegment: ${e.message?.take(50)} — retrying via WebView for ${url.take(60)}")
                     try {
-                        return webViewFetcher.fetchBytes(url)
+                        return webViewFetcher.fetchBytes(url, WEBVIEW_SEGMENT_TIMEOUT_MS)
                     } catch (eFallback: Exception) {
                         loge("fetchSegment: WebView fallback also failed: ${eFallback.message}")
                         lastError = eFallback
@@ -872,6 +877,8 @@ class LocalProxyServer(
         currentIndex: Int,
     ) {
         if (prefetchCount <= 0) return
+        // Skip background prefetch when a multi-threaded downloader is already pulling segments
+        if (fetching.size >= DOWNLOADER_CONCURRENCY_THRESHOLD) return
         val gen = prefetchGeneration.get()
         val totalSegs = state.segments.size
         if (totalSegs <= 0) return
@@ -902,9 +909,16 @@ class LocalProxyServer(
         index: Int,
     ) {
         if (prefetchGeneration.get() != gen) return
+        if (fetching.size >= DOWNLOADER_CONCURRENCY_THRESHOLD) return
         if (segmentCache.containsKey(key) || fetching[key] == true) return
         val inFlight = activePrefetches.incrementAndGet()
         if (inFlight > MAX_CONCURRENT_PREFETCHES) {
+            activePrefetches.decrementAndGet()
+            return
+        }
+        val globalInFlight = globalActivePrefetches.incrementAndGet()
+        if (globalInFlight > MAX_GLOBAL_PREFETCHES) {
+            globalActivePrefetches.decrementAndGet()
             activePrefetches.decrementAndGet()
             return
         }
@@ -931,6 +945,7 @@ class LocalProxyServer(
             logw("PREFETCH FAILED: $key — ${e.message}")
         } finally {
             fetching.remove(key)
+            globalActivePrefetches.decrementAndGet()
             activePrefetches.decrementAndGet()
         }
     }

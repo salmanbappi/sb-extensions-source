@@ -9,6 +9,7 @@ import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -170,10 +171,10 @@ class WebViewFetcher(
             mainHandler.post {
                 webView?.evaluateJavascript(buildFetchTextJs(id, url), null)
             }
-            if (!state.latch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
-                pendingRequests.remove(id)
-                throw RuntimeException("WebViewFetcher: text fetch timeout for ${url.take(60)}")
-            }
+        }
+        if (!state.latch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
+            pendingRequests.remove(id)
+            throw RuntimeException("WebViewFetcher: text fetch timeout for ${url.take(60)}")
         }
         pendingRequests.remove(id)
         state.error?.let { throw RuntimeException("WebViewFetcher: $it") }
@@ -194,10 +195,10 @@ class WebViewFetcher(
             mainHandler.post {
                 webView?.evaluateJavascript(buildPostJsonJs(id, url, jsonBody), null)
             }
-            if (!state.latch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
-                pendingRequests.remove(id)
-                throw RuntimeException("WebViewFetcher: postJson timeout for ${url.take(60)}")
-            }
+        }
+        if (!state.latch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
+            pendingRequests.remove(id)
+            throw RuntimeException("WebViewFetcher: postJson timeout for ${url.take(60)}")
         }
         pendingRequests.remove(id)
         state.error?.let { throw RuntimeException("WebViewFetcher: $it") }
@@ -218,16 +219,22 @@ class WebViewFetcher(
             mainHandler.post {
                 webView?.evaluateJavascript(buildFetchBytesJs(id, url), null)
             }
-            if (!state.latch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
-                pendingRequests.remove(id)
-                throw RuntimeException("WebViewFetcher: bytes fetch timeout for ${url.take(60)}")
-            }
+        }
+        if (!state.latch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
+            pendingRequests.remove(id)
+            throw RuntimeException("WebViewFetcher: bytes fetch timeout for ${url.take(60)}")
         }
         pendingRequests.remove(id)
         state.error?.let { throw RuntimeException("WebViewFetcher: $it") }
         synchronized(state.chunks) {
             if (state.chunks.isEmpty()) throw RuntimeException("WebViewFetcher: no bytes received")
-            val result = if (state.chunks.size == 1) state.chunks[0] else state.chunks.reduce { acc, chunk -> acc + chunk }
+            val result = if (state.chunks.size == 1) {
+                state.chunks[0]
+            } else {
+                val out = ByteArrayOutputStream(state.chunks.sumOf { it.size })
+                state.chunks.forEach { out.write(it) }
+                out.toByteArray()
+            }
             val elapsed = System.currentTimeMillis() - startTime
             Log.i(logTag, "fetchBytes id=$id DONE in ${elapsed}ms size=${result.size}")
             return result

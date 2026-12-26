@@ -123,16 +123,20 @@ abstract class AnikotoTheme(
         .readTimeout(15.seconds)
         .callTimeout(15.seconds)
         .protocols(listOf(Protocol.HTTP_1_1))
+        .apply { interceptors().removeAll { it.javaClass.simpleName.contains("Cloudflare", true) } }
         .build()
 
     private val proxyFetchClient by lazy {
-        client.newBuilder()
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
+        val builder = client.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
-            .callTimeout(0, TimeUnit.SECONDS)
+            .callTimeout(45, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
-            .build()
+        // Never let OkHttp's CloudflareInterceptor spawn blocking WebViews on segment workers;
+        // LocalProxyServer already handles 403/429/503 via its own WebViewFetcher fallback.
+        builder.interceptors().removeAll { it.javaClass.simpleName.contains("Cloudflare", true) }
+        builder.build()
     }
 
     private val extractors by lazy { AnikotoExtractor(this, webViewFetcher) }
@@ -1678,7 +1682,7 @@ abstract class AnikotoTheme(
         private const val PREF_SERVER_TIMESTAMPS_KEY = "server_timestamps"
         private const val PREF_SERVER_INVALID_FLAG = "server_invalid_flag"
 
-        private const val MAX_ACTIVE_PROXIES = 3
+        private const val MAX_ACTIVE_PROXIES = 12
         private val activeProxyServers = ArrayDeque<LocalProxyServer>()
 
         @Synchronized
