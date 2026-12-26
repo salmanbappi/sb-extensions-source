@@ -444,7 +444,7 @@ abstract class MovieBox :
     private fun isMobileApi(host: String): Boolean = host.contains("inmoviebox") || host.contains("aoneroom")
 
     private fun getPreferredHost(): String = if (isH5Mode()) {
-        "https://moviebox01.com"
+        "https://movieboxhd.net"
     } else {
         preferences.getString(PREF_HOST_KEY, PREF_HOST_DEFAULT) ?: PREF_HOST_DEFAULT
     }
@@ -919,7 +919,7 @@ abstract class MovieBox :
 
     override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = withContext(Dispatchers.IO) {
         val id = anime.url.substringAfterLast("/").substringBefore("|")
-        val subDomain = "https://moviebox01.com"
+        val subDomain = "https://movieboxhd.net"
         val url = "$subDomain/wefeed-h5api-bff/subject/detail-rec?subjectId=$id&page=1&perPage=12"
         val h5Headers = super.headersBuilder()
             .set("Origin", subDomain)
@@ -1056,10 +1056,10 @@ abstract class MovieBox :
         val useH5DubList = isH5Mode() || (preferences.getString(PREF_DUB_SOURCE_KEY, PREF_DUB_SOURCE_DEFAULT) ?: PREF_DUB_SOURCE_DEFAULT) == "h5"
         if (useH5DubList) {
             runCatching {
-                val h5Url = "https://moviebox01.com/wefeed-h5api-bff/detail?subjectId=$mainSubjectId"
+                val h5Url = "https://movieboxhd.net/wefeed-h5api-bff/detail?subjectId=$mainSubjectId"
                 val h5Headers = super.headersBuilder()
-                    .set("Origin", "https://moviebox01.com")
-                    .set("Referer", "https://moviebox01.com/")
+                    .set("Origin", "https://movieboxhd.net")
+                    .set("Referer", "https://movieboxhd.net/")
                     .set("Accept", "application/json")
                     .build()
                 val h5Body = rawH5Get(h5Url, h5Headers).trim()
@@ -1220,12 +1220,12 @@ abstract class MovieBox :
     private suspend fun getDetailPathForSubject(sid: String): String {
         detailPathCache[sid]?.let { return it }
 
-        // 1. Try moviebox01.com H5 detail
+        // 1. Try movieboxhd.net H5 detail
         try {
-            val url = "https://moviebox01.com/wefeed-h5api-bff/detail?subjectId=$sid"
+            val url = "https://movieboxhd.net/wefeed-h5api-bff/detail?subjectId=$sid"
             val headers = super.headersBuilder()
-                .set("Origin", "https://moviebox01.com")
-                .set("Referer", "https://moviebox01.com/")
+                .set("Origin", "https://movieboxhd.net")
+                .set("Referer", "https://movieboxhd.net/")
                 .set("Accept", "application/json")
                 .build()
             val body = rawH5Get(url, headers)
@@ -1400,14 +1400,10 @@ abstract class MovieBox :
             return videos.isNotEmpty()
         }
 
-        // 1. Prefer the official mobile app play-info/v2 endpoint when not in H5 mode
-        if (!isH5Mode() && tryMobilePlayInfo()) {
-            return videos
-        }
-
-        // 2. Try web/H5 play endpoint (primary in H5 mode, fallback in mobile mode)
+        // 1. Try web/H5 play endpoint on movieboxhd.net (serves real full streams;
+        // mobile play-info/v2 currently returns the 23s decoy on all tested hosts)
         if (activeDetailPath.isNotBlank()) {
-            val subDomain = "https://moviebox01.com"
+            val subDomain = "https://movieboxhd.net"
             val mbUrl = "$subDomain/wefeed-h5api-bff/subject/play?subjectId=$sid&se=$se&ep=$ep&detailPath=$activeDetailPath&streamSignType=1&supportCodecs%5Bhevc%5D=1&supportCodecs%5Bh264%5D=1"
             val token = bearerToken?.takeIf { isTokenValid(it) }
                 ?: preferences.getString("moviebox_bearer_token", null)?.takeIf { isTokenValid(it) }
@@ -1454,12 +1450,10 @@ abstract class MovieBox :
 
         if (videos.isNotEmpty()) return videos
 
-        // 3. Fallback to mobile play-info/v2 when H5 mode failed
-        if (isH5Mode()) {
-            tryMobilePlayInfo()
-        }
+        // 2. Fallback to mobile play-info/v2
+        tryMobilePlayInfo()
 
-        // 4. Fallback to resourceDetectors
+        // 3. Fallback to resourceDetectors
         if (videos.isEmpty()) {
             videos.addAll(fetchDetectorFallbackVideos(sid, lang))
         }
