@@ -1,6 +1,5 @@
 package eu.kanade.tachiyomi.animeextension.all.anidap
 
-import android.app.Application
 import android.net.Uri
 import android.util.Base64
 import androidx.preference.ListPreference
@@ -66,7 +65,6 @@ abstract class Anidap :
 
     private val preferences by getPreferencesLazy()
     private val json: Json by injectLazy()
-    private val application by injectLazy<Application>()
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
     private var proxy: LocalProxyServer? = null
@@ -74,44 +72,6 @@ abstract class Anidap :
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .add("Referer", "$baseUrl/")
         .add("Origin", baseUrl)
-
-    /**
-     * The chad API only hands out plain source URLs to clients that present the `_amx_id`
-     * cookie issued by its browser check. Requests without it receive opaque `v1.` tokens,
-     * which is why only Nero used to play.
-     */
-    private suspend fun ensureAmxCookie(): Pair<String, String>? {
-        AmxCookie.cached()?.let { return it }
-
-        val savedCookie = preferences.getString("amx_cookie", null)
-        val savedUserAgent = preferences.getString("amx_ua", null)
-        val savedAt = preferences.getLong("amx_at", 0L)
-        if (!savedCookie.isNullOrBlank() &&
-            !savedUserAgent.isNullOrBlank() &&
-            System.currentTimeMillis() - savedAt < AMX_COOKIE_TTL_MS
-        ) {
-            AmxCookie.seed(savedCookie, savedUserAgent, savedAt)
-            return savedCookie to savedUserAgent
-        }
-
-        val fetched = AmxCookie.get(application) ?: return null
-        preferences.edit()
-            .putString("amx_cookie", fetched.first)
-            .putString("amx_ua", fetched.second)
-            .putLong("amx_at", System.currentTimeMillis())
-            .apply()
-        return fetched
-    }
-
-    private suspend fun chadHeaders(): Headers {
-        val cookie = ensureAmxCookie()
-        return headers.newBuilder().apply {
-            if (cookie != null) {
-                set("Cookie", cookie.first)
-                set("User-Agent", cookie.second)
-            }
-        }.build()
-    }
 
     // ============================== Proxy =================================
     //
@@ -258,7 +218,7 @@ abstract class Anidap :
 
             val episodesDeferred = if (fetchEpisodes) {
                 async {
-                    val request = GET("https://chad.anidap.lol/rest/api/episodes?id=$slug", chadHeaders())
+                    val request = GET("https://chad.anidap.lol/rest/api/episodes?id=$slug", headers)
                     val body = client.newCall(request).execute().use { it.body.string() }
 
                     val epItems = runCatching {
@@ -427,7 +387,7 @@ abstract class Anidap :
         val animeId = episode.url.substringBefore("?")
         val epNum = episode.url.substringAfter("ep=").substringBefore("&")
 
-        val serversRequest = GET("https://chad.anidap.lol/rest/api/servers?id=$animeId&epNum=$epNum", chadHeaders())
+        val serversRequest = GET("https://chad.anidap.lol/rest/api/servers?id=$animeId&epNum=$epNum", headers)
         val serversData = runCatching {
             client.newCall(serversRequest).execute().use { it.parseAs<ServersResponse>(json) }
         }.getOrNull() ?: ServersResponse()
@@ -505,8 +465,11 @@ abstract class Anidap :
         if (sources.isEmpty()) return emptyList()
 
         val sourceHeaders = buildSourceHeaders(providerId, sourcesData.headerMap())
-        val subtitles = proxySubtitles(sourcesData.subtitleList(), sourceHeaders)
-        val thumbnailData = sourcesData.thumbnailUrl()?.let { "$THUMBNAILS_PREFIX$it" } ?: ""
+        val subtitles = proxySubtitles(sourcesData.subtitleList(), sourceHeaders, providerId)
+        val thumbnailData = sourcesData.thumbnailUrl()
+            ?.let { applyTrackRewrites(it, providerId) }
+            ?.let { "$THUMBNAILS_PREFIX$it" }
+            ?: ""
 
         val videos = mutableListOf<Video>()
         for (src in sources) {
@@ -548,8 +511,11 @@ abstract class Anidap :
         if (sources.isEmpty()) return emptyList()
 
         val sourceHeaders = buildSourceHeaders(providerId, sourcesData.headerMap())
-        val subtitles = proxySubtitles(sourcesData.subtitleList(), sourceHeaders)
-        val thumbnailData = sourcesData.thumbnailUrl()?.let { "$THUMBNAILS_PREFIX$it" } ?: ""
+        val subtitles = proxySubtitles(sourcesData.subtitleList(), sourceHeaders, providerId)
+        val thumbnailData = sourcesData.thumbnailUrl()
+            ?.let { applyTrackRewrites(it, providerId) }
+            ?.let { "$THUMBNAILS_PREFIX$it" }
+            ?: ""
         val videos = mutableListOf<Video>()
 
         for (src in sources) {
@@ -585,7 +551,7 @@ abstract class Anidap :
         val requestUrl = "https://chad.anidap.lol/rest/api/sources" +
             "?id=$animeId&epNum=$epNum&type=$type&providerId=$providerId"
         return runCatching {
-            client.newCall(GET(requestUrl, chadHeaders())).execute().use { it.parseAs<SourcesResponse>(json) }
+            client.newCall(GET(requestUrl, headers)).execute().use { it.parseAs<SourcesResponse>(json) }
         }.getOrNull()
     }
 
@@ -602,14 +568,9 @@ abstract class Anidap :
         }
 
         when (providerId.lowercase()) {
-            "yuki" -> {
-                builder.set("Origin", "https://megaplay.buzz")
-                builder.set("Referer", "https://megaplay.buzz/")
-            }
-
-            "zuna" -> {
-                builder.set("Origin", "https://zokoanime.video")
-                builder.set("Referer", "https://zokoanime.video/")
+            "yuki", "beep", "kite", "zuna" -> {
+                builder.set("Origin", "https://aniembed.se")
+                builder.set("Referer", "https://aniembed.se/")
             }
 
             "nero" -> {
@@ -631,13 +592,13 @@ abstract class Anidap :
         return builder.build()
     }
 
-    private fun proxySubtitles(tracks: List<SubtitleItem>, sourceHeaders: Headers): List<Track> = tracks.mapNotNull { track ->
+    private fun proxySubtitles(tracks: List<SubtitleItem>, sourceHeaders: Headers, providerId: String): List<Track> = tracks.mapNotNull { track ->
         val trackUrl = track.url ?: return@mapNotNull null
         if (track.kind.equals("thumbnails", ignoreCase = true)) return@mapNotNull null
         val label = track.label ?: track.lang ?: ""
         if (label.isBlank() || label.contains("thumbnail", ignoreCase = true)) return@mapNotNull null
         Track(
-            url = getProxyUrl(trackUrl, sourceHeaders, fileName = "subtitle.vtt"),
+            url = getProxyUrl(applyTrackRewrites(trackUrl, providerId), sourceHeaders, fileName = "subtitle.vtt"),
             lang = label,
         )
     }
@@ -648,9 +609,11 @@ abstract class Anidap :
         val internal = video.internalData
         if (!internal.startsWith(THUMBNAILS_PREFIX)) return@withContext null
         val vttUrl = internal.removePrefix(THUMBNAILS_PREFIX).toHttpUrlOrNull() ?: return@withContext null
-        val vttHeaders = (video.headers ?: headers).newBuilder()
-            .removeAll("Origin")
-            .build()
+        val vttHeaders = (video.headers ?: headers).newBuilder().apply {
+            if (!vttUrl.host.endsWith("123movieshd.se")) {
+                removeAll("Origin")
+            }
+        }.build()
         client.get(vttUrl, vttHeaders).use { VideoThumbnails.fromVtt(it) }
     }
 
@@ -669,7 +632,28 @@ abstract class Anidap :
 
     private fun SourcesResponse.headerMap(): Map<String, String> = data?.apiHeaders ?: apiHeaders ?: emptyMap()
 
-    private fun applySourceRewrites(url: String, providerId: String): String = url
+    /**
+     * Providers other than Nero return opaque `v1.` tokens. The web player (aniembed.se) turns
+     * those tokens into 123movieshd URLs before playback; the extension must do the same or the
+     * player only receives an unusable token.
+     */
+    private fun applySourceRewrites(url: String, providerId: String): String {
+        if (url.startsWith("http://") || url.startsWith("https://")) return url
+        val provider = providerId.lowercase()
+        if (provider !in V1_PROXY_PROVIDERS) return url
+        if (!V1_TOKEN_REGEX.matches(url)) return url
+        val host = if (provider == "zuna") "https://sv.123movieshd.se" else "https://sc.123movieshd.se"
+        return "$host/uwu/$url/master.txt"
+    }
+
+    private fun applyTrackRewrites(url: String, providerId: String): String {
+        if (url.startsWith("http://") || url.startsWith("https://")) return url
+        val provider = providerId.lowercase()
+        if (provider !in V1_PROXY_PROVIDERS) return url
+        if (!V1_TOKEN_REGEX.matches(url)) return url
+        val host = if (provider == "zuna") "https://sv.123movieshd.se" else "https://sc.123movieshd.se"
+        return "$host/uwu/$url/asset.txt"
+    }
 
     private fun String.toHttpUrlOrNull(): okhttp3.HttpUrl? = runCatching { toHttpUrl() }.getOrNull()
 
@@ -838,7 +822,9 @@ abstract class Anidap :
 
     companion object {
         private const val THUMBNAILS_PREFIX = "thumbnails:"
-        private const val AMX_COOKIE_TTL_MS = 45 * 60 * 1000L
+
+        private val V1_TOKEN_REGEX = Regex("""^v1\.[A-Za-z0-9_-]+\.[0-9a-f]{64}$""")
+        private val V1_PROXY_PROVIDERS = setOf("yuki", "beep", "kite", "zuna")
 
         /**
          * Providers that play straight from the API URL. Everything else goes through
@@ -953,12 +939,18 @@ private class LocalProxyServer(
         }
     }
 
-    private fun getProxyUrl(url: String, headersStr: String?, isKey: Boolean = false, isPlaylist: Boolean = false): String {
+    private fun getProxyUrl(
+        url: String,
+        headersStr: String?,
+        isKey: Boolean = false,
+        isPlaylist: Boolean = false,
+        isSubtitle: Boolean = false,
+    ): String {
         val encoded = Base64.encodeToString(url.toByteArray(), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
         val path = when {
             isKey || url.contains(".key") || url.contains("key.bin") -> "key.bin"
             isPlaylist || url.contains(".m3u8") -> "playlist.m3u8"
-            url.contains(".vtt") || url.contains(".srt") || url.contains("subtitle") -> "subtitle.vtt"
+            isSubtitle || url.contains(".vtt") || url.contains(".srt") || url.contains("subtitle") -> "subtitle.vtt"
             else -> "segment.ts"
         }
         val query = "url=$encoded" + if (!headersStr.isNullOrEmpty()) "&headers=$headersStr" else ""
@@ -1013,7 +1005,7 @@ private class LocalProxyServer(
                     val isSubLine = trimmed.contains("TYPE=SUBTITLES") || resolved.contains(".vtt")
                     val replacement = when {
                         isKeyLine -> getProxyUrl(resolved, encodedHeaders, isKey = true)
-                        isSubLine -> getProxyUrl(resolved, encodedHeaders, isKey = false, isPlaylist = false)
+                        isSubLine -> getProxyUrl(resolved, encodedHeaders, isSubtitle = true)
                         else -> getProxyUrl(resolved, encodedHeaders, isKey = false, isPlaylist = true)
                     }
                     builder.append(trimmed.replace(uriValue, replacement))
