@@ -6,13 +6,13 @@ plugins {
 
 yuzono {
     name = "4KHDHub"
-    versionCode = 18
+    versionCode = 19
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "all"
-        baseUrl = "https://4khdhub.one"
+        baseUrl = "https://4khdhub.lol"
     }
 }
 
