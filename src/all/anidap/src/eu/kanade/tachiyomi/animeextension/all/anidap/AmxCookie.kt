@@ -80,6 +80,7 @@ internal object AmxCookie {
                 fun finish(value: Pair<String, String>?) {
                     if (done) return
                     done = true
+                    handler.removeCallbacks(poll)
                     handler.post { runCatching { webView?.destroy() } }
                     if (continuation.isActive) continuation.resume(value)
                 }
@@ -106,7 +107,7 @@ internal object AmxCookie {
                         userAgent = view.settings.userAgentString ?: ""
                         view.webViewClient = object : WebViewClient() {
                             override fun onPageFinished(view: WebView?, url: String?) {
-                                poll()
+                                poll.run()
                             }
                         }
                         runCatching {
