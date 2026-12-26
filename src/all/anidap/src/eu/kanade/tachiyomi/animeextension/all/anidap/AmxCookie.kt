@@ -31,8 +31,11 @@ internal object AmxCookie {
     private val mutex = Mutex()
 
     @Volatile private var cookie: String? = null
+
     @Volatile private var userAgent: String? = null
+
     @Volatile private var fetchedAt: Long = 0L
+
     @Volatile private var lastAttemptAt: Long = 0L
 
     fun cached(): Pair<String, String>? {
