@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.animeextension.all.moviebox
 import android.app.Application
 import android.content.SharedPreferences
 import android.net.Uri
+import android.os.Build
 import android.util.Base64
 import androidx.preference.ListPreference
 import androidx.preference.MultiSelectListPreference
@@ -59,6 +60,8 @@ import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
 import javax.crypto.Mac
@@ -241,10 +244,16 @@ abstract class MovieBox :
 
     // The stream/resource CDNs (sacdn/macdn/bcdn.hakunaymatata.com, *.aoneroom.com)
     // reject desktop browser UAs with HTTP 428 Forbidden; only the Android app's
-    // Cronet UA is served. Video and API requests must both carry this UA
-    // (verified live 2026-09).
-    private val movieboxAppUa =
-        "com.community.oneroom/50020142 (Linux; U; Android 14; en_IN; SM-S918B; Build/UD1A.230803.041; Cronet/145.0.7582.0)"
+    // Cronet UA is served. Video and API requests must both carry this UA.
+    private val movieboxAppUa by lazy {
+        val osVersion = Build.VERSION.RELEASE?.takeIf { it.isNotBlank() } ?: "13"
+        val model = Build.MODEL?.takeIf { it.isNotBlank() } ?: "M2101K6P"
+        val buildId = Build.ID?.takeIf { it.isNotBlank() } ?: "TKQ1.221013.002"
+        val locale = Locale.getDefault()
+        val lang = locale.language.ifBlank { "en" }
+        val country = locale.country.ifBlank { "US" }
+        "com.community.oneroom/50020142 (Linux; U; Android $osVersion; ${lang}_$country; $model; Build/$buildId; Cronet/145.0.7582.0)"
+    }
 
     private fun saveToken(token: String?) {
         if (!token.isNullOrBlank() && isTokenValid(token)) {
@@ -318,25 +327,35 @@ abstract class MovieBox :
             .build()
     }
 
-    private fun getClientInfo(): String = JsonObject(
-        mapOf(
-            "package_name" to kotlinx.serialization.json.JsonPrimitive("com.community.oneroom"),
-            "version_name" to kotlinx.serialization.json.JsonPrimitive("4.0.05.1221"),
-            "version_code" to kotlinx.serialization.json.JsonPrimitive(50020142),
-            "os" to kotlinx.serialization.json.JsonPrimitive("android"),
-            "os_version" to kotlinx.serialization.json.JsonPrimitive("14"),
-            "device_id" to kotlinx.serialization.json.JsonPrimitive(deviceId),
-            "install_store" to kotlinx.serialization.json.JsonPrimitive("official"),
-            "gaid" to kotlinx.serialization.json.JsonPrimitive("1b2212c1-dadf-43c3-a0c8-bd6ce48ae22d"),
-            "brand" to kotlinx.serialization.json.JsonPrimitive("samsung"),
-            "model" to kotlinx.serialization.json.JsonPrimitive("SM-S918B"),
-            "system_language" to kotlinx.serialization.json.JsonPrimitive("en"),
-            "net" to kotlinx.serialization.json.JsonPrimitive("NETWORK_WIFI"),
-            "region" to kotlinx.serialization.json.JsonPrimitive("IN"),
-            "timezone" to kotlinx.serialization.json.JsonPrimitive("Asia/Calcutta"),
-            "sp_code" to kotlinx.serialization.json.JsonPrimitive(""),
-        ),
-    ).toString()
+    private fun getClientInfo(): String {
+        val locale = Locale.getDefault()
+        val brand = Build.BRAND?.takeIf { it.isNotBlank() } ?: "Redmi"
+        val model = Build.MODEL?.takeIf { it.isNotBlank() } ?: "M2101K6P"
+        val osVersion = Build.VERSION.RELEASE?.takeIf { it.isNotBlank() } ?: "13"
+        val systemLanguage = locale.language.ifBlank { "en" }
+        val region = locale.country.ifBlank { "US" }
+        val timezone = TimeZone.getDefault().id.ifBlank { "UTC" }
+
+        return JsonObject(
+            mapOf(
+                "package_name" to kotlinx.serialization.json.JsonPrimitive("com.community.oneroom"),
+                "version_name" to kotlinx.serialization.json.JsonPrimitive("4.0.05.1221"),
+                "version_code" to kotlinx.serialization.json.JsonPrimitive(50020142),
+                "os" to kotlinx.serialization.json.JsonPrimitive("android"),
+                "os_version" to kotlinx.serialization.json.JsonPrimitive(osVersion),
+                "device_id" to kotlinx.serialization.json.JsonPrimitive(deviceId),
+                "install_store" to kotlinx.serialization.json.JsonPrimitive("official"),
+                "gaid" to kotlinx.serialization.json.JsonPrimitive("1b2212c1-dadf-43c3-a0c8-bd6ce48ae22d"),
+                "brand" to kotlinx.serialization.json.JsonPrimitive(brand),
+                "model" to kotlinx.serialization.json.JsonPrimitive(model),
+                "system_language" to kotlinx.serialization.json.JsonPrimitive(systemLanguage),
+                "net" to kotlinx.serialization.json.JsonPrimitive("NETWORK_WIFI"),
+                "region" to kotlinx.serialization.json.JsonPrimitive(region),
+                "timezone" to kotlinx.serialization.json.JsonPrimitive(timezone),
+                "sp_code" to kotlinx.serialization.json.JsonPrimitive(""),
+            ),
+        ).toString()
+    }
 
     private fun generateXClientToken(timestamp: Long): String {
         val tsStr = timestamp.toString()
@@ -345,9 +364,16 @@ abstract class MovieBox :
     }
 
     private val deviceId by lazy {
-        val bytes = ByteArray(16)
-        SecureRandom().nextBytes(bytes)
-        bytes.joinToString("") { "%02x".format(it) }
+        val saved = preferences.getString("moviebox_device_id", null)
+        if (!saved.isNullOrBlank()) {
+            saved
+        } else {
+            val bytes = ByteArray(16)
+            SecureRandom().nextBytes(bytes)
+            bytes.joinToString("") { "%02x".format(it) }.also {
+                preferences.edit().putString("moviebox_device_id", it).apply()
+            }
+        }
     }
 
     private fun String.md5(): String = toByteArray().md5()
@@ -417,7 +443,13 @@ abstract class MovieBox :
 
     private fun isMobileApi(host: String): Boolean = host.contains("inmoviebox") || host.contains("aoneroom")
 
-    private fun getPreferredHost(): String = preferences.getString(PREF_HOST_KEY, PREF_HOST_DEFAULT) ?: PREF_HOST_DEFAULT
+    private fun getPreferredHost(): String = if (isH5Mode()) {
+        "https://movie-box.co"
+    } else {
+        preferences.getString(PREF_HOST_KEY, PREF_HOST_DEFAULT) ?: PREF_HOST_DEFAULT
+    }
+
+    private fun isH5Mode(): Boolean = (preferences.getString(PREF_API_MODE_KEY, PREF_API_MODE_DEFAULT) ?: PREF_API_MODE_DEFAULT) == "h5"
 
     private fun extractRealStreamUrl(rawUrl: String, signCookie: String?): String {
         if (!signCookie.isNullOrBlank()) {
@@ -1017,44 +1049,48 @@ abstract class MovieBox :
         }
 
         // Mobile subject-api/get filters out regional dubs and omits detailPath.
-        // Best-effort merge from H5 detail; on error/rate-limit keep the mobile list.
-        runCatching {
-            val h5Url = "https://movie-box.co/wefeed-h5api-bff/detail?subjectId=$mainSubjectId"
-            val h5Headers = super.headersBuilder()
-                .set("Origin", "https://movie-box.co")
-                .set("Referer", "https://movie-box.co/")
-                .set("Accept", "application/json")
-                .build()
-            val h5Body = rawH5Get(h5Url, h5Headers).trim()
-            if (h5Body.startsWith("{")) {
-                val h5Data = json.parseToJsonElement(h5Body).obj?.get("data")?.obj
-                val h5Subject = h5Data?.get("subject")?.obj ?: h5Data
-                val h5MainDp = h5Subject?.get("detailPath")?.str
-                    ?: h5Subject?.get("detailUrl")?.str?.substringAfterLast("/")?.substringBefore("?")
-                    ?: ""
-                if (h5MainDp.isNotBlank() && detailPathCache[mainSubjectId].isNullOrBlank()) {
-                    detailPathCache[mainSubjectId] = h5MainDp
-                }
-                val h5Dubs = h5Subject?.get("dubs")?.arr ?: h5Data?.get("dubs")?.arr
-                h5Dubs?.forEach { dubEl ->
-                    val dubObj = dubEl.obj ?: return@forEach
-                    val sid = dubObj["subjectId"]?.str ?: return@forEach
-                    val lang = dubObj["lanName"]?.str ?: "Unknown"
-                    val dubDp = dubObj["detailPath"]?.str
-                        ?: dubObj["detailUrl"]?.str?.substringAfterLast("/")?.substringBefore("?")
+        // Best-effort merge from H5 detail when enabled (or when H5 API mode is active);
+        // on error/rate-limit keep the mobile list.
+        val useH5DubList = isH5Mode() || (preferences.getString(PREF_DUB_SOURCE_KEY, PREF_DUB_SOURCE_DEFAULT) ?: PREF_DUB_SOURCE_DEFAULT) == "h5"
+        if (useH5DubList) {
+            runCatching {
+                val h5Url = "https://movie-box.co/wefeed-h5api-bff/detail?subjectId=$mainSubjectId"
+                val h5Headers = super.headersBuilder()
+                    .set("Origin", "https://movie-box.co")
+                    .set("Referer", "https://movie-box.co/")
+                    .set("Accept", "application/json")
+                    .build()
+                val h5Body = rawH5Get(h5Url, h5Headers).trim()
+                if (h5Body.startsWith("{")) {
+                    val h5Data = json.parseToJsonElement(h5Body).obj?.get("data")?.obj
+                    val h5Subject = h5Data?.get("subject")?.obj ?: h5Data
+                    val h5MainDp = h5Subject?.get("detailPath")?.str
+                        ?: h5Subject?.get("detailUrl")?.str?.substringAfterLast("/")?.substringBefore("?")
                         ?: ""
-                    if (dubDp.isNotBlank()) {
-                        detailPathCache[sid] = dubDp
+                    if (h5MainDp.isNotBlank() && detailPathCache[mainSubjectId].isNullOrBlank()) {
+                        detailPathCache[mainSubjectId] = h5MainDp
                     }
-                    val existingIdx = allIds.indexOfFirst { p -> p.first == sid }
-                    if (existingIdx >= 0) {
-                        val existing = allIds[existingIdx]
-                        if (dubDp.isNotBlank() && !existing.second.contains("^")) {
-                            allIds[existingIdx] = Pair(sid, "${existing.second}^$dubDp")
+                    val h5Dubs = h5Subject?.get("dubs")?.arr ?: h5Data?.get("dubs")?.arr
+                    h5Dubs?.forEach { dubEl ->
+                        val dubObj = dubEl.obj ?: return@forEach
+                        val sid = dubObj["subjectId"]?.str ?: return@forEach
+                        val lang = dubObj["lanName"]?.str ?: "Unknown"
+                        val dubDp = dubObj["detailPath"]?.str
+                            ?: dubObj["detailUrl"]?.str?.substringAfterLast("/")?.substringBefore("?")
+                            ?: ""
+                        if (dubDp.isNotBlank()) {
+                            detailPathCache[sid] = dubDp
                         }
-                    } else {
-                        val storedLang = if (dubDp.isNotBlank()) "$lang^$dubDp" else lang
-                        allIds.add(Pair(sid, storedLang))
+                        val existingIdx = allIds.indexOfFirst { p -> p.first == sid }
+                        if (existingIdx >= 0) {
+                            val existing = allIds[existingIdx]
+                            if (dubDp.isNotBlank() && !existing.second.contains("^")) {
+                                allIds[existingIdx] = Pair(sid, "${existing.second}^$dubDp")
+                            }
+                        } else {
+                            val storedLang = if (dubDp.isNotBlank()) "$lang^$dubDp" else lang
+                            allIds.add(Pair(sid, storedLang))
+                        }
                     }
                 }
             }
@@ -1636,6 +1672,31 @@ abstract class MovieBox :
     }
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
+        val dubSourcePref = ListPreference(screen.context).apply {
+            key = PREF_DUB_SOURCE_KEY
+            title = PREF_DUB_SOURCE_TITLE
+            entries = PREF_DUB_SOURCE_ENTRIES
+            entryValues = PREF_DUB_SOURCE_VALUES
+            setDefaultValue(PREF_DUB_SOURCE_DEFAULT)
+            summary = "Choose whether to use only the mobile API dub list or merge extra dubs from the H5 website API (limited). Currently: %s"
+            isVisible = !isH5Mode()
+        }
+
+        ListPreference(screen.context).apply {
+            key = PREF_API_MODE_KEY
+            title = PREF_API_MODE_TITLE
+            entries = PREF_API_MODE_ENTRIES
+            entryValues = PREF_API_MODE_VALUES
+            setDefaultValue(PREF_API_MODE_DEFAULT)
+            summary = "Mobile API (recommended) or H5 website API (limited: fewer streams and stricter rate limits). Currently: %s"
+            setOnPreferenceChangeListener { _, newValue ->
+                dubSourcePref.isVisible = (newValue as? String) != "h5"
+                true
+            }
+        }.also { screen.addPreference(it) }
+
+        screen.addPreference(dubSourcePref)
+
         ListPreference(screen.context).apply {
             key = PREF_HOST_KEY
             title = PREF_HOST_TITLE
@@ -1808,6 +1869,30 @@ abstract class MovieBox :
         // hosts report cdnThrottleLevel=1 and route to the throttled sbcdn3
         // Edge-Cache CDN (~0.6 MB/s aggregate — constant buffering). Default
         // and ordering follow the working reference providers (api3 first).
+        private const val PREF_API_MODE_KEY = "pref_api_mode"
+        private const val PREF_API_MODE_TITLE = "API Mode"
+        private const val PREF_API_MODE_DEFAULT = "mobile"
+        private val PREF_API_MODE_ENTRIES = arrayOf(
+            "Mobile API (Recommended)",
+            "H5 Website API (Limited)",
+        )
+        private val PREF_API_MODE_VALUES = arrayOf(
+            "mobile",
+            "h5",
+        )
+
+        private const val PREF_DUB_SOURCE_KEY = "pref_dub_source"
+        private const val PREF_DUB_SOURCE_TITLE = "Dub List Source"
+        private const val PREF_DUB_SOURCE_DEFAULT = "h5"
+        private val PREF_DUB_SOURCE_ENTRIES = arrayOf(
+            "H5 Website API (Merge all dubs)",
+            "Mobile API only",
+        )
+        private val PREF_DUB_SOURCE_VALUES = arrayOf(
+            "h5",
+            "mobile",
+        )
+
         private const val PREF_HOST_DEFAULT = "https://api3.aoneroom.com"
         private val PREF_HOST_ENTRIES = arrayOf(
             "api3.aoneroom.com (Recommended)",
