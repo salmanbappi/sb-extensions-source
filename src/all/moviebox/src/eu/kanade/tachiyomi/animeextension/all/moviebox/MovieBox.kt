@@ -1562,18 +1562,14 @@ abstract class MovieBox :
         val videos = mutableListOf<Video>()
         val captionCache = HashMap<String, List<Track>>()
 
-        // 1. Mobile play-info/v2. The mobile BFF returns real streams when the
-        // request carries the legacy playback version_code (50020132) and the
-        // certificate-salted X-Client-Build header. Newer version codes
-        // (50020139+) still get the 23-second guest decoy.
+        // 1. Mobile play-info/v2 (DASH when enabled) and TV BFF (MP4). TV BFF is
+        // the default MP4 source; the mobile stream is included when the DASH
+        // preference is enabled. Both use the legacy playback version_code
+        // (50020132) and the certificate-salted X-Client-Build header.
         val mobileVideos = fetchMobilePlayInfoVideos(sid, lang, se, ep, captionCache)
-        if (mobileVideos.isNotEmpty()) return mobileVideos
-
-        // 2. Native TV BFF fallback (no login required). The TV BFF returns the
-        // real per-resolution resources and covers titles where the mobile
-        // play-info stream is DASH-only and DASH is disabled.
         val nativeVideos = fetchTvBffPlayback(sid, se, ep, lang, captionCache)
-        if (nativeVideos.isNotEmpty()) return nativeVideos
+        val combinedVideos = (nativeVideos + mobileVideos).distinctBy { it.videoUrl to it.videoTitle }
+        if (combinedVideos.isNotEmpty()) return combinedVideos
 
         var activeDetailPath = detailPath.trim()
 
@@ -1581,7 +1577,7 @@ abstract class MovieBox :
             activeDetailPath = getDetailPathForSubject(sid)
         }
 
-        // 3. Try web/H5 play endpoint on movieboxhd.net (serves real full streams
+        // 2. Try web/H5 play endpoint on movieboxhd.net (serves real full streams
         // as a last-resort fallback)
         if (activeDetailPath.isNotBlank()) {
             val subDomain = "https://movieboxhd.net"
@@ -1632,7 +1628,7 @@ abstract class MovieBox :
 
         if (videos.isNotEmpty()) return videos
 
-        // 4. Fallback to resourceDetectors
+        // 3. Fallback to resourceDetectors
         if (videos.isEmpty()) {
             videos.addAll(fetchDetectorFallbackVideos(sid, lang))
         }
@@ -2162,9 +2158,9 @@ abstract class MovieBox :
         private const val PREF_AUDIO_EXCLUDE_TITLE = "Excluded Audio Languages"
 
         private const val PREF_ENABLE_DASH_KEY = "pref_enable_dash"
-        private const val PREF_ENABLE_DASH_TITLE = "Enable DASH streams"
-        private const val PREF_ENABLE_DASH_SUMMARY = "Include DASH (.mpd) streams alongside MP4. Disabled by default."
-        private const val PREF_ENABLE_DASH_DEFAULT = false
+        private const val PREF_ENABLE_DASH_TITLE = "Enable DASH streams (Mobile API)"
+        private const val PREF_ENABLE_DASH_SUMMARY = "Include mobile API DASH (.mpd) streams. TV BFF MP4 is always added and preferred."
+        private const val PREF_ENABLE_DASH_DEFAULT = true
 
         private const val PREF_THUMBNAILS_KEY = "pref_show_thumbnails"
         private const val PREF_THUMBNAILS_TITLE = "Show episode thumbnails"
