@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.animeextension.all.anidap
 
+import android.app.Application
 import android.net.Uri
 import android.util.Base64
 import androidx.preference.ListPreference
@@ -65,6 +66,7 @@ abstract class Anidap :
 
     private val preferences by getPreferencesLazy()
     private val json: Json by injectLazy()
+    private val application by injectLazy<Application>()
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
     private var proxy: LocalProxyServer? = null
@@ -72,6 +74,44 @@ abstract class Anidap :
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .add("Referer", "$baseUrl/")
         .add("Origin", baseUrl)
+
+    /**
+     * The chad API only hands out plain source URLs to clients that present the `_amx_id`
+     * cookie issued by its browser check. Requests without it receive opaque `v1.` tokens,
+     * which is why only Nero used to play.
+     */
+    private suspend fun ensureAmxCookie(): Pair<String, String>? {
+        AmxCookie.cached()?.let { return it }
+
+        val savedCookie = preferences.getString("amx_cookie", null)
+        val savedUserAgent = preferences.getString("amx_ua", null)
+        val savedAt = preferences.getLong("amx_at", 0L)
+        if (!savedCookie.isNullOrBlank() &&
+            !savedUserAgent.isNullOrBlank() &&
+            System.currentTimeMillis() - savedAt < AMX_COOKIE_TTL_MS
+        ) {
+            AmxCookie.seed(savedCookie, savedUserAgent, savedAt)
+            return savedCookie to savedUserAgent
+        }
+
+        val fetched = AmxCookie.get(application) ?: return null
+        preferences.edit()
+            .putString("amx_cookie", fetched.first)
+            .putString("amx_ua", fetched.second)
+            .putLong("amx_at", System.currentTimeMillis())
+            .apply()
+        return fetched
+    }
+
+    private suspend fun chadHeaders(): Headers {
+        val cookie = ensureAmxCookie()
+        return headers.newBuilder().apply {
+            if (cookie != null) {
+                set("Cookie", cookie.first)
+                set("User-Agent", cookie.second)
+            }
+        }.build()
+    }
 
     // ============================== Proxy =================================
     //
@@ -218,7 +258,7 @@ abstract class Anidap :
 
             val episodesDeferred = if (fetchEpisodes) {
                 async {
-                    val request = GET("https://chad.anidap.lol/rest/api/episodes?id=$slug", headers)
+                    val request = GET("https://chad.anidap.lol/rest/api/episodes?id=$slug", chadHeaders())
                     val body = client.newCall(request).execute().use { it.body.string() }
 
                     val epItems = runCatching {
@@ -387,7 +427,7 @@ abstract class Anidap :
         val animeId = episode.url.substringBefore("?")
         val epNum = episode.url.substringAfter("ep=").substringBefore("&")
 
-        val serversRequest = GET("https://chad.anidap.lol/rest/api/servers?id=$animeId&epNum=$epNum", headers)
+        val serversRequest = GET("https://chad.anidap.lol/rest/api/servers?id=$animeId&epNum=$epNum", chadHeaders())
         val serversData = runCatching {
             client.newCall(serversRequest).execute().use { it.parseAs<ServersResponse>(json) }
         }.getOrNull() ?: ServersResponse()
@@ -459,7 +499,7 @@ abstract class Anidap :
     }
 
     /** Fetch videos for proxied servers through the local proxy (injects CDN headers per request). */
-    private fun fetchProxiedVideos(animeId: String, epNum: String, providerId: String, type: String): List<Video> {
+    private suspend fun fetchProxiedVideos(animeId: String, epNum: String, providerId: String, type: String): List<Video> {
         val sourcesData = fetchSources(animeId, epNum, providerId, type) ?: return emptyList()
         val sources = sourcesData.sourceList()
         if (sources.isEmpty()) return emptyList()
@@ -502,7 +542,7 @@ abstract class Anidap :
     }
 
     /** Fetch videos for all other servers using existing extractors. */
-    private fun fetchPlainVideos(animeId: String, epNum: String, providerId: String, type: String): List<Video> {
+    private suspend fun fetchPlainVideos(animeId: String, epNum: String, providerId: String, type: String): List<Video> {
         val sourcesData = fetchSources(animeId, epNum, providerId, type) ?: return emptyList()
         val sources = sourcesData.sourceList()
         if (sources.isEmpty()) return emptyList()
@@ -541,11 +581,11 @@ abstract class Anidap :
         return videos
     }
 
-    private fun fetchSources(animeId: String, epNum: String, providerId: String, type: String): SourcesResponse? {
+    private suspend fun fetchSources(animeId: String, epNum: String, providerId: String, type: String): SourcesResponse? {
         val requestUrl = "https://chad.anidap.lol/rest/api/sources" +
             "?id=$animeId&epNum=$epNum&type=$type&providerId=$providerId"
         return runCatching {
-            client.newCall(GET(requestUrl, headers)).execute().use { it.parseAs<SourcesResponse>(json) }
+            client.newCall(GET(requestUrl, chadHeaders())).execute().use { it.parseAs<SourcesResponse>(json) }
         }.getOrNull()
     }
 
@@ -634,7 +674,7 @@ abstract class Anidap :
     private fun String.toHttpUrlOrNull(): okhttp3.HttpUrl? = runCatching { toHttpUrl() }.getOrNull()
 
     private fun sortHostersByPreference(hosters: List<Hoster>): List<Hoster> {
-        val preferredServer = preferences.getString("pref_preferred_server", "yuki") ?: "yuki"
+        val preferredServer = preferences.getString("pref_preferred_server", "nero") ?: "nero"
         return hosters.sortedWith(
             compareBy { hoster ->
                 val name = hoster.hosterName.lowercase()
@@ -798,6 +838,7 @@ abstract class Anidap :
 
     companion object {
         private const val THUMBNAILS_PREFIX = "thumbnails:"
+        private const val AMX_COOKIE_TTL_MS = 45 * 60 * 1000L
 
         /**
          * Providers that play straight from the API URL. Everything else goes through
@@ -808,9 +849,10 @@ abstract class Anidap :
         /** Provider ids currently active on Anidap for settings screen. */
         private val KNOWN_SERVERS = listOf(
             "nero" to "Nero",
+            "beep" to "Beep",
+            "kite" to "Kite",
             "yuki" to "Yuki",
             "zuna" to "Zuna",
-            "loli" to "Loli",
         )
     }
 }
