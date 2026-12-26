@@ -1369,12 +1369,11 @@ abstract class MovieBox :
         val langSuffix = getLangSuffix(lang)
         val videos = mutableListOf<Video>()
 
-        fun isDecoy(streamUrl: String, duration: Int): Boolean =
-            streamUrl.isBlank() ||
-                streamUrl.startsWith("magnet:") ||
-                streamUrl.contains("macdn.aoneroom.com/other/") ||
-                streamUrl.contains("b164fbfb43477929") ||
-                duration in 1..119
+        fun isDecoy(streamUrl: String, duration: Int): Boolean = streamUrl.isBlank() ||
+            streamUrl.startsWith("magnet:") ||
+            streamUrl.contains("macdn.aoneroom.com/other/") ||
+            streamUrl.contains("b164fbfb43477929") ||
+            duration in 1..119
 
         // Captions are keyed by resourceId but identical across resolutions,
         // so resolve them once for the first resource and reuse.
