@@ -242,6 +242,12 @@ abstract class MovieBox :
     // canonical string is re-signed with this key and the request retried once.
     private val signingKeyAlt = "WHFuMm5uTzQxL0w5Mm8xaXVYaFNMSFRiWHZZNFo1Wlo2Mm04bVNMQQ=="
 
+    // Native TV BFF host. The mobile `play-info` route only returns the
+    // 23-second "update the app" decoy to guest identities, while this route
+    // returns the real `resources[]` list using the same mobile signing key and
+    // headers, with no account/login required.
+    private val tvBffHost = "https://tv.aoneroom.com"
+
     // The stream/resource CDNs (sacdn/macdn/bcdn.hakunaymatata.com, *.aoneroom.com)
     // reject desktop browser UAs with HTTP 428 Forbidden; only the Android app's
     // Cronet UA is served. Video and API requests must both carry this UA.
@@ -489,11 +495,10 @@ abstract class MovieBox :
 
     /**
      * MovieBox's H5 API only serves the real streams when both `x-fetc-url` and
-     * `x-fetch-thief` end with a single non-breaking-space byte (0xA0); without
-     * them it returns the 23-second "update the app" decoy video. OkHttp's
-     * Headers.Builder trims trailing Unicode whitespace (including \u00a0) and
-     * encodes Strings as UTF-8, so normal requests never carry the required
-     * byte. This writes the HTTP request directly so the exact bytes are sent.
+     * `x-fetch-thief` end with a U+00A0 character encoded as UTF-8 (C2 A0);
+     * without them it returns the 23-second "update the app" decoy video.
+     * OkHttp's Headers.Builder rejects non-ASCII header values, so this writes
+     * the HTTP request directly to send the exact bytes.
      */
     private fun rawH5Get(urlString: String, headers: Headers): String {
         val url = urlString.toHttpUrlOrNull() ?: throw IOException("Invalid URL: $urlString")
@@ -533,10 +538,12 @@ abstract class MovieBox :
                 }
                 writeText("$name: ${headers.value(i)}\r\n")
             }
+            // The API expects the UTF-8 encoding of U+00A0 (C2 A0), not a raw
+            // 0xA0 byte. Raw 0xA0 makes the server return the 23-second decoy.
             writeText("x-fetc-url: h5sec")
-            request.write(0xA0)
+            request.write(byteArrayOf(0xC2.toByte(), 0xA0.toByte()))
             writeText("\r\nx-fetch-thief: everyday")
-            request.write(0xA0)
+            request.write(byteArrayOf(0xC2.toByte(), 0xA0.toByte()))
             writeText("\r\nConnection: close\r\n\r\n")
 
             val output = socket.outputStream
@@ -1328,16 +1335,162 @@ abstract class MovieBox :
         }
     }
 
+    private suspend fun fetchTvBffPlayback(
+        sid: String,
+        se: String,
+        ep: String,
+        lang: String,
+        captionCache: MutableMap<String, List<Track>>,
+    ): List<Video> {
+        // v1 is used instead of v2 because v1 returns the accurate
+        // per-resolution URLs; v2 can repeat the 480p URL for 1080p.
+        val url = "$tvBffHost/wefeed-tv-bff/subject/play-info" +
+            "?subjectId=$sid&se=$se&ep=$ep&vipLevel=1&host=tv.aoneroom.com"
+        val body = try {
+            val request = GET(url, getApiHeaders(url, isPlayback = true, forceNoToken = true))
+            val text = client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    ""
+                } else {
+                    response.body.string().trim()
+                }
+            }
+            if (!text.startsWith("{")) return emptyList()
+            text
+        } catch (_: Exception) {
+            return emptyList()
+        }
+
+        val dataObj = runCatching {
+            json.parseToJsonElement(body).obj?.get("data")?.obj
+        }.getOrNull() ?: return emptyList()
+
+        val enableDash = preferences.getBoolean(PREF_ENABLE_DASH_KEY, PREF_ENABLE_DASH_DEFAULT)
+        val langSuffix = getLangSuffix(lang)
+        val videos = mutableListOf<Video>()
+
+        fun isDecoy(streamUrl: String, duration: Int): Boolean =
+            streamUrl.isBlank() ||
+                streamUrl.startsWith("magnet:") ||
+                streamUrl.contains("macdn.aoneroom.com/other/") ||
+                streamUrl.contains("b164fbfb43477929") ||
+                duration in 1..119
+
+        // Captions are keyed by resourceId but identical across resolutions,
+        // so resolve them once for the first resource and reuse.
+        val firstResourceId = dataObj["resources"]?.arr
+            ?.firstNotNullOfOrNull { it.obj?.get("resourceId")?.str?.takeIf { id -> id.isNotBlank() } }
+            ?: dataObj["streams"]?.arr
+                ?.firstNotNullOfOrNull { it.obj?.get("resourceId")?.str?.takeIf { id -> id.isNotBlank() } }
+        val captionTracks = if (firstResourceId != null) {
+            val capKey = "tv|$firstResourceId"
+            captionCache[capKey] ?: fetchExternalCaptions(sid, "", se, ep, firstResourceId).also {
+                captionCache[capKey] = it
+            }
+        } else {
+            emptyList<Track>()
+        }.distinctBy { it.url }
+
+        val resourceHeaders = Headers.Builder()
+            .add("User-Agent", movieboxAppUa)
+            .build()
+
+        dataObj["resources"]?.arr?.forEach { element ->
+            val obj = element.obj ?: return@forEach
+            val rawUrl = obj["url"]?.str ?: return@forEach
+            val duration = obj["duration"]?.jsonPrimitive?.intOrNull ?: 0
+            if (isDecoy(rawUrl, duration)) return@forEach
+
+            val resLabel = obj["resolution"]?.str?.ifBlank { null } ?: "Auto"
+            val resInt = resLabel.filter { it.isDigit() }.toIntOrNull()
+            val codec = obj["codec"]?.str ?: obj["codecName"]?.str
+            val formatTag = when {
+                rawUrl.contains(".m3u8") -> "HLS"
+                rawUrl.endsWith(".mpd") || rawUrl.contains("/dash/") -> "DASH"
+                else -> "MP4"
+            }
+            videos.add(
+                Video(
+                    videoUrl = rawUrl,
+                    videoTitle = buildString {
+                        append(resLabel)
+                        append(" (")
+                        append(formatTag)
+                        append(langSuffix)
+                        if (!codec.isNullOrBlank()) append(" $codec")
+                        append(')')
+                    },
+                    headers = resourceHeaders,
+                    resolution = resInt,
+                    subtitleTracks = captionTracks,
+                ),
+            )
+        }
+
+        dataObj["streams"]?.arr?.forEach { element ->
+            val obj = element.obj ?: return@forEach
+            val rawUrl = obj["url"]?.str ?: return@forEach
+            val duration = obj["duration"]?.jsonPrimitive?.intOrNull ?: 0
+            val signCookie = obj["signCookie"]?.str?.trim()?.trimEnd(';')
+            val resolvedUrl = extractRealStreamUrl(rawUrl, signCookie)
+            if (isDecoy(resolvedUrl, duration)) return@forEach
+
+            val isDash = resolvedUrl.endsWith(".mpd") || resolvedUrl.contains("/dash/")
+            if (isDash && !enableDash) return@forEach
+            val formatTag = when {
+                isDash -> "DASH"
+                resolvedUrl.contains(".m3u8") -> "HLS"
+                else -> "MP4"
+            }
+            val signHeaderKey = obj["signHeaderKey"]?.str?.ifBlank { "X-MB-Token" } ?: "X-MB-Token"
+            val headers = Headers.Builder()
+                .add("User-Agent", movieboxAppUa)
+                .apply {
+                    if (!signCookie.isNullOrBlank()) {
+                        add(signHeaderKey, signCookie)
+                        add("Cookie", signCookie)
+                    }
+                }
+                .build()
+            val resolutions = obj["resolutions"]?.str
+                ?.split(",")
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.takeIf { it.isNotEmpty() }
+                ?: listOf("Auto")
+            resolutions.forEach { resolution ->
+                videos.add(
+                    Video(
+                        videoUrl = resolvedUrl,
+                        videoTitle = "$resolution ($formatTag$langSuffix)",
+                        headers = headers,
+                        resolution = resolution.filter { it.isDigit() }.toIntOrNull(),
+                        subtitleTracks = captionTracks,
+                    ),
+                )
+            }
+        }
+
+        return videos
+    }
+
     private suspend fun fetchVideosForSubject(sid: String, lang: String, se: String, ep: String, detailPath: String = ""): List<Video> {
         val enableDash = preferences.getBoolean(PREF_ENABLE_DASH_KEY, PREF_ENABLE_DASH_DEFAULT)
         val videos = mutableListOf<Video>()
+        val captionCache = HashMap<String, List<Track>>()
+
+        // 0. Native BFF playback (no login required). The mobile play-info
+        // route is poisoned with a 23-second decoy for guests, but the TV BFF
+        // route returns the real per-resolution resources. Prefer it over the
+        // H5 web API, which is limited and currently also serves the decoy.
+        val nativeVideos = fetchTvBffPlayback(sid, se, ep, lang, captionCache)
+        if (nativeVideos.isNotEmpty()) return nativeVideos
+
         var activeDetailPath = detailPath.trim()
 
         if (activeDetailPath.isBlank()) {
             activeDetailPath = getDetailPathForSubject(sid)
         }
-
-        val captionCache = HashMap<String, List<Track>>()
 
         suspend fun tryMobilePlayInfo(): Boolean {
             val playUrl = "/wefeed-mobile-bff/subject-api/play-info/v2?subjectId=$sid&se=$se&ep=$ep"
@@ -1361,7 +1514,6 @@ abstract class MovieBox :
                 val streamId = obj["id"]?.str ?: ""
                 val headers = Headers.Builder()
                     .add("User-Agent", movieboxAppUa)
-                    .add("Referer", "https://moviebox.ph/")
                     .apply { if (!cleanCookie.isNullOrBlank()) add("Cookie", cleanCookie) }
                     .build()
 
@@ -1411,8 +1563,9 @@ abstract class MovieBox :
             // H5 endpoints reject requests that still carry the default
             // moviebox.ph Referer from headersBuilder(); set (not add) these
             // headers so only the H5 origin is sent. rawH5Get supplies the
-            // x-fetc-url and x-fetch-thief trailing 0xA0 bytes that OkHttp
-            // would trim; without x-fetch-thief the API returns a decoy video.
+            // x-fetc-url and x-fetch-thief trailing UTF-8 NBSP bytes that
+            // OkHttp would reject; without x-fetch-thief the API returns a
+            // decoy video.
             val mbHeaders = super.headersBuilder()
                 .set("Origin", subDomain)
                 .set("Referer", "$subDomain/movies/$activeDetailPath?id=$sid&type=/movie/detail&detailSe=&detailEp=&lang=en")
@@ -1472,7 +1625,6 @@ abstract class MovieBox :
 
         val fallbackHeaders = Headers.Builder()
             .add("User-Agent", movieboxAppUa)
-            .add("Referer", "https://moviebox.ph/")
             .build()
 
         detectors.forEach { detectorEl ->
