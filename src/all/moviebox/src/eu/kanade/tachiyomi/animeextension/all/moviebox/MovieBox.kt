@@ -885,7 +885,7 @@ abstract class MovieBox :
 
     override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = withContext(Dispatchers.IO) {
         val id = anime.url.substringAfterLast("/").substringBefore("|")
-        val subDomain = "https://moviebox01.com"
+        val subDomain = "https://movie-box.co"
         val url = "$subDomain/wefeed-h5api-bff/subject/detail-rec?subjectId=$id&page=1&perPage=12"
         val h5Headers = super.headersBuilder()
             .set("Origin", subDomain)
@@ -1016,6 +1016,50 @@ abstract class MovieBox :
             if (allIds.none { p -> p.first == sid }) allIds.add(Pair(sid, storedLang))
         }
 
+        // Mobile subject-api/get filters out regional dubs and omits detailPath.
+        // Best-effort merge from H5 detail; on error/rate-limit keep the mobile list.
+        runCatching {
+            val h5Url = "https://movie-box.co/wefeed-h5api-bff/detail?subjectId=$mainSubjectId"
+            val h5Headers = super.headersBuilder()
+                .set("Origin", "https://movie-box.co")
+                .set("Referer", "https://movie-box.co/")
+                .set("Accept", "application/json")
+                .build()
+            val h5Body = rawH5Get(h5Url, h5Headers).trim()
+            if (h5Body.startsWith("{")) {
+                val h5Data = json.parseToJsonElement(h5Body).obj?.get("data")?.obj
+                val h5Subject = h5Data?.get("subject")?.obj ?: h5Data
+                val h5MainDp = h5Subject?.get("detailPath")?.str
+                    ?: h5Subject?.get("detailUrl")?.str?.substringAfterLast("/")?.substringBefore("?")
+                    ?: ""
+                if (h5MainDp.isNotBlank() && detailPathCache[mainSubjectId].isNullOrBlank()) {
+                    detailPathCache[mainSubjectId] = h5MainDp
+                }
+                val h5Dubs = h5Subject?.get("dubs")?.arr ?: h5Data?.get("dubs")?.arr
+                h5Dubs?.forEach { dubEl ->
+                    val dubObj = dubEl.obj ?: return@forEach
+                    val sid = dubObj["subjectId"]?.str ?: return@forEach
+                    val lang = dubObj["lanName"]?.str ?: "Unknown"
+                    val dubDp = dubObj["detailPath"]?.str
+                        ?: dubObj["detailUrl"]?.str?.substringAfterLast("/")?.substringBefore("?")
+                        ?: ""
+                    if (dubDp.isNotBlank()) {
+                        detailPathCache[sid] = dubDp
+                    }
+                    val existingIdx = allIds.indexOfFirst { p -> p.first == sid }
+                    if (existingIdx >= 0) {
+                        val existing = allIds[existingIdx]
+                        if (dubDp.isNotBlank() && !existing.second.contains("^")) {
+                            allIds[existingIdx] = Pair(sid, "${existing.second}^$dubDp")
+                        }
+                    } else {
+                        val storedLang = if (dubDp.isNotBlank()) "$lang^$dubDp" else lang
+                        allIds.add(Pair(sid, storedLang))
+                    }
+                }
+            }
+        }
+
         val episodes = mutableListOf<SEpisode>()
         val seasonsMap = mutableMapOf<Int, MutableSet<Int>>()
 
@@ -1138,12 +1182,12 @@ abstract class MovieBox :
     private suspend fun getDetailPathForSubject(sid: String): String {
         detailPathCache[sid]?.let { return it }
 
-        // 1. Try moviebox01.com H5 detail
+        // 1. Try movie-box.co H5 detail
         try {
-            val url = "https://moviebox01.com/wefeed-h5api-bff/detail?subjectId=$sid"
+            val url = "https://movie-box.co/wefeed-h5api-bff/detail?subjectId=$sid"
             val headers = super.headersBuilder()
-                .set("Origin", "https://moviebox01.com")
-                .set("Referer", "https://moviebox01.com/")
+                .set("Origin", "https://movie-box.co")
+                .set("Referer", "https://movie-box.co/")
                 .set("Accept", "application/json")
                 .build()
             val body = rawH5Get(url, headers)
@@ -1259,7 +1303,7 @@ abstract class MovieBox :
 
         // 1. Try web/H5 play endpoint (matches CNCVerse MovieBoxProviderIN)
         if (activeDetailPath.isNotBlank()) {
-            val subDomain = "https://moviebox01.com"
+            val subDomain = "https://movie-box.co"
             val mbUrl = "$subDomain/wefeed-h5api-bff/subject/play?subjectId=$sid&se=$se&ep=$ep&detailPath=$activeDetailPath&streamSignType=1&supportCodecs%5Bhevc%5D=1&supportCodecs%5Bh264%5D=1"
             val token = bearerToken?.takeIf { isTokenValid(it) }
                 ?: preferences.getString("moviebox_bearer_token", null)?.takeIf { isTokenValid(it) }
