@@ -444,7 +444,7 @@ abstract class MovieBox :
     private fun isMobileApi(host: String): Boolean = host.contains("inmoviebox") || host.contains("aoneroom")
 
     private fun getPreferredHost(): String = if (isH5Mode()) {
-        "https://movie-box.co"
+        "https://moviebox01.com"
     } else {
         preferences.getString(PREF_HOST_KEY, PREF_HOST_DEFAULT) ?: PREF_HOST_DEFAULT
     }
@@ -640,14 +640,16 @@ abstract class MovieBox :
             val adaptivePath = if (isMobileApi(host)) {
                 urlPath
                     .replace("/wefeed-h5api-bff/detail", "/wefeed-mobile-bff/subject-api/get")
-                    .replace("/wefeed-h5api-bff/subject/play", "/wefeed-mobile-bff/subject-api/play-info")
+                    .replace("/wefeed-h5api-bff/subject/play", "/wefeed-mobile-bff/subject-api/play-info/v2")
                     .replace("/wefeed-h5api-bff/subject/search", "/wefeed-mobile-bff/subject-api/search/v2")
                     .replace("/wefeed-h5api-bff/subject/filter", "/wefeed-mobile-bff/subject-api/list")
                     .replace("/wefeed-h5api-bff/ranking-list/content", "/wefeed-mobile-bff/tab/ranking-list")
             } else {
                 urlPath
                     .replace("/wefeed-mobile-bff/subject-api/get", "/wefeed-h5api-bff/detail")
+                    .replace("/wefeed-mobile-bff/subject-api/season-info/v2", "/wefeed-h5api-bff/detail")
                     .replace("/wefeed-mobile-bff/subject-api/season-info", "/wefeed-h5api-bff/detail")
+                    .replace("/wefeed-mobile-bff/subject-api/play-info/v2", "/wefeed-h5api-bff/subject/play")
                     .replace("/wefeed-mobile-bff/subject-api/play-info", "/wefeed-h5api-bff/subject/play")
                     .replace("/wefeed-mobile-bff/subject-api/search/v2", "/wefeed-h5api-bff/subject/search")
                     .replace("/wefeed-mobile-bff/subject-api/list", "/wefeed-h5api-bff/subject/filter")
@@ -917,7 +919,7 @@ abstract class MovieBox :
 
     override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = withContext(Dispatchers.IO) {
         val id = anime.url.substringAfterLast("/").substringBefore("|")
-        val subDomain = "https://movie-box.co"
+        val subDomain = "https://moviebox01.com"
         val url = "$subDomain/wefeed-h5api-bff/subject/detail-rec?subjectId=$id&page=1&perPage=12"
         val h5Headers = super.headersBuilder()
             .set("Origin", subDomain)
@@ -1054,10 +1056,10 @@ abstract class MovieBox :
         val useH5DubList = isH5Mode() || (preferences.getString(PREF_DUB_SOURCE_KEY, PREF_DUB_SOURCE_DEFAULT) ?: PREF_DUB_SOURCE_DEFAULT) == "h5"
         if (useH5DubList) {
             runCatching {
-                val h5Url = "https://movie-box.co/wefeed-h5api-bff/detail?subjectId=$mainSubjectId"
+                val h5Url = "https://moviebox01.com/wefeed-h5api-bff/detail?subjectId=$mainSubjectId"
                 val h5Headers = super.headersBuilder()
-                    .set("Origin", "https://movie-box.co")
-                    .set("Referer", "https://movie-box.co/")
+                    .set("Origin", "https://moviebox01.com")
+                    .set("Referer", "https://moviebox01.com/")
                     .set("Accept", "application/json")
                     .build()
                 val h5Body = rawH5Get(h5Url, h5Headers).trim()
@@ -1099,14 +1101,14 @@ abstract class MovieBox :
         val episodes = mutableListOf<SEpisode>()
         val seasonsMap = mutableMapOf<Int, MutableSet<Int>>()
 
-        val seasonsRes = safeGetJsonWithHeaders("/wefeed-mobile-bff/subject-api/season-info?subjectId=$mainSubjectId", token = token, isDetails = true)?.first
+        val seasonsRes = safeGetJsonWithHeaders("/wefeed-mobile-bff/subject-api/season-info/v2?subjectId=$mainSubjectId", token = token, isDetails = true)?.first
         val seasonsData = seasonsRes?.obj?.get("data")?.obj ?: seasonsRes?.obj ?: data
         val resource = seasonsData["resource"]?.obj ?: seasonsData
         var seasons = resource["seasons"]?.arr ?: seasonsData["seasons"]?.arr
 
         if (seasons.isNullOrEmpty() && allIds.size > 1) {
             for ((sid, _) in allIds.drop(1)) {
-                val fallbackRes = safeGetJsonWithHeaders("/wefeed-mobile-bff/subject-api/season-info?subjectId=$sid", token = token, isDetails = true)?.first
+                val fallbackRes = safeGetJsonWithHeaders("/wefeed-mobile-bff/subject-api/season-info/v2?subjectId=$sid", token = token, isDetails = true)?.first
                 val fbData = fallbackRes?.obj?.get("data")?.obj ?: fallbackRes?.obj
                 val fbResource = fbData?.get("resource")?.obj ?: fbData
                 val fbSeasons = fbResource?.get("seasons")?.arr ?: fbData?.get("seasons")?.arr
@@ -1218,12 +1220,12 @@ abstract class MovieBox :
     private suspend fun getDetailPathForSubject(sid: String): String {
         detailPathCache[sid]?.let { return it }
 
-        // 1. Try movie-box.co H5 detail
+        // 1. Try moviebox01.com H5 detail
         try {
-            val url = "https://movie-box.co/wefeed-h5api-bff/detail?subjectId=$sid"
+            val url = "https://moviebox01.com/wefeed-h5api-bff/detail?subjectId=$sid"
             val headers = super.headersBuilder()
-                .set("Origin", "https://movie-box.co")
-                .set("Referer", "https://movie-box.co/")
+                .set("Origin", "https://moviebox01.com")
+                .set("Referer", "https://moviebox01.com/")
                 .set("Accept", "application/json")
                 .build()
             val body = rawH5Get(url, headers)
@@ -1337,9 +1339,75 @@ abstract class MovieBox :
 
         val captionCache = HashMap<String, List<Track>>()
 
-        // 1. Try web/H5 play endpoint (matches CNCVerse MovieBoxProviderIN)
+        suspend fun tryMobilePlayInfo(): Boolean {
+            val playUrl = "/wefeed-mobile-bff/subject-api/play-info/v2?subjectId=$sid&se=$se&ep=$ep"
+            val jsonRes = safeGetJsonWithHeaders(playUrl, isPlayback = true)?.first
+            val dataObj = jsonRes?.obj?.get("data")?.obj
+            val internalSubs = parseCaptionTracks(dataObj)
+            dataObj?.get("streams")?.arr?.forEach { stream ->
+                val obj = stream.obj ?: return@forEach
+                val rawUrl = obj["url"]?.str ?: return@forEach
+                val signCookie = obj["signCookie"]?.str
+                val cleanCookie = signCookie?.trim()?.trimEnd(';')
+                val resolvedUrl = extractRealStreamUrl(rawUrl, cleanCookie)
+                if (resolvedUrl.startsWith("magnet:") ||
+                    resolvedUrl.contains("b164fbfb43477929") ||
+                    resolvedUrl.contains("macdn.aoneroom.com/other/")
+                ) {
+                    return@forEach
+                }
+
+                val res = obj["resolutions"]?.str ?: "Auto"
+                val streamId = obj["id"]?.str ?: ""
+                val headers = Headers.Builder()
+                    .add("User-Agent", movieboxAppUa)
+                    .add("Referer", "https://moviebox.ph/")
+                    .apply { if (!cleanCookie.isNullOrBlank()) add("Cookie", cleanCookie) }
+                    .build()
+
+                val subtitleTracks = mutableListOf<Track>()
+                subtitleTracks.addAll(internalSubs)
+                subtitleTracks.addAll(parseCaptionTracks(obj))
+                if (streamId.isNotBlank()) {
+                    val dataResourceId = dataObj?.get("resourceId")?.str
+                    val resId = obj["resourceId"]?.str ?: dataResourceId
+                    val capKey = "$streamId|${resId.orEmpty()}"
+                    val cachedCaps = captionCache[capKey] ?: fetchExternalCaptions(sid, streamId, se, ep, resId).also {
+                        captionCache[capKey] = it
+                    }
+                    subtitleTracks.addAll(cachedCaps)
+                }
+                val distinctSubs = subtitleTracks.distinctBy { it.url }
+
+                val isDash = resolvedUrl.endsWith(".mpd") || resolvedUrl.contains("/dash/")
+                if (isDash && !enableDash) return@forEach
+                val formatTag = if (isDash) "DASH" else "MP4"
+                val langSuffix = getLangSuffix(lang)
+                res.split(",").forEach { r ->
+                    val cleanRes = r.trim()
+                    val resInt = cleanRes.toIntOrNull()
+                    videos.add(
+                        Video(
+                            videoUrl = resolvedUrl,
+                            videoTitle = "$cleanRes ($formatTag$langSuffix)",
+                            headers = headers,
+                            resolution = resInt,
+                            subtitleTracks = distinctSubs,
+                        ),
+                    )
+                }
+            }
+            return videos.isNotEmpty()
+        }
+
+        // 1. Prefer the official mobile app play-info/v2 endpoint when not in H5 mode
+        if (!isH5Mode() && tryMobilePlayInfo()) {
+            return videos
+        }
+
+        // 2. Try web/H5 play endpoint (primary in H5 mode, fallback in mobile mode)
         if (activeDetailPath.isNotBlank()) {
-            val subDomain = "https://movie-box.co"
+            val subDomain = "https://moviebox01.com"
             val mbUrl = "$subDomain/wefeed-h5api-bff/subject/play?subjectId=$sid&se=$se&ep=$ep&detailPath=$activeDetailPath&streamSignType=1&supportCodecs%5Bhevc%5D=1&supportCodecs%5Bh264%5D=1"
             val token = bearerToken?.takeIf { isTokenValid(it) }
                 ?: preferences.getString("moviebox_bearer_token", null)?.takeIf { isTokenValid(it) }
@@ -1380,72 +1448,18 @@ abstract class MovieBox :
                     }
                 }
             } catch (_: Exception) {
-                // Ignore and fall back to play-info below
+                // Ignore and fall back to play-info/v2 below
             }
         }
 
         if (videos.isNotEmpty()) return videos
 
-        // 2. Fallback to mobile play-info endpoint
-        val playUrl = "/wefeed-mobile-bff/subject-api/play-info?subjectId=$sid&se=$se&ep=$ep"
-        val jsonRes = safeGetJsonWithHeaders(playUrl, isPlayback = true)?.first
-        val dataObj = jsonRes?.obj?.get("data")?.obj
-        val internalSubs = parseCaptionTracks(dataObj)
-        dataObj?.get("streams")?.arr?.forEach { stream ->
-            val obj = stream.obj ?: return@forEach
-            val rawUrl = obj["url"]?.str ?: return@forEach
-            val signCookie = obj["signCookie"]?.str
-            val cleanCookie = signCookie?.trim()?.trimEnd(';')
-            val resolvedUrl = extractRealStreamUrl(rawUrl, cleanCookie)
-            if (resolvedUrl.startsWith("magnet:") ||
-                resolvedUrl.contains("b164fbfb43477929") ||
-                resolvedUrl.contains("macdn.aoneroom.com/other/")
-            ) {
-                return@forEach
-            }
-
-            val res = obj["resolutions"]?.str ?: "Auto"
-            val streamId = obj["id"]?.str ?: ""
-            val headers = Headers.Builder()
-                .add("User-Agent", movieboxAppUa)
-                .add("Referer", "https://moviebox.ph/")
-                .apply { if (!cleanCookie.isNullOrBlank()) add("Cookie", cleanCookie) }
-                .build()
-
-            val subtitleTracks = mutableListOf<Track>()
-            subtitleTracks.addAll(internalSubs)
-            subtitleTracks.addAll(parseCaptionTracks(obj))
-            if (streamId.isNotBlank()) {
-                val dataResourceId = dataObj?.get("resourceId")?.str
-                val resId = obj["resourceId"]?.str ?: dataResourceId
-                val capKey = "$streamId|${resId.orEmpty()}"
-                val cachedCaps = captionCache[capKey] ?: fetchExternalCaptions(sid, streamId, se, ep, resId).also {
-                    captionCache[capKey] = it
-                }
-                subtitleTracks.addAll(cachedCaps)
-            }
-            val distinctSubs = subtitleTracks.distinctBy { it.url }
-
-            val isDash = resolvedUrl.endsWith(".mpd") || resolvedUrl.contains("/dash/")
-            if (isDash && !enableDash) return@forEach
-            val formatTag = if (isDash) "DASH" else "MP4"
-            val langSuffix = getLangSuffix(lang)
-            res.split(",").forEach { r ->
-                val cleanRes = r.trim()
-                val resInt = cleanRes.toIntOrNull()
-                videos.add(
-                    Video(
-                        videoUrl = resolvedUrl,
-                        videoTitle = "$cleanRes ($formatTag$langSuffix)",
-                        headers = headers,
-                        resolution = resInt,
-                        subtitleTracks = distinctSubs,
-                    ),
-                )
-            }
+        // 3. Fallback to mobile play-info/v2 when H5 mode failed
+        if (isH5Mode()) {
+            tryMobilePlayInfo()
         }
 
-        // 3. Fallback to resourceDetectors
+        // 4. Fallback to resourceDetectors
         if (videos.isEmpty()) {
             videos.addAll(fetchDetectorFallbackVideos(sid, lang))
         }
