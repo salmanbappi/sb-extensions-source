@@ -3,18 +3,23 @@ package eu.kanade.tachiyomi.animeextension.en.animotvslash
 import android.util.Base64
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
+import eu.kanade.tachiyomi.lib.abyssextractor.AbyssExtractor
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.lib.byseextractor.ByseExtractor
 import eu.kanade.tachiyomi.lib.filemoonextractor.FilemoonExtractor
+import eu.kanade.tachiyomi.lib.mp4uploadextractor.Mp4uploadExtractor
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.lib.streamwishextractor.StreamWishExtractor
 import eu.kanade.tachiyomi.lib.vidaraextractor.VidaraExtractor
 import eu.kanade.tachiyomi.lib.vidhideextractor.VidHideExtractor
+import eu.kanade.tachiyomi.lib.vidmolyextractor.VidMolyExtractor
 import eu.kanade.tachiyomi.network.GET
 import extensions.utils.asJsoup
 import keiyoushi.annotation.Source
@@ -60,8 +65,13 @@ abstract class Animotvslash :
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
     private val streamWishExtractor by lazy { StreamWishExtractor(client, headers) }
     private val filemoonExtractor by lazy { FilemoonExtractor(client) }
+    private val byseExtractor by lazy { ByseExtractor(client, playlistUtils) }
     private val vidHideExtractor by lazy { VidHideExtractor(client, headers) }
     private val vidaraExtractor by lazy { VidaraExtractor(client) }
+    private val vidMolyExtractor by lazy { VidMolyExtractor(client, headers) }
+    private val mp4uploadExtractor by lazy { Mp4uploadExtractor(client) }
+    private val abyssExtractor by lazy { AbyssExtractor(client, headers) }
+    private val animoJson by lazy { Json { ignoreUnknownKeys = true } }
 
     override fun headersBuilder() = super.headersBuilder()
         .add("Referer", "$baseUrl/")
@@ -305,7 +315,19 @@ abstract class Animotvslash :
         val audioType: String,
     )
 
-    // ============================== Hoster & Videos ==============================
+    @Serializable
+    private data class AnimoPResponse(
+        val master: String? = null,
+        val alt: List<String> = emptyList(),
+        val subs: List<AnimoPSub> = emptyList(),
+    )
+
+    @Serializable
+    private data class AnimoPSub(
+        val url: String? = null,
+        val label: String? = null,
+        val lang: String? = null,
+    )
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = withContext(Dispatchers.IO) {
         val doc = client.newCall(GET("$baseUrl${episode.url}", headers)).execute().use { it.asJsoup() }
@@ -313,15 +335,25 @@ abstract class Animotvslash :
         val excludedServers = preferences.getStringSet(PREF_EXCLUDE_SERVERS_KEY, emptySet()) ?: emptySet()
         val excludedAudios = preferences.getStringSet(PREF_EXCLUDE_AUDIO_KEY, emptySet()) ?: emptySet()
 
-        val serverEmbedsMap = mutableMapOf<String, MutableList<HosterEmbed>>()
+        val serverEmbedsMap = linkedMapOf<String, MutableList<HosterEmbed>>()
 
-        // 1. Check default iframe player (Rumble/Default)
+        fun addEmbed(serverName: String, iframeSrc: String, audioType: String) {
+            if (serverName in excludedServers || audioType in excludedAudios) return
+            val embeds = serverEmbedsMap.getOrPut(serverName) { mutableListOf() }
+            if (embeds.none { it.url == iframeSrc && it.audioType == audioType }) {
+                embeds.add(HosterEmbed(iframeSrc, audioType))
+            }
+        }
+
+        // 1. Check default iframe player (ANIMO-P / Rumble)
         val mainIframeSrc = doc.selectFirst("div.player-embed iframe, div#pembed iframe")?.attr("src")
         if (!mainIframeSrc.isNullOrBlank()) {
-            if ("Rumble" !in excludedServers && "SUB" !in excludedAudios) {
-                serverEmbedsMap.getOrPut("Rumble") { mutableListOf() }
-                    .add(HosterEmbed(mainIframeSrc, "SUB"))
+            val defaultName = when {
+                mainIframeSrc.contains("player.animotv.ru", ignoreCase = true) -> "ANIMO-P"
+                mainIframeSrc.contains("rumble", ignoreCase = true) -> "Rumble"
+                else -> "ANIMO-P"
             }
+            addEmbed(defaultName, mainIframeSrc, "SUB")
         }
 
         // 2. Parse select.mirror option values (Base64 encoded HTML)
@@ -343,11 +375,7 @@ abstract class Animotvslash :
             }
 
             val serverName = label.substringAfter("- ").trim().ifBlank { label }
-
-            if (serverName in excludedServers || audioType in excludedAudios) return@forEach
-
-            serverEmbedsMap.getOrPut(serverName) { mutableListOf() }
-                .add(HosterEmbed(iframeSrc, audioType))
+            addEmbed(serverName, iframeSrc, audioType)
         }
 
         val hosters = serverEmbedsMap.map { (serverName, embeds) ->
@@ -376,52 +404,172 @@ abstract class Animotvslash :
         embeds.forEach { embed ->
             val embedUrl = embed.url
             val audioType = embed.audioType
+            val serverLabel = hoster.hosterName
 
             runCatching {
                 when {
-                    embedUrl.contains("/jw-player/") || embedUrl.contains("/vidstack-player/") -> {
-                        val b64 = when {
-                            embedUrl.contains("/vidstack-player/") -> embedUrl.substringAfter("/vidstack-player/").substringBefore("?")
-                            embedUrl.contains("/jw-player/") -> embedUrl.substringAfter("/jw-player/").substringBefore("?")
-                            else -> ""
+                    // ANIMO-P (https://player.animotv.ru/e/<id> -> /v/<id>.json)
+                    embedUrl.contains("player.animotv.ru/e/") -> {
+                        val id = embedUrl.substringAfter("/e/").substringBefore("?").substringBefore("#").trimEnd('/')
+                        val origin = "https://player.animotv.ru"
+                        val apiHeaders = headers.newBuilder().set("Referer", "$origin/").build()
+                        val body = client.newCall(GET("$origin/v/$id.json", apiHeaders)).execute().use { it.body.string() }
+                        val data = animoJson.decodeFromString<AnimoPResponse>(body)
+                        val subtitles = data.subs.mapNotNull { sub ->
+                            val subUrl = sub.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                            Track(subUrl, sub.label ?: sub.lang ?: "Subtitles")
                         }
-                        val jsonStr = String(Base64.decode(b64, Base64.DEFAULT or Base64.NO_WRAP))
-                        val m3u8Url = jsonStr.substringAfter("\"url\":\"").substringBefore("\"").replace("\\/", "/")
-                        if (m3u8Url.isNotBlank() && m3u8Url.contains("m3u8")) {
-                            videoList.addAll(
-                                playlistUtils.extractFromHls(
-                                    playlistUrl = m3u8Url,
-                                    referer = "$baseUrl/",
-                                    videoNameGen = { quality -> "$audioType - $quality" },
-                                ),
-                            )
+                        val sources = listOfNotNull(data.master?.takeIf { it.isNotBlank() }) +
+                            data.alt.filter { it.isNotBlank() }
+                        sources.distinct().forEach { mediaUrl ->
+                            val before = videoList.size
+                            if (mediaUrl.contains(".m3u8")) {
+                                videoList.addAll(
+                                    playlistUtils.extractFromHls(
+                                        playlistUrl = mediaUrl,
+                                        referer = "$origin/",
+                                        subtitleList = subtitles,
+                                        videoNameGen = { quality -> "$audioType - $serverLabel: $quality" },
+                                    ),
+                                )
+                            } else if (mediaUrl.contains(".mp4")) {
+                                videoList.add(
+                                    Video(
+                                        videoUrl = mediaUrl,
+                                        videoTitle = "$audioType - $serverLabel",
+                                        headers = apiHeaders,
+                                        subtitleTracks = subtitles,
+                                    ),
+                                )
+                            }
+                            if (videoList.size > before) return@forEach
                         }
                     }
 
-                    embedUrl.contains("streamwish") || embedUrl.contains("bysezoxexe") || embedUrl.contains("filemoon") -> {
-                        val extracted = streamWishExtractor.videosFromUrl(embedUrl) { quality -> "$audioType - Moon:$quality" }
+                    // ANIMO-T, ANIMO-M, ANIMO-Mv2, ANIMO-H, ANIMO-D, ANIMO-O
+                    embedUrl.contains("/jw-player/") ||
+                        embedUrl.contains("/plyr-player/") ||
+                        embedUrl.contains("/vidstack-player/") -> {
+                        val pathTail = when {
+                            embedUrl.contains("/vidstack-player/") -> embedUrl.substringAfter("/vidstack-player/").substringBefore("?").trimEnd('/')
+                            embedUrl.contains("/plyr-player/") -> embedUrl.substringAfter("/plyr-player/").substringBefore("?").trimEnd('/')
+                            else -> embedUrl.substringAfter("/jw-player/").substringBefore("?").trimEnd('/')
+                        }
+                        val legacyMediaUrl = if (!pathTail.startsWith("i-")) {
+                            runCatching {
+                                val jsonStr = String(Base64.decode(pathTail, Base64.DEFAULT or Base64.NO_WRAP))
+                                jsonStr.substringAfter("\"url\":\"").substringBefore("\"").replace("\\/", "/")
+                            }.getOrNull()
+                        } else {
+                            null
+                        }
+
+                        if (!legacyMediaUrl.isNullOrBlank() && legacyMediaUrl.contains(".m3u8")) {
+                            videoList.addAll(
+                                playlistUtils.extractFromHls(
+                                    playlistUrl = legacyMediaUrl,
+                                    referer = "$baseUrl/",
+                                    videoNameGen = { quality -> "$audioType - $serverLabel: $quality" },
+                                ),
+                            )
+                        } else {
+                            val html = client.newCall(GET(embedUrl, headers)).execute().use { it.body.string() }
+                                .replace("\\/", "/")
+                            val m3u8Url = MEDIA_M3U8_REGEX.find(html)?.groupValues?.get(1)
+                            val mp4Url = MEDIA_MP4_REGEX.find(html)?.groupValues?.get(1)
+                            when {
+                                !m3u8Url.isNullOrBlank() -> {
+                                    videoList.addAll(
+                                        playlistUtils.extractFromHls(
+                                            playlistUrl = m3u8Url,
+                                            referer = "$baseUrl/",
+                                            videoNameGen = { quality -> "$audioType - $serverLabel: $quality" },
+                                        ),
+                                    )
+                                }
+
+                                !mp4Url.isNullOrBlank() -> {
+                                    videoList.add(
+                                        Video(
+                                            videoUrl = mp4Url,
+                                            videoTitle = "$audioType - $serverLabel",
+                                            headers = headers,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Moon (bysezoxexe / filemoon)
+                    embedUrl.contains("bysezoxexe") || embedUrl.contains("byse") -> {
+                        val extracted = byseExtractor.videosFromUrl(embedUrl, "$audioType - Moon: ", headers)
                         if (extracted.isNotEmpty()) {
                             videoList.addAll(extracted)
                         } else {
-                            videoList.addAll(filemoonExtractor.videosFromUrl(embedUrl, "$audioType - Moon:"))
+                            val fmExtracted = filemoonExtractor.videosFromUrl(embedUrl, "$audioType - Moon:")
+                            if (fmExtracted.isNotEmpty()) {
+                                videoList.addAll(fmExtracted)
+                            } else {
+                                videoList.addAll(
+                                    streamWishExtractor.videosFromUrl(embedUrl) { quality -> "$audioType - Moon:$quality" },
+                                )
+                            }
                         }
                     }
 
-                    embedUrl.contains("vidhide") || embedUrl.contains("minochinos") -> {
+                    embedUrl.contains("filemoon") -> {
+                        videoList.addAll(filemoonExtractor.videosFromUrl(embedUrl, "$audioType - Moon:"))
+                    }
+
+                    // Wish (streamwish / hgcloud.to)
+                    embedUrl.contains("streamwish") || embedUrl.contains("hgcloud") -> {
+                        videoList.addAll(
+                            streamWishExtractor.videosFromUrl(embedUrl) { quality -> "$audioType - Wish:$quality" },
+                        )
+                    }
+
+                    // VIDH (vidhide / minochinos / morencius)
+                    embedUrl.contains("vidhide") || embedUrl.contains("minochinos") || embedUrl.contains("morencius") -> {
                         videoList.addAll(
                             vidHideExtractor.videosFromUrl(embedUrl) { quality -> "$audioType - VidHide:$quality" },
                         )
                     }
 
+                    // VIDA (vidara)
                     embedUrl.contains("vidara") -> {
                         videoList.addAll(
                             vidaraExtractor.videosFromUrl(embedUrl, "$audioType - "),
                         )
                     }
 
+                    // Moly (vidmoly.live / vidmoly.org / etc.)
+                    embedUrl.contains("vidmoly") -> {
+                        videoList.addAll(
+                            vidMolyExtractor.videosFromUrl(embedUrl, "$audioType - Moly: "),
+                        )
+                    }
+
+                    // MP4 (mp4upload)
+                    embedUrl.contains("mp4upload") -> {
+                        videoList.addAll(
+                            mp4uploadExtractor.videosFromUrl(embedUrl, headers, prefix = "$audioType - MP4: "),
+                        )
+                    }
+
+                    // Hydrax (abyssplayer / abyss)
+                    embedUrl.contains("abyss") || embedUrl.contains("hydrax") -> {
+                        videoList.addAll(
+                            abyssExtractor.videosFromUrl(embedUrl, "$baseUrl/").map { video ->
+                                video.copy(videoTitle = "$audioType - ${video.videoTitle}")
+                            },
+                        )
+                    }
+
                     embedUrl.contains("p2pplay") -> {
                         val html = client.newCall(GET(embedUrl, headers)).execute().use { it.body.string() }
-                        val m3u8Url = Regex("""["']?(https?://[^"'\s]+\.m3u8[^"'\s]*)["']?""").find(html)?.groupValues?.get(1)
+                            .replace("\\/", "/")
+                        val m3u8Url = MEDIA_M3U8_REGEX.find(html)?.groupValues?.get(1)
                         if (!m3u8Url.isNullOrBlank()) {
                             videoList.addAll(
                                 playlistUtils.extractFromHls(
@@ -435,7 +583,8 @@ abstract class Animotvslash :
 
                     else -> {
                         val html = client.newCall(GET(embedUrl, headers)).execute().use { it.body.string() }
-                        val m3u8Url = Regex("""["']?(https?://[^"'\s]+\.m3u8[^"'\s]*)["']?""").find(html)?.groupValues?.get(1)
+                            .replace("\\/", "/")
+                        val m3u8Url = MEDIA_M3U8_REGEX.find(html)?.groupValues?.get(1)
                         if (!m3u8Url.isNullOrBlank()) {
                             videoList.addAll(
                                 playlistUtils.extractFromHls(
@@ -486,8 +635,8 @@ abstract class Animotvslash :
             default = PREF_SERVER_DEFAULT,
             title = "Preferred Server",
             summary = "%s",
-            entries = listOf("Auto", "Rumble", "ANIMO-M", "ANIMO-H", "ANIMO-D", "StreamWish", "VidHide", "Vidara", "Hydrax (Abyss)", "P2PPlay"),
-            entryValues = listOf("auto", "Rumble", "ANIMO-M", "ANIMO-H", "ANIMO-D", "StreamWish", "VidHide", "Vidara", "Hydrax", "P2PPlay"),
+            entries = SERVER_ENTRIES,
+            entryValues = SERVER_VALUES,
         )
 
         screen.addListPreference(
@@ -529,8 +678,8 @@ abstract class Animotvslash :
             default = emptySet(),
             title = "Exclude Servers",
             summary = "Select servers to hide from stream options",
-            entries = listOf("Rumble", "ANIMO-M", "ANIMO-H", "ANIMO-D", "StreamWish", "VidHide", "Vidara", "Hydrax (Abyss)", "P2PPlay"),
-            entryValues = listOf("Rumble", "ANIMO-M", "ANIMO-H", "ANIMO-D", "StreamWish", "VidHide", "Vidara", "Hydrax", "P2PPlay"),
+            entries = SERVER_ENTRIES.drop(1),
+            entryValues = SERVER_VALUES.drop(1),
         )
 
         screen.addSetPreference(
@@ -560,6 +709,20 @@ abstract class Animotvslash :
 
         private const val PREF_EXCLUDE_SERVERS_KEY = "pref_exclude_servers"
         private const val PREF_EXCLUDE_AUDIO_KEY = "pref_exclude_audio"
+
+        private val SERVER_ENTRIES = listOf(
+            "Auto", "ANIMO-P", "ANIMO-T", "ANIMO-M", "ANIMO-Mv2", "ANIMO-H", "ANIMO-D", "ANIMO-O",
+            "Moon (Byse/Filemoon)", "Wish (StreamWish)", "VIDH (VidHide)", "VIDA (Vidara)",
+            "Moly (VidMoly)", "MP4 (Mp4upload)", "Hydrax (Abyss)", "HD0", "Rumble", "P2PPlay",
+        )
+        private val SERVER_VALUES = listOf(
+            "auto", "ANIMO-P", "ANIMO-T", "ANIMO-M", "ANIMO-Mv2", "ANIMO-H", "ANIMO-D", "ANIMO-O",
+            "Moon", "Wish", "VIDH", "VIDA",
+            "Moly", "MP4", "Hydrax", "HD0", "Rumble", "P2PPlay",
+        )
+
+        private val MEDIA_M3U8_REGEX = Regex("""["']?(https?://[^"'\s]+\.m3u8[^"'\s]*)["']?""")
+        private val MEDIA_MP4_REGEX = Regex("""["']?(https?://[^"'\s]+\.mp4[^"'\s]*)["']?""")
 
         private val DATE_FORMATTER = SimpleDateFormat("MMMM d, yyyy", Locale.ENGLISH)
     }

@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "ANIMOTVSLASH"
-    versionCode = 12
+    versionCode = 13
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -22,6 +22,10 @@ dependencies {
     implementation(project(":lib:playlistutils"))
     implementation(project(":lib:streamwishextractor"))
     implementation(project(":lib:filemoonextractor"))
+    implementation(project(":lib:byseextractor"))
     implementation(project(":lib:vidhideextractor"))
     implementation(project(":lib:vidaraextractor"))
+    implementation(project(":lib:vidmolyextractor"))
+    implementation(project(":lib:mp4uploadextractor"))
+    implementation(project(":lib:abyssextractor"))
 }
