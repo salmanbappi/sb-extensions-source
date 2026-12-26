@@ -53,8 +53,8 @@ class LocalProxyServer(
         private const val REFRESH_WAIT_MAX_MS = 10_000L
         private const val TAG = "AnikotoProxy"
 
-        /** Statuses that mean "the CDN wants a real browser" rather than a bad URL. */
-        private val BROWSER_FALLBACK_CODES = setOf(403, 429, 503)
+        /** Statuses that mean "the CDN wants a real browser" rather than a bad URL or IP rate limit. */
+        private val BROWSER_FALLBACK_CODES = setOf(403, 503)
 
         private val instanceCounter = AtomicLong(0L)
         private val globalActivePrefetches = AtomicInteger(0)
@@ -446,6 +446,12 @@ class LocalProxyServer(
                 ?: return sendError(output, 404, "Audio segment $index unavailable")
             val segBytes = try {
                 fetchSegment(seg.url, state.headers, retry = true)
+            } catch (e: UpstreamHttpException) {
+                if (e.code == 429) throw e
+                logw("Audio segment $cacheKey failed (${e.message}) — refreshing audio playlist")
+                if (!refreshAudioSegments(stream, audioIdx, state)) throw e
+                val refreshed = state.segments.getOrNull(index) ?: throw e
+                fetchSegment(refreshed.url, state.headers, retry = true)
             } catch (e: Exception) {
                 logw("Audio segment $cacheKey failed (${e.message}) — refreshing audio playlist")
                 if (!refreshAudioSegments(stream, audioIdx, state)) throw e
@@ -456,6 +462,13 @@ class LocalProxyServer(
             requireValidSegment(segBytes, offset, cacheKey)
             sendBytes(output, "video/MP2T", segBytes, offset)
             cacheSegment(cacheKey, segBytes, offset)
+        } catch (e: UpstreamHttpException) {
+            loge("Audio segment fetch failed ($cacheKey): ${e.message}")
+            if (e.code == 429) {
+                sendError(output, 429, "Too Many Requests", e.retryAfter)
+            } else {
+                sendError(output, 502, "Fetch error: ${e.message}")
+            }
         } catch (e: Exception) {
             loge("Audio segment fetch failed ($cacheKey): ${e.message}")
             sendError(output, 502, "Fetch error: ${e.message}")
@@ -529,6 +542,13 @@ class LocalProxyServer(
             sendBytes(output, "video/MP2T", segBytes, offset)
             cacheSegment(cacheKey, segBytes, offset)
             triggerPrefetch(state, streamId, quality, index)
+        } catch (e: UpstreamHttpException) {
+            loge("Segment fetch failed ($cacheKey): ${e.message}")
+            if (e.code == 429) {
+                sendError(output, 429, "Too Many Requests", e.retryAfter)
+            } else {
+                sendError(output, 502, "Fetch error: ${e.message}")
+            }
         } catch (e: Exception) {
             loge("Segment fetch failed ($cacheKey): ${e.message}")
             sendError(output, 502, "Fetch error: ${e.message}")
@@ -552,6 +572,7 @@ class LocalProxyServer(
         try {
             return fetchSegment(firstUrl, state.headers, retry = true)
         } catch (firstError: Exception) {
+            if (firstError is UpstreamHttpException && firstError.code == 429) throw firstError
             logw("Segment $index failed (${firstError.message}) — forcing URL-chain re-mint")
             if (!refreshVariant(stream, state, waitForExisting = true)) throw firstError
         }
@@ -561,6 +582,7 @@ class LocalProxyServer(
         try {
             return fetchSegment(variantUrl, state.headers, retry = true)
         } catch (variantError: Exception) {
+            if (variantError is UpstreamHttpException && variantError.code == 429) throw variantError
             logw("Segment $index still failed (${variantError.message}) — forcing master/full re-mint")
             if (!refreshVariant(stream, state, waitForExisting = true, startAtMaster = true)) throw variantError
         }
@@ -801,7 +823,12 @@ class LocalProxyServer(
         try {
             fetchClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    throw UpstreamHttpException(response.code, url, "Upstream ${response.code}")
+                    throw UpstreamHttpException(
+                        code = response.code,
+                        url = url,
+                        message = "Upstream ${response.code}",
+                        retryAfter = response.header("Retry-After"),
+                    )
                 }
                 val text = response.body.string()
                 if (!text.trimStart().startsWith("#EXTM3U")) {
@@ -832,6 +859,7 @@ class LocalProxyServer(
         val code: Int,
         val url: String,
         message: String,
+        val retryAfter: String? = null,
     ) : RuntimeException(message)
 
     private fun fetchSegment(url: String, headers: Headers, retry: Boolean = true): ByteArray {
@@ -846,14 +874,35 @@ class LocalProxyServer(
             try {
                 fetchClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
-                        throw UpstreamHttpException(response.code, url, "Upstream ${response.code}")
+                        throw UpstreamHttpException(
+                            code = response.code,
+                            url = url,
+                            message = "Upstream ${response.code}",
+                            retryAfter = response.header("Retry-After"),
+                        )
                     }
                     return response.body.bytes()
                 }
+            } catch (e: UpstreamHttpException) {
+                // HTTP 429 is an IP/rate limit — retrying or calling WebView only extends the ban.
+                if (e.code == 429) throw e
+                lastError = e
+                val browserNeeded = e.code in BROWSER_FALLBACK_CODES
+                if (!usedWebView && browserNeeded && webViewFetcher != null) {
+                    usedWebView = true
+                    logi("fetchSegment: ${e.message?.take(50)} — retrying via WebView for ${url.take(60)}")
+                    try {
+                        return webViewFetcher.fetchBytes(url, WEBVIEW_SEGMENT_TIMEOUT_MS)
+                    } catch (eFallback: Exception) {
+                        loge("fetchSegment: WebView fallback also failed: ${eFallback.message}")
+                        lastError = eFallback
+                    }
+                }
+                logw("Fetch attempt ${i + 1} failed: ${e.message}")
+                if (i < attempts - 1) Thread.sleep(500L)
             } catch (e: Exception) {
                 lastError = e
-                val browserNeeded = e !is UpstreamHttpException || e.code in BROWSER_FALLBACK_CODES
-                if (!usedWebView && browserNeeded && webViewFetcher != null) {
+                if (!usedWebView && webViewFetcher != null) {
                     usedWebView = true
                     logi("fetchSegment: ${e.message?.take(50)} — retrying via WebView for ${url.take(60)}")
                     try {
@@ -930,6 +979,14 @@ class LocalProxyServer(
             val seg = state.segments.getOrNull(index) ?: return
             val bytes = try {
                 fetchSegment(seg.url, state.headers, retry = false)
+            } catch (e: UpstreamHttpException) {
+                if (e.code == 429) throw e
+                if (refreshVariant(stream, state, waitForExisting = true)) {
+                    val reMinted = state.segments.getOrNull(index) ?: throw e
+                    fetchSegment(reMinted.url, state.headers, retry = true)
+                } else {
+                    throw e
+                }
             } catch (e: Exception) {
                 if (refreshVariant(stream, state, waitForExisting = true)) {
                     val reMinted = state.segments.getOrNull(index) ?: throw e
@@ -1160,10 +1217,13 @@ class LocalProxyServer(
         }
     }
 
-    private fun sendError(output: OutputStream, code: Int, message: String) {
+    private fun sendError(output: OutputStream, code: Int, message: String, retryAfter: String? = null) {
         val body = "$code: $message\n".toByteArray(Charsets.UTF_8)
         val header = buildString {
             append("HTTP/1.1 $code $message\r\n")
+            if (!retryAfter.isNullOrBlank()) {
+                append("Retry-After: $retryAfter\r\n")
+            }
             append("Content-Type: text/plain\r\n")
             append("Content-Length: ${body.size}\r\n")
             append("Connection: close\r\n\r\n")

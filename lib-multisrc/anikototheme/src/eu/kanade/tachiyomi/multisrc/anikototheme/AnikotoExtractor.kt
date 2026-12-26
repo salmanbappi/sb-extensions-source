@@ -770,7 +770,7 @@ class AnikotoExtractor(
         private const val THUMBNAILS_KIND = "thumbnails"
 
         private val SOURCES_ENDPOINTS = listOf("getSourcesNew", "getSources")
-        private val BROWSER_FALLBACK_CODES = setOf(403, 429, 503)
+        private val BROWSER_FALLBACK_CODES = setOf(403, 503)
         private val SC_IN_PAGE_JS = Regex(""""([a-z0-9_]{2,12})"!==s""")
         private val SC_IN_PAGE_URL = Regex("""[?&]s=([a-z0-9_]{2,12})""")
         private val variantSemaphore = Semaphore(6)
