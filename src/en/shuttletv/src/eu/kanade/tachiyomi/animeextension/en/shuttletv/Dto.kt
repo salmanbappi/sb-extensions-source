@@ -264,6 +264,7 @@ class ProviderDto(
     val id: String,
     val name: String? = null,
     val rank: Int? = null,
+    val flags: List<String>? = null,
 )
 
 // =========================== getStream result ===========================

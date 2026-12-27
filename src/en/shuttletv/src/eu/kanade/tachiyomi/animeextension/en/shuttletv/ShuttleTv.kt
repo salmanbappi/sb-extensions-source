@@ -9,8 +9,10 @@ import eu.kanade.tachiyomi.animesource.model.FetchType
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
+import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
@@ -25,9 +27,11 @@ import keiyoushi.utils.parallelMapNotNull
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.Response
@@ -63,6 +67,12 @@ abstract class ShuttleTv :
     override val supportsLatest = true
 
     private val extractor by lazy { ShuttleTvExtractor(client, headers) }
+
+    private val playlistUtils by lazy { PlaylistUtils(client, headers) }
+
+    private val webViewExtractor by lazy {
+        ShuttleWebViewExtractor(headers, ShuttleTvExtractor.SERVER_CATALOG.map { it.id })
+    }
 
     // ============================== Popular ===============================
     override fun popularAnimeRequest(page: Int): Request = tmdbUrl {
@@ -567,7 +577,7 @@ abstract class ShuttleTv :
 
         // One hoster per server. The preferred server moves first; the rest
         // keep the player's own order.
-        return extractor.getProviders(path)
+        return extractor.getProviders()
             .filter { it.id in enabledServers }
             .sortedByDescending { it.id == preferredServer }
             .map { provider ->
@@ -581,10 +591,56 @@ abstract class ShuttleTv :
     override fun hosterListParse(response: Response): List<Hoster> = throw UnsupportedOperationException("Not used")
 
     // ============================ Video Links ============================
-    override suspend fun getVideoList(hoster: Hoster): List<Video> {
+    override suspend fun getVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
         val (path, providerId) = hoster.internalData.split("|||", limit = 2)
-        val videos = extractor.videosFor(path, providerId)
-        if (videos.isEmpty()) return emptyList()
+
+        val streamUrl = webViewExtractor.extractStreamUrl(path, providerId) ?: return@withContext emptyList()
+        val streamHeaders = headers.newBuilder()
+            .set("Origin", CINESRC_ORIGIN)
+            .set("Referer", "$CINESRC_ORIGIN/")
+            .build()
+
+        val subtitles = findBuiltInSubtitles(streamUrl, streamHeaders)
+        val videos = if (streamUrl.contains(".m3u8")) {
+            runCatching {
+                playlistUtils.extractFromHls(
+                    playlistUrl = streamUrl,
+                    referer = "$CINESRC_ORIGIN/",
+                    masterHeaders = streamHeaders,
+                    videoHeaders = streamHeaders,
+                    videoNameGen = { quality ->
+                        if (quality.isNotBlank() && quality != "Video") {
+                            "${hoster.hosterName} · $quality"
+                        } else {
+                            hoster.hosterName
+                        }
+                    },
+                    subtitleList = subtitles,
+                )
+            }.getOrDefault(emptyList())
+        } else {
+            listOf(
+                Video(
+                    videoUrl = streamUrl,
+                    videoTitle = hoster.hosterName,
+                    headers = streamHeaders,
+                    subtitleTracks = subtitles,
+                ),
+            )
+        }.ifEmpty {
+            listOf(
+                Video(
+                    videoUrl = streamUrl,
+                    videoTitle = hoster.hosterName,
+                    headers = streamHeaders,
+                    subtitleTracks = subtitles,
+                ),
+            )
+        }
+
+        // Route playlists and segments through the local proxy so image-
+        // disguised playlists/segments get proper MIME types and headers.
+        val proxied = ShuttleHlsServer.processVideoList(client, videos, streamHeaders)
 
         // Sort by the preferred quality; flag the best match on the
         // preferred server — the player auto-plays the first completed
@@ -592,7 +648,7 @@ abstract class ShuttleTv :
         val isPreferredServer = providerId == preferences.preferredServerId
         val prefQuality = preferences.qualityPref.toIntOrNull() ?: PREF_QUALITY_DEFAULT.toInt()
 
-        return videos
+        proxied
             .sortedWith(
                 compareByDescending<Video> { qualityOf(it) == prefQuality }
                     .thenByDescending(::qualityOf),
@@ -600,6 +656,25 @@ abstract class ShuttleTv :
             .mapIndexed { index, video ->
                 if (isPreferredServer && index == 0) video.copy(preferred = true) else video
             }
+    }
+
+    private fun findBuiltInSubtitles(streamUrl: String, streamHeaders: okhttp3.Headers): List<Track> {
+        if (!streamUrl.contains(".m3u8")) return emptyList()
+        val base = streamUrl.substringBeforeLast("/")
+        val candidates = listOf(
+            "$base/subtitles/sub_eng_2.vtt",
+            "$base/subtitles/sub_eng.vtt",
+        )
+        val track = candidates.firstNotNullOfOrNull { url ->
+            runCatching {
+                client.newCall(GET(url, streamHeaders)).execute().use { response ->
+                    if (!response.isSuccessful) return@use null
+                    val head = response.peekBody(64).string().trimStart()
+                    if (head.startsWith("WEBVTT")) Track(url, "English") else null
+                }
+            }.getOrNull()
+        }
+        return listOfNotNull(track)
     }
 
     private fun qualityOf(video: Video): Int {
@@ -730,6 +805,8 @@ abstract class ShuttleTv :
     companion object {
         // Deep-link prefix.
         const val PREFIX_ID = "id:"
+
+        private const val CINESRC_ORIGIN = "https://cinesrc.st"
 
         private val animeUrlRegex = Regex("""/(movie|tv)/(\d+)""")
 

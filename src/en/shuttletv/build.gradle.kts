@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "ShuttleTV"
-    versionCode = 28
+    versionCode = 29
     contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
@@ -37,4 +37,5 @@ yuzono {
 
 dependencies {
     implementation(project(":lib:playlistutils"))
+    implementation("com.github.NanoHttpd.nanohttpd:nanohttpd:nanohttpd-project-2.3.1")
 }
