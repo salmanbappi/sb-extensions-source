@@ -99,11 +99,10 @@ class ShuttleTvExtractor(
         return KeyFactory.getInstance("EC").generatePublic(spec) as ECPublicKey
     }
 
-    private fun ecdhSecret(privateKey: PrivateKey, serverPublicRaw: ByteArray): ByteArray =
-        KeyAgreement.getInstance("ECDH").apply {
-            init(privateKey)
-            doPhase(parsePublicKey(serverPublicRaw), true)
-        }.generateSecret()
+    private fun ecdhSecret(privateKey: PrivateKey, serverPublicRaw: ByteArray): ByteArray = KeyAgreement.getInstance("ECDH").apply {
+        init(privateKey)
+        doPhase(parsePublicKey(serverPublicRaw), true)
+    }.generateSecret()
 
     private fun hkdfSha256(inputKeyMaterial: ByteArray, salt: ByteArray, info: ByteArray, length: Int = 32): ByteArray {
         val actualSalt = salt.ifEmpty { ByteArray(32) }
@@ -120,24 +119,21 @@ class ShuttleTvExtractor(
         return output.take(length).toByteArray()
     }
 
-    private fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray =
-        Mac.getInstance("HmacSHA256").apply {
-            init(SecretKeySpec(key, "HmacSHA256"))
-        }.doFinal(data)
+    private fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray = Mac.getInstance("HmacSHA256").apply {
+        init(SecretKeySpec(key, "HmacSHA256"))
+    }.doFinal(data)
 
-    private fun aesGcmDecrypt(key: ByteArray, iv: ByteArray, aad: ByteArray, ciphertext: ByteArray): ByteArray =
-        Cipher.getInstance("AES/GCM/NoPadding").apply {
-            init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
-            updateAAD(aad)
-        }.doFinal(ciphertext)
+    private fun aesGcmDecrypt(key: ByteArray, iv: ByteArray, aad: ByteArray, ciphertext: ByteArray): ByteArray = Cipher.getInstance("AES/GCM/NoPadding").apply {
+        init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
+        updateAAD(aad)
+    }.doFinal(ciphertext)
 
     private fun base64UrlDecode(value: String): ByteArray {
         val padded = value + "=".repeat((4 - value.length % 4) % 4)
         return Base64.decode(padded, Base64.URL_SAFE or Base64.NO_WRAP)
     }
 
-    private fun base64UrlEncode(bytes: ByteArray): String =
-        Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    private fun base64UrlEncode(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
 
     companion object {
         private const val CINESRC_ORIGIN = "https://cinesrc.st"
