@@ -419,30 +419,36 @@ abstract class Animotvslash :
                             val subUrl = sub.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                             Track(subUrl, sub.label ?: sub.lang ?: "Subtitles")
                         }
-                        val sources = listOfNotNull(data.master?.takeIf { it.isNotBlank() }) +
-                            data.alt.filter { it.isNotBlank() }
-                        sources.distinct().forEach { mediaUrl ->
-                            val before = videoList.size
-                            if (mediaUrl.contains(".m3u8")) {
-                                videoList.addAll(
-                                    playlistUtils.extractFromHls(
-                                        playlistUrl = mediaUrl,
-                                        referer = "$origin/",
-                                        subtitleList = subtitles,
-                                        videoNameGen = { quality -> "$audioType - $serverLabel: $quality" },
-                                    ),
+                        val sources = (
+                            listOfNotNull(data.master?.takeIf { it.isNotBlank() }) +
+                                data.alt.filter { it.isNotBlank() }
+                            )
+                            .distinct()
+                            .sortedBy { if (it.contains("rumble.com/hls-vod/") && !it.contains("studio-")) 1 else 0 }
+                        for (mediaUrl in sources) {
+                            val extracted = when {
+                                mediaUrl.contains(".m3u8") -> extractHlsVideos(
+                                    playlistUrl = mediaUrl,
+                                    referer = "$origin/",
+                                    subtitleList = subtitles,
+                                    videoNameGen = { quality -> "$audioType - $serverLabel: $quality" },
                                 )
-                            } else if (mediaUrl.contains(".mp4")) {
-                                videoList.add(
+
+                                mediaUrl.contains(".mp4") -> listOf(
                                     Video(
                                         videoUrl = mediaUrl,
                                         videoTitle = "$audioType - $serverLabel",
-                                        headers = apiHeaders,
+                                        headers = buildStreamHeaders(mediaUrl, "$origin/"),
                                         subtitleTracks = subtitles,
                                     ),
                                 )
+
+                                else -> emptyList()
                             }
-                            if (videoList.size > before) return@forEach
+                            if (extracted.isNotEmpty()) {
+                                videoList.addAll(extracted)
+                                break
+                            }
                         }
                     }
 
@@ -466,7 +472,7 @@ abstract class Animotvslash :
 
                         if (!legacyMediaUrl.isNullOrBlank() && legacyMediaUrl.contains(".m3u8")) {
                             videoList.addAll(
-                                playlistUtils.extractFromHls(
+                                extractHlsVideos(
                                     playlistUrl = legacyMediaUrl,
                                     referer = "$baseUrl/",
                                     videoNameGen = { quality -> "$audioType - $serverLabel: $quality" },
@@ -480,7 +486,7 @@ abstract class Animotvslash :
                             when {
                                 !m3u8Url.isNullOrBlank() -> {
                                     videoList.addAll(
-                                        playlistUtils.extractFromHls(
+                                        extractHlsVideos(
                                             playlistUrl = m3u8Url,
                                             referer = "$baseUrl/",
                                             videoNameGen = { quality -> "$audioType - $serverLabel: $quality" },
@@ -493,7 +499,7 @@ abstract class Animotvslash :
                                         Video(
                                             videoUrl = mp4Url,
                                             videoTitle = "$audioType - $serverLabel",
-                                            headers = headers,
+                                            headers = buildStreamHeaders(mp4Url, "$baseUrl/"),
                                         ),
                                     )
                                 }
@@ -600,6 +606,47 @@ abstract class Animotvslash :
         }
 
         videoList.sortVideos()
+    }
+
+    private fun buildStreamHeaders(mediaUrl: String, referer: String) = headers.newBuilder().apply {
+        set("Accept", "*/*")
+        when {
+            mediaUrl.contains("rumble.com") && !mediaUrl.contains("studio-") -> {
+                set("User-Agent", ANDROID_USER_AGENT)
+                set("Referer", "https://rumble.com/")
+                removeAll("Origin")
+            }
+
+            referer.isNotBlank() -> {
+                set("Referer", referer)
+                set("Origin", "https://${referer.toHttpUrl().host}")
+            }
+        }
+    }.build()
+
+    private fun extractHlsVideos(
+        playlistUrl: String,
+        referer: String,
+        subtitleList: List<Track> = emptyList(),
+        videoNameGen: (String) -> String,
+    ): List<Video> {
+        val streamHeaders = buildStreamHeaders(playlistUrl, referer)
+        val isPlayableM3u8 = runCatching {
+            client.newCall(GET(playlistUrl, streamHeaders)).execute().use { response ->
+                response.isSuccessful && response.body.string().contains("#EXTM3U")
+            }
+        }.getOrDefault(false)
+
+        if (!isPlayableM3u8) return emptyList()
+
+        return playlistUtils.extractFromHls(
+            playlistUrl = playlistUrl,
+            referer = if (playlistUrl.contains("rumble.com") && !playlistUrl.contains("studio-")) "https://rumble.com/" else referer,
+            masterHeaders = streamHeaders,
+            videoHeaders = streamHeaders,
+            subtitleList = subtitleList,
+            videoNameGen = videoNameGen,
+        )
     }
 
     private fun jsoupParseSrc(html: String): String? {
@@ -723,6 +770,9 @@ abstract class Animotvslash :
 
         private val MEDIA_M3U8_REGEX = Regex("""["']?(https?://[^"'\s]+\.m3u8[^"'\s]*)["']?""")
         private val MEDIA_MP4_REGEX = Regex("""["']?(https?://[^"'\s]+\.mp4[^"'\s]*)["']?""")
+
+        private const val ANDROID_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 
         private val DATE_FORMATTER = SimpleDateFormat("MMMM d, yyyy", Locale.ENGLISH)
     }
