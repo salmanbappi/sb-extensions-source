@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.animeextension.en.animotvslash
 
 import android.util.Base64
 import androidx.preference.PreferenceScreen
+import aniyomi.lib.hlsdash.HlsDashServer
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -23,9 +24,11 @@ import eu.kanade.tachiyomi.lib.vidmolyextractor.VidMolyExtractor
 import eu.kanade.tachiyomi.network.GET
 import extensions.utils.asJsoup
 import keiyoushi.annotation.Source
+import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.source.stream.StreamInterceptor
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.addSwitchPreference
@@ -37,7 +40,10 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
 import okhttp3.Response
 import org.jsoup.Jsoup
 import uy.kohesive.injekt.injectLazy
@@ -51,6 +57,28 @@ abstract class Animotvslash :
 
     override val supportsLatest = true
     override val hasRelatedAnime = true
+
+    // The host behind Animo answers 429 to bursts, and the player server rate limits too.
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(3) {
+        it.host == baseUrl.toHttpUrl().host ||
+            it.host == "player.animotv.ru" ||
+            (it.host.endsWith(".animotvslash.ru") && it.host != "stream.animotvslash.ru")
+    }
+
+    // Some playlists answer 403 to the Range header the player always sends.
+    override val streamInterceptors = listOf(
+        object : StreamInterceptor {
+            override fun handles(url: HttpUrl) = url.host == "stream.animotvslash.ru"
+
+            override fun intercept(chain: Interceptor.Chain): Response {
+                val request = chain.request()
+                val response = chain.proceed(request)
+                if (response.code != 403 || request.header("Range") == null) return response
+                response.close()
+                return chain.proceed(request.newBuilder().removeHeader("Range").build())
+            }
+        },
+    )
 
     private val preferences by getPreferencesLazy()
     private val json: Json by injectLazy()
@@ -329,6 +357,12 @@ abstract class Animotvslash :
         val lang: String? = null,
     )
 
+    @Serializable
+    private data class AnimoPlayerSource(
+        val src: String,
+        val label: String? = null,
+    )
+
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = withContext(Dispatchers.IO) {
         val doc = client.newCall(GET("$baseUrl${episode.url}", headers)).execute().use { it.asJsoup() }
 
@@ -385,7 +419,17 @@ abstract class Animotvslash :
             )
         }
 
-        sortHostersByPreference(hosters)
+        // Only the first few are loaded before the player opens, so opening an episode
+        // does not burst the host with requests for every server at once.
+        sortHostersByPreference(hosters).mapIndexed { index, hoster ->
+            Hoster(
+                hosterUrl = hoster.hosterUrl,
+                hosterName = hoster.hosterName,
+                videoList = hoster.videoList,
+                internalData = hoster.internalData,
+                lazy = index >= EAGER_HOSTERS,
+            )
+        }
     }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
@@ -411,9 +455,8 @@ abstract class Animotvslash :
                     // ANIMO-P (https://player.animotv.ru/e/<id> -> /v/<id>.json)
                     embedUrl.contains("player.animotv.ru/e/") -> {
                         val id = embedUrl.substringAfter("/e/").substringBefore("?").substringBefore("#").trimEnd('/')
-                        val origin = "https://player.animotv.ru"
-                        val apiHeaders = headers.newBuilder().set("Referer", "$origin/").build()
-                        val body = client.newCall(GET("$origin/v/$id.json", apiHeaders)).execute().use { it.body.string() }
+                        val apiHeaders = headers.newBuilder().set("Referer", ANIMO_PLAYER).build()
+                        val body = client.newCall(GET("${ANIMO_PLAYER}v/$id.json", apiHeaders)).execute().use { it.body.string() }
                         val data = animoJson.decodeFromString<AnimoPResponse>(body)
                         val subtitles = data.subs.mapNotNull { sub ->
                             val subUrl = sub.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
@@ -426,25 +469,13 @@ abstract class Animotvslash :
                             .distinct()
                             .sortedBy { if (it.contains("rumble.com/hls-vod/") && !it.contains("studio-")) 1 else 0 }
                         for (mediaUrl in sources) {
-                            val extracted = when {
-                                mediaUrl.contains(".m3u8") -> extractHlsVideos(
-                                    playlistUrl = mediaUrl,
-                                    referer = "$origin/",
-                                    subtitleList = subtitles,
-                                    videoNameGen = { quality -> "$audioType - $serverLabel: $quality" },
-                                )
-
-                                mediaUrl.contains(".mp4") -> listOf(
-                                    Video(
-                                        videoUrl = mediaUrl,
-                                        videoTitle = "$audioType - $serverLabel",
-                                        headers = buildStreamHeaders(mediaUrl, "$origin/"),
-                                        subtitleTracks = subtitles,
-                                    ),
-                                )
-
-                                else -> emptyList()
-                            }
+                            val extracted = extractVideosFromSource(
+                                mediaUrl = mediaUrl,
+                                referer = ANIMO_PLAYER,
+                                audioType = audioType,
+                                serverLabel = serverLabel,
+                                subtitles = subtitles,
+                            )
                             if (extracted.isNotEmpty()) {
                                 videoList.addAll(extracted)
                                 break
@@ -470,39 +501,26 @@ abstract class Animotvslash :
                             null
                         }
 
-                        if (!legacyMediaUrl.isNullOrBlank() && legacyMediaUrl.contains(".m3u8")) {
-                            videoList.addAll(
-                                extractHlsVideos(
-                                    playlistUrl = legacyMediaUrl,
-                                    referer = "$baseUrl/",
-                                    videoNameGen = { quality -> "$audioType - $serverLabel: $quality" },
-                                ),
-                            )
+                        val sourceUrls = if (!legacyMediaUrl.isNullOrBlank() &&
+                            (legacyMediaUrl.contains(".m3u8") || legacyMediaUrl.contains(".mp4"))
+                        ) {
+                            listOf(legacyMediaUrl)
                         } else {
-                            val html = client.newCall(GET(embedUrl, headers)).execute().use { it.body.string() }
-                                .replace("\\/", "/")
-                            val m3u8Url = MEDIA_M3U8_REGEX.find(html)?.groupValues?.get(1)
-                            val mp4Url = MEDIA_MP4_REGEX.find(html)?.groupValues?.get(1)
-                            when {
-                                !m3u8Url.isNullOrBlank() -> {
-                                    videoList.addAll(
-                                        extractHlsVideos(
-                                            playlistUrl = m3u8Url,
-                                            referer = "$baseUrl/",
-                                            videoNameGen = { quality -> "$audioType - $serverLabel: $quality" },
-                                        ),
-                                    )
-                                }
+                            playerSourceUrls(
+                                client.newCall(GET(embedUrl, headers)).execute().use { it.body.string() },
+                            )
+                        }
 
-                                !mp4Url.isNullOrBlank() -> {
-                                    videoList.add(
-                                        Video(
-                                            videoUrl = mp4Url,
-                                            videoTitle = "$audioType - $serverLabel",
-                                            headers = buildStreamHeaders(mp4Url, "$baseUrl/"),
-                                        ),
-                                    )
-                                }
+                        for (sourceUrl in sourceUrls) {
+                            val extracted = extractVideosFromSource(
+                                mediaUrl = sourceUrl,
+                                referer = ANIMO_PLAYER,
+                                audioType = audioType,
+                                serverLabel = serverLabel,
+                            )
+                            if (extracted.isNotEmpty()) {
+                                videoList.addAll(extracted)
+                                break
                             }
                         }
                     }
@@ -639,14 +657,95 @@ abstract class Animotvslash :
 
         if (!isPlayableM3u8) return emptyList()
 
-        return playlistUtils.extractFromHls(
-            playlistUrl = playlistUrl,
-            referer = if (playlistUrl.contains("rumble.com") && !playlistUrl.contains("studio-")) "https://rumble.com/" else referer,
-            masterHeaders = streamHeaders,
-            videoHeaders = streamHeaders,
-            subtitleList = subtitleList,
-            videoNameGen = videoNameGen,
+        val videos = runCatching {
+            playlistUtils.extractFromHls(
+                playlistUrl = playlistUrl,
+                referer = if (playlistUrl.contains("rumble.com") && !playlistUrl.contains("studio-")) "https://rumble.com/" else referer,
+                masterHeaders = streamHeaders,
+                videoHeaders = streamHeaders,
+                subtitleList = subtitleList,
+                videoNameGen = videoNameGen,
+            )
+        }.getOrNull() ?: return emptyList()
+
+        // The variants are alike, so the first one that answers tells whether they play.
+        var isFmp4 = false
+        val firstPlayable = videos.indexOfFirst { video ->
+            runCatching {
+                client.newCall(GET(video.videoUrl, streamHeaders)).execute().use { response ->
+                    if (!response.isSuccessful) return@use false
+                    val playlist = response.body.string()
+                    val playable = playlist.contains("#EXTM3U")
+                    if (playable) isFmp4 = playlist.contains("#EXT-X-MAP:")
+                    playable
+                }
+            }.getOrDefault(false)
+        }
+        if (firstPlayable < 0) return emptyList()
+        val playableVideos = videos.drop(firstPlayable)
+
+        // The app's FFmpeg cannot resume fMP4 HLS after a seek, so play it as DASH.
+        // This build of hlsdash handles one separate audio rendition; leave combined/multi-audio as HLS.
+        val audioTracks = playableVideos.first().audioTracks
+        return if (isFmp4 && audioTracks.size == 1) {
+            playableVideos.map { video ->
+                video.copy(
+                    videoUrl = HlsDashServer.register(client, streamHeaders, video.videoUrl, audioTracks.single().url),
+                    audioTracks = emptyList(),
+                )
+            }
+        } else {
+            playableVideos
+        }
+    }
+
+    private fun extractVideosFromSource(
+        mediaUrl: String,
+        referer: String,
+        audioType: String,
+        serverLabel: String,
+        subtitles: List<Track> = emptyList(),
+    ): List<Video> = when {
+        mediaUrl.contains(".m3u8") -> extractHlsVideos(
+            playlistUrl = mediaUrl,
+            referer = referer,
+            subtitleList = subtitles,
+            videoNameGen = { quality -> "$audioType - $serverLabel: $quality" },
         )
+
+        mediaUrl.contains(".mp4") -> listOf(
+            Video(
+                videoUrl = mediaUrl,
+                videoTitle = "$audioType - $serverLabel",
+                headers = buildStreamHeaders(mediaUrl, referer),
+                subtitleTracks = subtitles,
+            ),
+        )
+
+        else -> emptyList()
+    }
+
+    /** The site players keep their sources in a `sources` array or a single `src` setting. */
+    private fun playerSourceUrls(html: String): List<String> {
+        val page = html.replace("\\/", "/")
+
+        val fromArray = PLAYER_SOURCES_REGEX.find(page)?.groupValues?.get(1)
+            ?.let { runCatching { animoJson.decodeFromString<List<AnimoPlayerSource>>(it) }.getOrNull() }
+            ?.mapNotNull { it.src.takeIf(String::isNotBlank) }
+            .orEmpty()
+        if (fromArray.isNotEmpty()) return fromArray.distinct()
+
+        val cfgSrc = Regex("""\bsrc\s*:\s*("(?:[^"\\]|\\.)*")""").find(page)
+            ?.groupValues?.get(1)
+            ?.removeSurrounding("\"")
+            ?.replace("\\/", "/")
+            ?.takeIf { it.startsWith("http") }
+        if (cfgSrc != null) return listOf(cfgSrc)
+
+        return listOfNotNull(
+            MEDIA_M3U8_REGEX.find(page)?.groupValues?.get(1),
+            MEDIA_MP4_REGEX.find(page)?.groupValues?.get(1),
+        ).distinct()
     }
 
     private fun jsoupParseSrc(html: String): String? {
@@ -768,8 +867,12 @@ abstract class Animotvslash :
             "Moly", "MP4", "Hydrax", "HD0", "Rumble", "P2PPlay",
         )
 
+        private const val ANIMO_PLAYER = "https://player.animotv.ru/"
+        private const val EAGER_HOSTERS = 4
+
         private val MEDIA_M3U8_REGEX = Regex("""["']?(https?://[^"'\s]+\.m3u8[^"'\s]*)["']?""")
         private val MEDIA_MP4_REGEX = Regex("""["']?(https?://[^"'\s]+\.mp4[^"'\s]*)["']?""")
+        private val PLAYER_SOURCES_REGEX = Regex("""\bsources\s*:\s*(\[\{"src".*?\}\])""")
 
         private const val ANDROID_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"

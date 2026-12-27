@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "ANIMOTVSLASH"
-    versionCode = 14
+    versionCode = 15
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -28,4 +28,5 @@ dependencies {
     implementation(project(":lib:vidmolyextractor"))
     implementation(project(":lib:mp4uploadextractor"))
     implementation(project(":lib:abyssextractor"))
+    implementation(project(":lib:hlsdash"))
 }
