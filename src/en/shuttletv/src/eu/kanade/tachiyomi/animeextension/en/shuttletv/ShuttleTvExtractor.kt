@@ -105,7 +105,7 @@ class ShuttleTvExtractor(
     }.generateSecret()
 
     private fun hkdfSha256(inputKeyMaterial: ByteArray, salt: ByteArray, info: ByteArray, length: Int = 32): ByteArray {
-        val actualSalt = salt.ifEmpty { ByteArray(32) }
+        val actualSalt = if (salt.isEmpty()) ByteArray(32) else salt
         val prk = hmacSha256(actualSalt, inputKeyMaterial)
         val output = ArrayList<Byte>()
         var previous = ByteArray(0)
