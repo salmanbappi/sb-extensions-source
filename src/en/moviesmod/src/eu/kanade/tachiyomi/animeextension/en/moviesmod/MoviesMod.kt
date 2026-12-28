@@ -31,7 +31,6 @@ import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Response
 import uy.kohesive.injekt.injectLazy
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 @keiyoushi.annotation.Source
@@ -63,19 +62,7 @@ abstract class MoviesMod :
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
-    private val fastClient by lazy {
-        client.newBuilder()
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .callTimeout(15, TimeUnit.SECONDS)
-            .build()
-    }
-
-    private val noRedirectClient by lazy {
-        fastClient.newBuilder()
-            .followRedirects(false)
-            .build()
-    }
+    private val noRedirectClient by lazy { client.newBuilder().followRedirects(false).build() }
 
     override fun getAnimeUrl(anime: SAnime): String = currentBaseUrl + anime.url
 
@@ -266,7 +253,7 @@ abstract class MoviesMod :
     }
 
     private suspend fun extractVideos(fileUrl: String, quality: String): List<Pair<String, Video>> {
-        val doc = runCatching { fastClient.get(fileUrl, headers).asJsoup() }.getOrNull()
+        val doc = runCatching { client.get(fileUrl, headers).asJsoup() }.getOrNull()
             ?: return emptyList()
 
         val resolution = RESOLUTION_REGEX.find(quality)?.value?.lowercase() ?: quality
@@ -319,20 +306,30 @@ abstract class MoviesMod :
     }.getOrNull()?.let { it.queryParameter("url") ?: it.toString() } ?: url
 
     private suspend fun extractWorkerLinks(wfileUrl: String, resolution: String, size: String): List<Pair<String, Video>> {
-        val servers = runCatching { fastClient.get(wfileUrl, headers).asJsoup() }.getOrNull()
+        val servers = runCatching { client.get(wfileUrl, headers).asJsoup() }.getOrNull()
             ?.select("a[href*='?type=']")
             ?.distinctBy { it.attr("abs:href") }
             .orEmpty()
 
         return servers.parallelCatchingFlatMap { server ->
-            val doc = fastClient.get(server.attr("abs:href"), headers, CacheControl.FORCE_NETWORK).asJsoup()
-            doc.select("div.mb-4 > a[href*=workers.dev]").mapNotNull { link ->
-                val url = link.attr("abs:href").takeIf { isPlayable(it) } ?: return@mapNotNull null
-                "Direct ${server.text()}" to Video(
-                    videoUrl = url,
-                    videoTitle = "$resolution$size",
-                    resolution = resolution.toVideoResolution(),
-                )
+            val doc = client.get(server.attr("abs:href"), headers, CacheControl.FORCE_NETWORK).asJsoup()
+            val serverName = "Direct ${server.text()}"
+            val workerUrls = doc.select("div.mb-4 > a[href*=workers.dev]")
+                .map { it.attr("abs:href") }
+                .filter { it.isNotBlank() }
+                .distinct()
+            workerUrls.parallelCatchingFlatMap { url ->
+                if (isPlayable(url)) {
+                    listOf(
+                        serverName to Video(
+                            videoUrl = url,
+                            videoTitle = "$resolution$size",
+                            resolution = resolution.toVideoResolution(),
+                        ),
+                    )
+                } else {
+                    emptyList()
+                }
             }
         }
     }
@@ -350,7 +347,7 @@ abstract class MoviesMod :
     private fun String.toVideoResolution(): Int? = removeSuffix("p").toIntOrNull()
 
     // ============================= Utilities ==============================
-    private val driveLinkResolver by lazy { DriveLinkResolver(fastClient, headers) }
+    private val driveLinkResolver by lazy { DriveLinkResolver(client, headers) }
 
     private fun List<Video>.sortVideosByPreference(): List<Video> {
         val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT) ?: PREF_QUALITY_DEFAULT
