@@ -25,14 +25,17 @@ import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * In-process [StreamInterceptor] for FlixCloud ("Kaze") streams — no NanoHTTPD
- * or ServerSocket required. Strips disguised WebP (12B) / PNG (8B) headers and
- * XOR-decrypts segment payloads on the fly using the live 16-byte mask scraped
- * from `flixcloud.cc/artplayer-new/hls.js`.
+ * In-process [StreamInterceptor] for FlixCloud ("Kaze") streams.
+ *
+ * Current FlixCloud streams (`fernbucket.cc`) serve standard AES-128 encrypted
+ * MPEG-TS segments disguised as `.png`/`.webp` with `image/png`/`image/webp`
+ * Content-Type, plus `key.bin` on `fetch*.flixcloud.cc` requiring the
+ * `https://flixcloud.cc/` Origin/Referer. Legacy RIFF/WEBP (12B) or PNG (8B)
+ * header-wrapped segments are still handled cleanly if encountered.
  */
 class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamInterceptor {
 
-    private class Stream(val mask: ByteArray, val wPayload: String)
+    private class Stream(val wPayload: String)
 
     private val streams: MutableMap<String, Stream> = Collections.synchronizedMap(
         object : LinkedHashMap<String, Stream>(16, 0.75f, true) {
@@ -51,9 +54,9 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
             .build()
     }
 
-    fun streamUrl(streamUrl: String, wPayload: String, mask: ByteArray): String {
+    fun streamUrl(streamUrl: String, wPayload: String): String {
         val url = if (isMasterPlaylist(streamUrl)) wrapInDecApi(streamUrl, wPayload) else streamUrl
-        streams[keyOf(url.toHttpUrl())] = Stream(mask.takeIf { it.size == MASK_SIZE } ?: FALLBACK_MASK, wPayload)
+        streams[keyOf(url.toHttpUrl())] = Stream(wPayload)
         return url
     }
 
@@ -81,7 +84,11 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
             }.build()
 
         return try {
-            if (url.contains(".m3u8")) fetchPlaylist(request, proxyHeaders) else fetchSegment(request, proxyHeaders)
+            when {
+                url.contains(".m3u8") -> fetchPlaylist(request, proxyHeaders)
+                url.contains("key.bin") -> fetchKey(request, proxyHeaders)
+                else -> fetchSegment(request, proxyHeaders)
+            }
         } catch (e: SocketTimeoutException) {
             Response.Builder()
                 .request(request)
@@ -93,8 +100,10 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
         }
     }
 
+    private fun fetchKey(request: Request, proxyHeaders: Headers): Response = executeWithRetry(request.newBuilder().headers(proxyHeaders).build())
+
     private fun fetchSegment(request: Request, proxyHeaders: Headers): Response {
-        val response = proxyClient.newCall(request.newBuilder().headers(proxyHeaders).build()).execute()
+        val response = executeWithRetry(request.newBuilder().headers(proxyHeaders).build())
         if (!response.isSuccessful) return response
 
         try {
@@ -105,12 +114,17 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
             }
 
             val headerSize = detectHeader(headerBytes)
-            if (headerSize == 0) return response
-
             val originalLength = response.body.contentLength()
+            if (headerSize == 0) {
+                // Direct AES-128 MPEG-TS segment disguised as .png/.webp (e.g. fernbucket.cc).
+                // Keep bytes untouched and fix Content-Type so the player never treats it as an image.
+                return response.newBuilder()
+                    .header("Content-Type", SEGMENT_TYPE.toString())
+                    .build()
+            }
+
             val outputLength = if (originalLength > 0) originalLength - headerSize else -1L
-            val mask = streams[keyOf(request.url)]?.mask ?: FALLBACK_MASK
-            val body = FlixcloudSegmentSource(source, mask, headerSize)
+            val body = SkipHeaderSource(source, headerSize)
                 .buffer()
                 .asResponseBody(SEGMENT_TYPE, outputLength)
 
@@ -127,19 +141,8 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
 
     private fun fetchPlaylist(request: Request, proxyHeaders: Headers): Response {
         val url = request.url.toString()
-        val stream = streams[keyOf(request.url)] ?: Stream(FALLBACK_MASK, request.url.queryParameter("w_payload").orEmpty())
-        val upstream = request.newBuilder().headers(proxyHeaders).build()
-
-        var response: Response? = null
-        var attempt = 0
-        while (response == null) {
-            try {
-                response = proxyClient.newCall(upstream).execute()
-            } catch (e: SocketTimeoutException) {
-                attempt++
-                if (attempt >= 3) throw e
-            }
-        }
+        val stream = streams[keyOf(request.url)] ?: Stream(request.url.queryParameter("w_payload").orEmpty())
+        val response = executeWithRetry(request.newBuilder().headers(proxyHeaders).build())
         if (!response.isSuccessful) return response
 
         val bodyText = response.body.string()
@@ -178,6 +181,26 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
             .build()
     }
 
+    private fun executeWithRetry(request: Request, maxAttempts: Int = 3): Response {
+        var lastError: SocketTimeoutException? = null
+        repeat(maxAttempts) { attempt ->
+            try {
+                val resp = proxyClient.newCall(request).execute()
+                if (resp.code in RETRY_CODES && attempt < maxAttempts - 1) {
+                    resp.close()
+                    Thread.sleep(600L * (attempt + 1))
+                } else {
+                    return resp
+                }
+            } catch (e: SocketTimeoutException) {
+                lastError = e
+                if (attempt >= maxAttempts - 1) throw e
+                Thread.sleep(600L * (attempt + 1))
+            }
+        }
+        throw lastError ?: SocketTimeoutException("Request failed after $maxAttempts attempts")
+    }
+
     private fun fixBandwidth(line: String): String {
         val peakBw = BANDWIDTH_REGEX.find(line)?.groupValues?.get(1)?.toLongOrNull()
         val avgBw = AVERAGE_BANDWIDTH_REGEX.find(line)?.groupValues?.get(1)?.toLongOrNull()
@@ -198,14 +221,9 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
         const val ENC_DEC_URL = "https://enc-dec.app"
         const val DEC_API = "$ENC_DEC_URL/api"
         private const val ENC_DEC_HOST = "enc-dec.app"
-        private const val MASK_SIZE = 16
-        private const val MAX_STREAMS = 64
+        private const val MAX_STREAMS = 128
 
-        val FALLBACK_MASK: ByteArray = intArrayOf(
-            154, 4, 240, 121, 152, 64, 66, 134,
-            171, 146, 230, 91, 224, 136, 95, 149,
-        ).map { it.toByte() }.toByteArray()
-
+        private val RETRY_CODES = setOf(502, 503, 504)
         private val SEGMENT_TYPE = "video/mp2t".toMediaType()
         private val PLAYLIST_TYPE = "application/vnd.apple.mpegurl".toMediaType()
 
@@ -266,15 +284,11 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
     }
 }
 
-private class FlixcloudSegmentSource(
+private class SkipHeaderSource(
     upstream: Source,
-    private val mask: ByteArray,
     private val skipBytes: Int,
 ) : ForwardingSource(upstream) {
-
-    private val temp = Buffer()
     private var bytesSkipped = 0
-    private var xorIndex = 0
 
     override fun read(sink: Buffer, byteCount: Long): Long {
         while (bytesSkipped < skipBytes) {
@@ -283,19 +297,6 @@ private class FlixcloudSegmentSource(
             if (skipped == -1L) return -1L
             bytesSkipped += skipped.toInt()
         }
-
-        val n = super.read(temp, byteCount)
-        if (n == -1L) return -1L
-
-        temp.readAndWriteUnsafe().use { cursor ->
-            while (cursor.next() != -1) {
-                val data = cursor.data!!
-                for (i in cursor.start until cursor.end) {
-                    data[i] = (data[i].toInt() xor mask[xorIndex++ and 15].toInt()).toByte()
-                }
-            }
-        }
-        sink.write(temp, n)
-        return n
+        return super.read(sink, byteCount)
     }
 }

@@ -67,27 +67,11 @@ class KazeExtractor(
                 resp.body.string()
             }
 
-            var xorMask: ByteArray? = null
-            val scriptPath = HLS_SCRIPT_REGEX.find(html)?.groupValues?.get(1)
-            if (scriptPath != null) {
-                val scriptUrl = if (scriptPath.startsWith("http")) scriptPath else "${FlixStreamInterceptor.FLIX_CLOUD_URL}$scriptPath"
-                runCatching {
-                    val jsContent = client.newCall(GET(scriptUrl, flixHeaders)).execute().use { it.body.string() }
-                    xorMask = XOR_MASK_REGEX.find(jsContent)?.groupValues?.get(1)
-                        ?.split(",")
-                        ?.map { it.trim().toInt().toByte() }
-                        ?.takeIf { it.size == 16 }
-                        ?.toByteArray()
-                }
-            }
-
             val rawJs = EMBED_DATA_REGEX.find(html)?.groupValues?.get(1) ?: return emptyList()
             val rawJson = jsObjectToJson(rawJs)
             val embedDataDto = runCatching {
                 json.decodeFromString<FlixcloudEmbedDataDto>(rawJson)
             }.getOrDefault(FlixcloudEmbedDataDto())
-
-            val mask = xorMask ?: FlixStreamInterceptor.FALLBACK_MASK
 
             val subtitleTracks = embedDataDto.subtitles
                 ?.mapNotNull { sub ->
@@ -120,25 +104,19 @@ class KazeExtractor(
                 JsonObject(obj).toString()
             }.getOrDefault(rawJson)
 
-            val tokenDto = client.newCall(
+            val tokenDto = executeWithRetry(
                 Request.Builder()
                     .url("${FlixStreamInterceptor.DEC_API}/dec-flixcloud?type=token")
                     .post("""{"data":$embedData}""".toRequestBody("application/json".toMediaTypeOrNull()))
                     .headers(decHeaders)
                     .build(),
-            ).execute().use { resp ->
-                if (!resp.isSuccessful) return emptyList()
-                json.decodeFromString<DecFlixCloudTokenResponseDto>(resp.body.string())
-            }
+            )?.let { json.decodeFromString<DecFlixCloudTokenResponseDto>(it) } ?: return emptyList()
 
             if (tokenDto.status != 200 || tokenDto.result == null) return emptyList()
 
-            val m3u8Body = client.newCall(
+            val m3u8Body = executeWithRetry(
                 GET("${FlixStreamInterceptor.FLIX_CLOUD_URL}/api/m3u8/${tokenDto.result.token}", flixHeaders),
-            ).execute().use { resp ->
-                if (!resp.isSuccessful) return emptyList()
-                resp.body.string()
-            }
+            ) ?: return emptyList()
 
             val streamPayload = buildJsonObject {
                 putJsonObject("data") {
@@ -147,22 +125,19 @@ class KazeExtractor(
                 }
             }.toString()
 
-            val streamDto = client.newCall(
+            val streamDto = executeWithRetry(
                 Request.Builder()
                     .url("${FlixStreamInterceptor.DEC_API}/dec-flixcloud?type=stream")
                     .post(streamPayload.toRequestBody("application/json".toMediaTypeOrNull()))
                     .headers(decHeaders)
                     .build(),
-            ).execute().use { resp ->
-                if (!resp.isSuccessful) return emptyList()
-                json.decodeFromString<DecFlixCloudStreamResponseDto>(resp.body.string())
-            }
+            )?.let { json.decodeFromString<DecFlixCloudStreamResponseDto>(it) } ?: return emptyList()
 
             if (streamDto.status != 200 || streamDto.result == null) return emptyList()
 
             val streamUrl = streamDto.result.stream
             val wPayload = streamDto.result.context["w_payload"]?.jsonPrimitive?.content ?: return emptyList()
-            val interceptedUrl = streamInterceptor.streamUrl(streamUrl, wPayload, mask)
+            val interceptedUrl = streamInterceptor.streamUrl(streamUrl, wPayload)
             val audioTracks = listOf(Track(interceptedUrl, audioLabel))
 
             playlistUtils.extractFromHls(
@@ -192,6 +167,19 @@ class KazeExtractor(
         } catch (_: Exception) {
             emptyList()
         }
+    }
+
+    private fun executeWithRetry(request: Request, maxAttempts: Int = 3): String? {
+        repeat(maxAttempts) { attempt ->
+            runCatching {
+                client.newCall(request).execute().use { resp ->
+                    if (resp.isSuccessful) return resp.body.string()
+                    if (resp.code !in RETRY_CODES) return null
+                }
+            }
+            if (attempt < maxAttempts - 1) Thread.sleep(600L * (attempt + 1))
+        }
+        return null
     }
 
     /**
@@ -344,8 +332,7 @@ class KazeExtractor(
 
     companion object {
         private val EMBED_DATA_REGEX = Regex("""type:\s*"data",\s*data:\s*(\{.*?\}),?\s*uses:""", RegexOption.DOT_MATCHES_ALL)
-        private val HLS_SCRIPT_REGEX = Regex("""<script[^>]+src="([^"]*hls[^"]*\.js[^"]*)"""", RegexOption.IGNORE_CASE)
-        private val XOR_MASK_REGEX = Regex("""new\s+Uint8Array\(\[([\d,\s]+)\]\)""")
         private val PLAYER_URL_REGEX = Regex("""https://flixcloud\.cc/e/[^"\\]+""")
+        private val RETRY_CODES = setOf(502, 503, 504)
     }
 }
