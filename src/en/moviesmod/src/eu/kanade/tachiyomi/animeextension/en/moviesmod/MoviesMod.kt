@@ -30,8 +30,8 @@ import kotlinx.serialization.json.Json
 import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Response
-import java.util.concurrent.TimeUnit
 import uy.kohesive.injekt.injectLazy
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 @keiyoushi.annotation.Source
