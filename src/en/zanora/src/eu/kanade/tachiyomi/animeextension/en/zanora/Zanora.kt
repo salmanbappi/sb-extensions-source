@@ -34,8 +34,10 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.URLEncoder
 
 @Source
 abstract class Zanora :
@@ -138,7 +140,7 @@ abstract class Zanora :
         fetchDetails: Boolean,
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
-        val anilistId = anime.url.substringAfterLast("/").toIntOrNull()
+        val anilistId = anime.url.substringAfterLast("/").substringBefore("?").toIntOrNull()
             ?: return SAnimeUpdate(anime, episodes)
 
         val media = if (fetchDetails || fetchEpisodes) {
@@ -156,7 +158,7 @@ abstract class Zanora :
         }
 
         val updatedEpisodes = if (fetchEpisodes) {
-            buildEpisodes(anilistId, media)
+            buildEpisodes(anilistId, media, updatedAnime.title)
         } else {
             episodes
         }
@@ -164,7 +166,7 @@ abstract class Zanora :
         return SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
-    private suspend fun buildEpisodes(anilistId: Int, media: AniListMedia?): List<SEpisode> {
+    private suspend fun buildEpisodes(anilistId: Int, media: AniListMedia?, fallbackTitle: String): List<SEpisode> {
         val mapping = runCatching {
             client.get("$ANIZIP_API$anilistId", headers).parseAs<AniZipResponse>(json)
         }.getOrNull()
@@ -178,13 +180,16 @@ abstract class Zanora :
 
         if (total <= 0) return emptyList()
 
+        val searchTitle = (media?.title?.english?.takeIf { it.isNotBlank() } ?: media?.title?.romaji ?: fallbackTitle).trim()
+        val encodedTitle = URLEncoder.encode(searchTitle, "UTF-8")
+
         return (total downTo 1).map { epNum ->
             val info = epObjects[epNum.toString()]?.jsonObject
             val titleObj = info?.get("title")?.jsonObject
             val epTitle = titleObj?.get("en")?.jsonPrimitive?.contentOrNull
                 ?: titleObj?.get("ja")?.jsonPrimitive?.contentOrNull
             SEpisode.create().apply {
-                url = "/anime/$anilistId/watch/$epNum"
+                url = "/anime/$anilistId/watch/$epNum?title=$encodedTitle"
                 episode_number = epNum.toFloat()
                 name = if (!epTitle.isNullOrBlank()) "Episode $epNum: $epTitle" else "Episode $epNum"
                 date_upload = info?.get("airDateUtc")?.jsonPrimitive?.contentOrNull
@@ -203,15 +208,70 @@ abstract class Zanora :
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
         val match = WATCH_PATH_REGEX.find(episode.url) ?: return emptyList()
         val anilistId = match.groupValues[1]
-        val epNum = match.groupValues[2]
+        val epNum = match.groupValues[2].toIntOrNull() ?: return emptyList()
+        val titleParam = "$baseUrl${episode.url}".toHttpUrlOrNull()?.queryParameter("title").orEmpty()
 
         val preferredAudio = preferences.getString(PREF_AUDIO_KEY, PREF_AUDIO_DEFAULT) ?: PREF_AUDIO_DEFAULT
-        val tracks = if (preferredAudio == "dub") listOf("dub", "sub") else listOf("sub", "dub")
-        val targets = tracks.flatMap { track ->
-            listOf(
-                Triple("Lunaris P1", track, "https://player.lunaris.live/embed/ani/$anilistId/$epNum?track=$track&player=1"),
-                Triple("Lunaris P2", track, "https://player.lunaris.live/embed/ani/$anilistId/$epNum?track=$track&player=2"),
-            )
+        val preferredServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT) ?: PREF_SERVER_DEFAULT
+        val preferredQuality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT) ?: PREF_QUALITY_DEFAULT
+
+        // Fetch Lunaris P1, Lunaris P2 (both Sub/Japanese and Dub/English combined per server), and Multi (Hindi)
+        val tasks: List<suspend () -> Pair<String, List<Video>>?> = listOf(
+            { SERVER_LUNARIS_1 to fetchLunarisServer(anilistId, epNum, "1", preferredAudio) },
+            { SERVER_LUNARIS_2 to fetchLunarisServer(anilistId, epNum, "2", preferredAudio) },
+            { SERVER_MULTI_HINDI to fetchMultiHindiServer(titleParam, epNum, preferredAudio) },
+        )
+
+        val rawHosters = tasks.parallelCatchingFlatMap { task ->
+            val pair = task() ?: return@parallelCatchingFlatMap emptyList()
+            val (serverName, videos) = pair
+            if (videos.isEmpty()) emptyList() else listOf(serverName to videos.distinctBy { it.videoUrl })
+        }
+
+        // Strict audio filtering: when user selects a specific language (e.g., Japanese),
+        // only keep matching audio streams across hosters that have them.
+        val hosters = rawHosters.mapNotNull { (serverName, videos) ->
+            val filtered = if (preferredAudio == "all") {
+                videos
+            } else {
+                videos.filter { video -> matchesAudio(video, preferredAudio) }
+            }
+            if (filtered.isEmpty()) {
+                null
+            } else {
+                Hoster(
+                    hosterName = serverName,
+                    videoList = sortVideos(filtered, preferredQuality, preferredAudio),
+                )
+            }
+        }
+
+        // Fallback to unfiltered hosters only if the strict filter would leave zero streams
+        val finalHosters = hosters.ifEmpty {
+            rawHosters.map { (serverName, videos) ->
+                Hoster(
+                    hosterName = serverName,
+                    videoList = sortVideos(videos, preferredQuality, preferredAudio),
+                )
+            }
+        }
+
+        return finalHosters
+            .distinctBy { it.hosterName }
+            .sortedByDescending { it.hosterName.equals(preferredServer, ignoreCase = true) }
+    }
+
+    private suspend fun fetchLunarisServer(
+        anilistId: String,
+        epNum: Int,
+        playerNum: String,
+        preferredAudio: String,
+    ): List<Video> {
+        val tracksToFetch = when (preferredAudio) {
+            "japanese" -> listOf("sub")
+            "english" -> listOf("dub")
+            "hindi" -> return emptyList()
+            else -> listOf("sub", "dub")
         }
 
         val embedHeaders = headers.newBuilder()
@@ -219,7 +279,9 @@ abstract class Zanora :
             .set("User-Agent", DEFAULT_UA)
             .build()
 
-        return targets.parallelCatchingFlatMap { (serverName, track, embedUrl) ->
+        return tracksToFetch.parallelCatchingFlatMap { track ->
+            val audioLabel = if (track == "dub") "English" else "Japanese"
+            val embedUrl = "https://player.lunaris.live/embed/ani/$anilistId/$epNum?track=$track&player=$playerNum"
             val html = runCatching {
                 client.get(embedUrl, embedHeaders).bodyString()
             }.getOrNull() ?: return@parallelCatchingFlatMap emptyList()
@@ -239,32 +301,144 @@ abstract class Zanora :
                 .set("User-Agent", DEFAULT_UA)
                 .build()
 
-            val videos = runCatching {
+            runCatching {
                 playlistUtils.extractFromHls(
                     playlistUrl = m3u8Url,
                     referer = "https://player.lunaris.live/",
                     masterHeaders = streamHeaders,
                     videoHeaders = streamHeaders,
                     subtitleList = subTracks,
-                    videoNameGen = { q -> "${track.uppercase()} - $q" },
+                    videoNameGen = { q -> "$q - $audioLabel" },
                 )
             }.getOrDefault(
                 listOf(
                     Video(
                         videoUrl = m3u8Url,
-                        videoTitle = "${track.uppercase()} - Auto",
+                        videoTitle = "Auto - $audioLabel",
                         headers = streamHeaders,
                         subtitleTracks = subTracks,
                     ),
                 ),
             )
-
-            if (videos.isEmpty()) {
-                emptyList()
-            } else {
-                listOf(Hoster(hosterName = "$serverName (${track.uppercase()})", videoList = videos))
-            }
         }
+    }
+
+    private suspend fun fetchMultiHindiServer(
+        title: String,
+        epNum: Int,
+        preferredAudio: String,
+    ): List<Video> {
+        if (title.isBlank()) return emptyList()
+        if (preferredAudio == "japanese" || preferredAudio == "english") {
+            // Only keep Multi if user chose All or Hindi (it's primarily a Hindi/multi-audio section)
+            return emptyList()
+        }
+
+        val apiHeaders = headers.newBuilder()
+            .set("Accept", "application/json")
+            .set("Referer", "$baseUrl/")
+            .set("User-Agent", DEFAULT_UA)
+            .build()
+
+        val encoded = URLEncoder.encode(title, "UTF-8")
+        val searchRes = runCatching {
+            client.get("$MULTI_API/search?q=$encoded&page=1&limit=10", apiHeaders)
+                .parseAs<MultiSearchResponse>(json)
+        }.getOrNull() ?: return emptyList()
+
+        val normalized = title.normalizeTitle()
+        val candidates = searchRes.items
+        val match = candidates.firstOrNull { it.title.orEmpty().normalizeTitle() == normalized }
+            ?: candidates.firstOrNull {
+                val cand = it.title.orEmpty().normalizeTitle()
+                cand.contains(normalized) || normalized.contains(cand)
+            }
+            ?: candidates.firstOrNull()
+            ?: return emptyList()
+
+        val slug = match.slug?.takeIf { it.isNotBlank() } ?: return emptyList()
+        val isMovie = match.type.equals("movie", ignoreCase = true)
+
+        val extractUrl = if (isMovie) {
+            "$MULTI_EMBED/player/extract?movie=${URLEncoder.encode(slug, "UTF-8")}"
+        } else {
+            val seriesRes = runCatching {
+                client.get("$MULTI_API/series/${URLEncoder.encode(slug, "UTF-8")}", apiHeaders)
+                    .parseAs<MultiSeriesResponse>(json)
+            }.getOrNull() ?: return emptyList()
+            val ep = seriesRes.episodes.firstOrNull { it.episodeNumber == epNum }
+                ?: return emptyList()
+            ep.extractUrl?.takeIf { it.isNotBlank() }
+                ?: ep.slug?.let { "$MULTI_EMBED/player/extract?episode=${URLEncoder.encode(it, "UTF-8")}" }
+                ?: return emptyList()
+        }
+
+        val extracted = runCatching {
+            client.get(extractUrl, apiHeaders).parseAs<MultiExtractResponse>(json)
+        }.getOrNull() ?: return emptyList()
+
+        val audioSummary = extracted.defaultAudioOrder
+            .takeIf { it.isNotEmpty() }
+            ?.joinToString("/") { it.toAudioLabel() }
+            ?: "Hindi"
+
+        return extracted.servers.parallelCatchingFlatMap { server ->
+            val streamUrl = server.proxiedM3u8Url?.takeIf { it.isNotBlank() }
+                ?: server.m3u8Url?.takeIf { it.isNotBlank() }
+                ?: return@parallelCatchingFlatMap emptyList()
+            val referer = server.referer?.takeIf { it.isNotBlank() } ?: "$MULTI_EMBED/"
+            val streamHeaders = headers.newBuilder()
+                .set("Referer", referer)
+                .set("User-Agent", DEFAULT_UA)
+                .build()
+
+            runCatching {
+                playlistUtils.extractFromHls(
+                    playlistUrl = streamUrl,
+                    referer = referer,
+                    masterHeaders = streamHeaders,
+                    videoHeaders = streamHeaders,
+                    videoNameGen = { q -> "$q - $audioSummary" },
+                )
+            }.getOrDefault(
+                listOf(
+                    Video(
+                        videoUrl = streamUrl,
+                        videoTitle = "Auto - $audioSummary",
+                        headers = streamHeaders,
+                    ),
+                ),
+            )
+        }
+    }
+
+    private fun matchesAudio(video: Video, preferredAudio: String): Boolean {
+        val label = video.videoTitle.lowercase()
+        return when (preferredAudio) {
+            "japanese" -> label.contains("japanese") || label.contains("jpn") || label.contains("sub")
+            "english" -> label.contains("english") || label.contains("eng") || label.contains("dub")
+            "hindi" -> label.contains("hindi") || label.contains("hin")
+            else -> true
+        }
+    }
+
+    private fun sortVideos(videos: List<Video>, preferredQuality: String, preferredAudio: String): List<Video> = videos.sortedWith(
+        compareByDescending<Video> { matchesAudio(it, preferredAudio) }
+            .thenByDescending { it.videoTitle.contains(preferredQuality, ignoreCase = true) }
+            .thenByDescending { QUALITY_REGEX.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
+    )
+
+    private fun String.normalizeTitle(): String = lowercase().replace(NON_ALNUM_REGEX, "")
+
+    private fun String.toAudioLabel(): String = when (lowercase()) {
+        "hin" -> "Hindi"
+        "jpn" -> "Japanese"
+        "eng" -> "English"
+        "tam" -> "Tamil"
+        "tel" -> "Telugu"
+        "ben" -> "Bengali"
+        "mal" -> "Malayalam"
+        else -> replaceFirstChar { it.uppercase() }
     }
 
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> = hoster.videoList ?: emptyList()
@@ -283,8 +457,8 @@ abstract class Zanora :
         ListPreference(screen.context).apply {
             key = PREF_SERVER_KEY
             title = "Preferred server"
-            entries = arrayOf("Lunaris P1", "Lunaris P2")
-            entryValues = arrayOf("Lunaris P1", "Lunaris P2")
+            entries = arrayOf(SERVER_LUNARIS_1, SERVER_LUNARIS_2, SERVER_MULTI_HINDI)
+            entryValues = arrayOf(SERVER_LUNARIS_1, SERVER_LUNARIS_2, SERVER_MULTI_HINDI)
             setDefaultValue(PREF_SERVER_DEFAULT)
             summary = "%s"
         }.let(screen::addPreference)
@@ -292,8 +466,8 @@ abstract class Zanora :
         ListPreference(screen.context).apply {
             key = PREF_AUDIO_KEY
             title = "Preferred audio"
-            entries = arrayOf("Sub", "Dub")
-            entryValues = arrayOf("sub", "dub")
+            entries = arrayOf("All", "Japanese", "English", "Hindi")
+            entryValues = arrayOf("all", "japanese", "english", "hindi")
             setDefaultValue(PREF_AUDIO_DEFAULT)
             summary = "%s"
         }.let(screen::addPreference)
@@ -356,9 +530,54 @@ abstract class Zanora :
         val episodes: Map<String, JsonElement>? = null,
     )
 
+    @Serializable
+    private data class MultiSearchResponse(
+        val items: List<MultiSearchItem> = emptyList(),
+    )
+
+    @Serializable
+    private data class MultiSearchItem(
+        val title: String? = null,
+        val slug: String? = null,
+        val type: String? = null,
+    )
+
+    @Serializable
+    private data class MultiSeriesResponse(
+        val episodes: List<MultiEpisodeItem> = emptyList(),
+    )
+
+    @Serializable
+    private data class MultiEpisodeItem(
+        val episodeNumber: Int? = null,
+        val slug: String? = null,
+        val extractUrl: String? = null,
+    )
+
+    @Serializable
+    private data class MultiExtractResponse(
+        val defaultAudioOrder: List<String> = emptyList(),
+        val servers: List<MultiServerItem> = emptyList(),
+    )
+
+    @Serializable
+    private data class MultiServerItem(
+        val name: String? = null,
+        val referer: String? = null,
+        val m3u8Url: String? = null,
+        val proxiedM3u8Url: String? = null,
+    )
+
     companion object {
         private const val ANILIST_GRAPHQL = "https://graphql.anilist.co"
         private const val ANIZIP_API = "https://api.ani.zip/mappings?anilist_id="
+        private const val MULTI_API = "https://multiapi.zanora.xyz"
+        private const val MULTI_EMBED = "https://multi.zanora.xyz"
+
+        private const val SERVER_LUNARIS_1 = "Lunaris P1"
+        private const val SERVER_LUNARIS_2 = "Lunaris P2"
+        private const val SERVER_MULTI_HINDI = "Multi (Hindi)"
+
         private const val PER_PAGE = 24
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val DEFAULT_UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36"
@@ -367,13 +586,15 @@ abstract class Zanora :
         private val M3U8_REGEX = Regex("""https?://[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*""")
         private val VTT_REGEX = Regex("""https?://[^\s"'<>\\]+\.vtt[^\s"'<>\\]*""")
         private val HTML_TAG_REGEX = Regex("<[^>]+>")
+        private val NON_ALNUM_REGEX = Regex("[^a-z0-9]")
+        private val QUALITY_REGEX = Regex("""(\d{3,4})p""")
 
         private const val PREF_QUALITY_KEY = "pref_quality"
         private const val PREF_QUALITY_DEFAULT = "1080p"
         private const val PREF_SERVER_KEY = "pref_server"
-        private const val PREF_SERVER_DEFAULT = "Lunaris P1"
+        private const val PREF_SERVER_DEFAULT = SERVER_LUNARIS_1
         private const val PREF_AUDIO_KEY = "pref_audio"
-        private const val PREF_AUDIO_DEFAULT = "sub"
+        private const val PREF_AUDIO_DEFAULT = "all"
 
         private val SORT_OPTIONS = listOf(
             "Popular" to "POPULARITY_DESC",
