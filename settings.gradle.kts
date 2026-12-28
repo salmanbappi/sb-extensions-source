@@ -12,12 +12,12 @@ pluginManagement {
     repositories {
         google {
             content {
-                excludeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264)(\\..*)?")
+                excludeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264|tachiyomiorg)(\\..*)?")
             }
         }
         maven(url = "https://maven-central.storage-download.googleapis.com/maven2") {
             content {
-                excludeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264)(\\..*)?")
+                excludeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264|tachiyomiorg)(\\..*)?")
             }
         }
         maven(url = "https://plugins.gradle.org/m2/") {
@@ -26,12 +26,12 @@ pluginManagement {
                 artifact()
             }
             content {
-                excludeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264)(\\..*)?")
+                excludeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264|tachiyomiorg)(\\..*)?")
             }
         }
         maven(url = "https://www.jitpack.io") {
             content {
-                includeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264)(\\..*)?")
+                includeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264|tachiyomiorg)(\\..*)?")
             }
         }
     }
@@ -49,17 +49,17 @@ dependencyResolutionManagement {
     repositories {
         google {
             content {
-                excludeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264)(\\..*)?")
+                excludeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264|tachiyomiorg)(\\..*)?")
             }
         }
         maven(url = "https://maven-central.storage-download.googleapis.com/maven2") {
             content {
-                excludeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264)(\\..*)?")
+                excludeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264|tachiyomiorg)(\\..*)?")
             }
         }
         maven(url = "https://www.jitpack.io") {
             content {
-                includeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264)(\\..*)?")
+                includeGroupByRegex("com\\.github\\.(komikku-app|NanoHttpd|null2264|tachiyomiorg)(\\..*)?")
             }
         }
     }
