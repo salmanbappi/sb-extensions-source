@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "PStream"
-    versionCode = 1
+    versionCode = 2
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -20,6 +20,7 @@ yuzono {
 }
 
 dependencies {
+    implementation(project(":lib:m3u8server"))
     implementation(project(":lib:playlistutils"))
     implementation(project(":lib:vidsrcextractor"))
     implementation(project(":lib:universalextractor"))
