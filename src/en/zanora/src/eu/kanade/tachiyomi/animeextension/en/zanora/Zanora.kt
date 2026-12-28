@@ -18,7 +18,9 @@ import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.network.post
 import keiyoushi.source.AniSource
+import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.source.model.VideoThumbnails
 import keiyoushi.utils.bodyString
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parallelCatchingFlatMap
@@ -39,6 +41,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 
 @Source
 abstract class Zanora :
@@ -53,6 +56,7 @@ abstract class Zanora :
         isLenient = true
     }
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
+    private val thumbnailVttByVideoUrl = ConcurrentHashMap<String, String>()
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .set("Referer", "$baseUrl/")
@@ -80,23 +84,72 @@ abstract class Zanora :
         this.url = "/anime/$id"
         this.thumbnail_url = coverImage?.extraLarge ?: coverImage?.large
         this.genre = genres.takeIf { it.isNotEmpty() }?.joinToString(", ")
-        this.description = description?.replace(HTML_TAG_REGEX, "")?.trim()
+        this.author = studios?.nodes?.mapNotNull { it.name?.takeIf(String::isNotBlank) }
+            ?.takeIf { it.isNotEmpty() }?.joinToString(", ")
+        this.description = buildDescription(this@toSAnime)
         this.status = when (this@toSAnime.status) {
             "RELEASING" -> SAnime.ONGOING
             "FINISHED" -> SAnime.COMPLETED
             "NOT_YET_RELEASED" -> SAnime.ONGOING
+            "CANCELLED" -> SAnime.CANCELLED
+            "HIATUS" -> SAnime.ON_HIATUS
             else -> SAnime.UNKNOWN
         }
     }
 
-    private suspend fun fetchListing(page: Int, sort: String, search: String? = null): AnimesPage {
+    private fun buildDescription(media: AniListMedia): String {
+        val cleanSynopsis = media.description
+            ?.replace("<br>", "\n", ignoreCase = true)
+            ?.replace("<br/>", "\n", ignoreCase = true)
+            ?.replace("<br />", "\n", ignoreCase = true)
+            ?.replace(HTML_TAG_REGEX, "")
+            ?.replace("&amp;", "&")
+            ?.replace("&quot;", "\"")
+            ?.replace("&#039;", "'")
+            ?.trim()
+            .orEmpty()
+        val metaLines = buildList {
+            media.title.romaji?.takeIf { it.isNotBlank() && it != media.title.english }?.let { add("Romaji: $it") }
+            media.title.native?.takeIf { it.isNotBlank() }?.let { add("Native: $it") }
+            media.format?.takeIf { it.isNotBlank() }?.let { add("Format: ${it.replace('_', ' ')}") }
+            media.episodes?.let { add("Episodes: $it") }
+            media.duration?.let { add("Duration: ${it}m") }
+            media.averageScore?.let { add("Score: $it/100") }
+            val seasonText = listOfNotNull(media.season?.lowercase()?.replaceFirstChar(Char::uppercase), media.seasonYear?.toString()).joinToString(" ")
+            if (seasonText.isNotBlank()) add("Season: $seasonText")
+            media.studios?.nodes?.mapNotNull { it.name?.takeIf(String::isNotBlank) }?.takeIf { it.isNotEmpty() }
+                ?.let { add("Studio: ${it.joinToString(", ")}") }
+            media.source?.takeIf { it.isNotBlank() }?.let { add("Source: ${it.replace('_', ' ').lowercase().replaceFirstChar(Char::uppercase)}") }
+        }
+        return if (metaLines.isEmpty()) {
+            cleanSynopsis
+        } else if (cleanSynopsis.isBlank()) {
+            metaLines.joinToString("\n")
+        } else {
+            "$cleanSynopsis\n\n${metaLines.joinToString("\n")}"
+        }
+    }
+
+    private suspend fun fetchListing(
+        page: Int,
+        sort: String,
+        search: String? = null,
+        genre: String? = null,
+        format: String? = null,
+        status: String? = null,
+        season: String? = null,
+        seasonYear: Int? = null,
+    ): AnimesPage {
         val variables = buildJsonObject {
             put("page", page)
             put("perPage", PER_PAGE)
             put("sort", Json.parseToJsonElement("[\"$sort\"]"))
-            if (!search.isNullOrBlank()) {
-                put("search", search)
-            }
+            if (!search.isNullOrBlank()) put("search", search)
+            if (!genre.isNullOrBlank()) put("genre", genre)
+            if (!format.isNullOrBlank()) put("format", format)
+            if (!status.isNullOrBlank()) put("status", status)
+            if (!season.isNullOrBlank()) put("season", season)
+            if (seasonYear != null) put("seasonYear", seasonYear)
         }
         val data = queryAniList(LISTING_QUERY, variables).data?.page
             ?: return AnimesPage(emptyList(), false)
@@ -117,22 +170,46 @@ abstract class Zanora :
         query: String,
         filters: AnimeFilterList,
     ): AnimesPage {
-        val sortFilter = filters.filterIsInstance<SortFilter>().firstOrNull()
-        val sort = sortFilter?.toSortValue() ?: "POPULARITY_DESC"
-        return fetchListing(page, sort, query.trim().takeIf { it.isNotEmpty() })
+        val sort = filters.filterIsInstance<SortFilter>().firstOrNull()?.toValue() ?: "TRENDING_DESC"
+        val genre = filters.filterIsInstance<GenreFilter>().firstOrNull()?.toValue()?.takeIf { it.isNotBlank() }
+        val format = filters.filterIsInstance<FormatFilter>().firstOrNull()?.toValue()?.takeIf { it.isNotBlank() }
+        val status = filters.filterIsInstance<StatusFilter>().firstOrNull()?.toValue()?.takeIf { it.isNotBlank() }
+        val season = filters.filterIsInstance<SeasonFilter>().firstOrNull()?.toValue()?.takeIf { it.isNotBlank() }
+        val year = filters.filterIsInstance<YearFilter>().firstOrNull()?.state?.trim()?.toIntOrNull()
+        return fetchListing(
+            page = page,
+            sort = sort,
+            search = query.trim().takeIf { it.isNotEmpty() },
+            genre = genre,
+            format = format,
+            status = status,
+            season = season,
+            seasonYear = year,
+        )
     }
 
     override fun getFilterList(): AnimeFilterList = AnimeFilterList(
+        GenreFilter(),
+        FormatFilter(),
+        StatusFilter(),
+        SeasonFilter(),
+        YearFilter(),
         SortFilter(),
     )
 
-    private class SortFilter :
-        AnimeFilter.Select<String>(
-            "Sort By",
-            SORT_OPTIONS.map { it.first }.toTypedArray(),
-        ) {
-        fun toSortValue(): String = SORT_OPTIONS[state].second
+    private open class SelectFilter(
+        name: String,
+        private val vals: List<Pair<String, String>>,
+    ) : AnimeFilter.Select<String>(name, vals.map { it.first }.toTypedArray()) {
+        fun toValue(): String = vals[state].second
     }
+
+    private class GenreFilter : SelectFilter("Genre", GENRE_OPTIONS)
+    private class FormatFilter : SelectFilter("Format", FORMAT_OPTIONS)
+    private class StatusFilter : SelectFilter("Status", STATUS_OPTIONS)
+    private class SeasonFilter : SelectFilter("Season", SEASON_OPTIONS)
+    private class YearFilter : AnimeFilter.Text("Year", "")
+    private class SortFilter : SelectFilter("Sort", SORT_OPTIONS)
 
     // ===================== Anime Details & Episodes =======================
     override suspend fun fetchAnimeUpdate(
@@ -193,10 +270,56 @@ abstract class Zanora :
                 url = "/anime/$anilistId/watch/$epNum?title=$encodedTitle"
                 episode_number = epNum.toFloat()
                 name = if (!epTitle.isNullOrBlank()) "Episode $epNum: $epTitle" else "Episode $epNum"
-                date_upload = info?.get("airDateUtc")?.jsonPrimitive?.contentOrNull
-                    ?.let(::parseIsoDate) ?: 0L
+                summary = info?.get("summary")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    ?: info?.get("overview")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                preview_url = info?.get("image")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                date_upload = info?.get("airDateUtc")?.jsonPrimitive?.contentOrNull?.let(::parseIsoDate)
+                    ?: info?.get("airDate")?.jsonPrimitive?.contentOrNull?.let(::parseShortDate)
+                    ?: 0L
             }
         }
+    }
+
+    private fun parseShortDate(raw: String): Long = runCatching {
+        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }.parse(raw.take(10))?.time ?: 0L
+    }.getOrDefault(0L)
+
+    override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
+        val anilistId = anime.url.substringAfterLast("/").substringBefore("?").toIntOrNull()
+            ?: return emptyList()
+        val media = runCatching {
+            queryAniList(RELATED_QUERY, buildJsonObject { put("id", anilistId) }).data?.media
+        }.getOrNull() ?: return emptyList()
+
+        val relatedAnimes = media.relations?.edges.orEmpty()
+            .mapNotNull { it.node }
+            .filter { it.type.equals("ANIME", ignoreCase = true) && it.id > 0 }
+            .distinctBy { it.id }
+            .map { it.toSAnime() }
+
+        val recommendedAnimes = media.recommendations?.nodes.orEmpty()
+            .mapNotNull { it.mediaRecommendation }
+            .filter { it.type.equals("ANIME", ignoreCase = true) && it.id > 0 }
+            .distinctBy { it.id }
+            .map { it.toSAnime() }
+
+        return buildList {
+            if (relatedAnimes.isNotEmpty()) add(Related("Related", relatedAnimes))
+            if (recommendedAnimes.isNotEmpty()) add(Related("Recommendations", recommendedAnimes))
+        }
+    }
+
+    override suspend fun fetchVideoThumbnails(video: Video): VideoThumbnails? {
+        val vttUrl = thumbnailVttByVideoUrl[video.videoUrl] ?: return null
+        val thumbHeaders = headers.newBuilder()
+            .set("Referer", "https://player.lunaris.live/")
+            .set("User-Agent", DEFAULT_UA)
+            .build()
+        return runCatching {
+            VideoThumbnails.fromVtt(client.get(vttUrl, thumbHeaders))
+        }.getOrNull()
     }
 
     private fun parseIsoDate(raw: String): Long = runCatching {
@@ -289,21 +412,20 @@ abstract class Zanora :
             }.getOrNull() ?: return@parallelCatchingFlatMap emptyList()
 
             val m3u8Url = M3U8_REGEX.find(html)?.value ?: return@parallelCatchingFlatMap emptyList()
-            val subTracks = VTT_REGEX.findAll(html)
-                .map { it.value }
+            val allVtts = VTT_REGEX.findAll(html).map { it.value }.distinct().toList()
+            val thumbsVtt = allVtts.firstOrNull { it.contains("thumbnails.vtt", ignoreCase = true) }
+            val subTracks = allVtts
                 .filterNot { it.contains("thumbnails.vtt", ignoreCase = true) }
-                .distinct()
                 .mapIndexed { idx, subUrl ->
                     Track(url = subUrl, lang = if (idx == 0) "English" else "Subtitle ${idx + 1}")
                 }
-                .toList()
 
             val streamHeaders = headers.newBuilder()
                 .set("Referer", "https://player.lunaris.live/")
                 .set("User-Agent", DEFAULT_UA)
                 .build()
 
-            runCatching {
+            val videos = runCatching {
                 playlistUtils.extractFromHls(
                     playlistUrl = m3u8Url,
                     referer = "https://player.lunaris.live/",
@@ -322,6 +444,10 @@ abstract class Zanora :
                     ),
                 ),
             )
+            if (!thumbsVtt.isNullOrBlank()) {
+                videos.forEach { v -> thumbnailVttByVideoUrl[v.videoUrl] = thumbsVtt }
+            }
+            videos
         }
     }
 
@@ -374,9 +500,9 @@ abstract class Zanora :
             client.get(extractUrl, apiHeaders).parseAs<MultiExtractResponse>(json)
         }.getOrNull() ?: return emptyList()
 
-        val fallbackAudioSummary = extracted.defaultAudioOrder
-            .takeIf { it.isNotEmpty() }
-            ?.joinToString("/") { it.toAudioLabel() }
+        val fallbackAudioLabel = extracted.defaultAudioOrder
+            .firstOrNull()
+            ?.toAudioLabel()
             ?: "Multi"
 
         return extracted.servers.parallelCatchingFlatMap { server ->
@@ -434,11 +560,10 @@ abstract class Zanora :
                     }
                 }
             } else {
-                val singleLabel = fallbackAudioSummary.substringBefore("/")
                 baseVideos.map { v ->
                     Video(
                         videoUrl = v.videoUrl,
-                        videoTitle = "$singleLabel - ${v.videoTitle}",
+                        videoTitle = "$fallbackAudioLabel - ${v.videoTitle}",
                         headers = v.headers,
                         subtitleTracks = v.subtitleTracks,
                         audioTracks = v.audioTracks,
@@ -589,13 +714,54 @@ abstract class Zanora :
     @Serializable
     private data class AniListMedia(
         val id: Int = 0,
+        val type: String? = null,
         val title: AniListTitle = AniListTitle(),
         val coverImage: AniListCover? = null,
         val description: String? = null,
         val genres: List<String> = emptyList(),
         val status: String? = null,
+        val format: String? = null,
         val episodes: Int? = null,
+        val duration: Int? = null,
+        val averageScore: Int? = null,
+        val season: String? = null,
+        val seasonYear: Int? = null,
+        val source: String? = null,
+        val studios: AniListStudios? = null,
         val nextAiringEpisode: AniListNextAiring? = null,
+        val relations: AniListRelations? = null,
+        val recommendations: AniListRecommendations? = null,
+    )
+
+    @Serializable
+    private data class AniListStudios(
+        val nodes: List<AniListStudioNode> = emptyList(),
+    )
+
+    @Serializable
+    private data class AniListStudioNode(
+        val name: String? = null,
+    )
+
+    @Serializable
+    private data class AniListRelations(
+        val edges: List<AniListRelationEdge> = emptyList(),
+    )
+
+    @Serializable
+    private data class AniListRelationEdge(
+        val relationType: String? = null,
+        val node: AniListMedia? = null,
+    )
+
+    @Serializable
+    private data class AniListRecommendations(
+        val nodes: List<AniListRecommendationNode> = emptyList(),
+    )
+
+    @Serializable
+    private data class AniListRecommendationNode(
+        val mediaRecommendation: AniListMedia? = null,
     )
 
     @Serializable
@@ -698,25 +864,103 @@ abstract class Zanora :
         private val EXCLUDED_AUDIO_ENTRIES = AUDIO_ENTRIES
         private val EXCLUDED_AUDIO_VALUES = AUDIO_VALUES
 
+        private val GENRE_OPTIONS = listOf(
+            "All Genres" to "",
+            "Action" to "Action",
+            "Adventure" to "Adventure",
+            "Comedy" to "Comedy",
+            "Drama" to "Drama",
+            "Ecchi" to "Ecchi",
+            "Fantasy" to "Fantasy",
+            "Horror" to "Horror",
+            "Mahou Shoujo" to "Mahou Shoujo",
+            "Mecha" to "Mecha",
+            "Music" to "Music",
+            "Mystery" to "Mystery",
+            "Psychological" to "Psychological",
+            "Romance" to "Romance",
+            "Sci-Fi" to "Sci-Fi",
+            "Slice of Life" to "Slice of Life",
+            "Sports" to "Sports",
+            "Supernatural" to "Supernatural",
+            "Thriller" to "Thriller",
+        )
+
+        private val FORMAT_OPTIONS = listOf(
+            "All Formats" to "",
+            "TV" to "TV",
+            "TV Short" to "TV_SHORT",
+            "Movie" to "MOVIE",
+            "Special" to "SPECIAL",
+            "OVA" to "OVA",
+            "ONA" to "ONA",
+            "Music" to "MUSIC",
+        )
+
+        private val STATUS_OPTIONS = listOf(
+            "All Statuses" to "",
+            "Releasing" to "RELEASING",
+            "Finished" to "FINISHED",
+            "Not Yet Released" to "NOT_YET_RELEASED",
+            "Cancelled" to "CANCELLED",
+            "Hiatus" to "HIATUS",
+        )
+
+        private val SEASON_OPTIONS = listOf(
+            "All Seasons" to "",
+            "Winter" to "WINTER",
+            "Spring" to "SPRING",
+            "Summer" to "SUMMER",
+            "Fall" to "FALL",
+        )
+
         private val SORT_OPTIONS = listOf(
-            "Popular" to "POPULARITY_DESC",
             "Trending" to "TRENDING_DESC",
+            "Popular" to "POPULARITY_DESC",
             "Latest" to "UPDATED_AT_DESC",
             "Score" to "SCORE_DESC",
+            "Favorites" to "FAVOURITES_DESC",
         )
 
         private const val LISTING_QUERY = """
-            query (${'$'}page: Int, ${'$'}perPage: Int, ${'$'}sort: [MediaSort], ${'$'}search: String) {
+            query (
+              ${'$'}page: Int,
+              ${'$'}perPage: Int,
+              ${'$'}sort: [MediaSort],
+              ${'$'}search: String,
+              ${'$'}genre: String,
+              ${'$'}format: MediaFormat,
+              ${'$'}status: MediaStatus,
+              ${'$'}season: MediaSeason,
+              ${'$'}seasonYear: Int
+            ) {
               Page(page: ${'$'}page, perPage: ${'$'}perPage) {
                 pageInfo { hasNextPage }
-                media(type: ANIME, sort: ${'$'}sort, search: ${'$'}search, isAdult: false) {
+                media(
+                  type: ANIME,
+                  sort: ${'$'}sort,
+                  search: ${'$'}search,
+                  genre: ${'$'}genre,
+                  format: ${'$'}format,
+                  status: ${'$'}status,
+                  season: ${'$'}season,
+                  seasonYear: ${'$'}seasonYear,
+                  isAdult: false
+                ) {
                   id
                   title { romaji english native }
                   coverImage { extraLarge large }
                   genres
                   status
+                  format
                   description
                   episodes
+                  duration
+                  averageScore
+                  season
+                  seasonYear
+                  source
+                  studios(isMain: true) { nodes { name } }
                 }
               }
             }
@@ -730,9 +974,46 @@ abstract class Zanora :
                 coverImage { extraLarge large }
                 genres
                 status
+                format
                 description
                 episodes
+                duration
+                averageScore
+                season
+                seasonYear
+                source
+                studios(isMain: true) { nodes { name } }
                 nextAiringEpisode { episode }
+              }
+            }
+        """
+
+        private const val RELATED_QUERY = """
+            query (${'$'}id: Int) {
+              Media(id: ${'$'}id, type: ANIME) {
+                relations {
+                  edges {
+                    relationType
+                    node {
+                      id
+                      type
+                      title { romaji english native }
+                      coverImage { extraLarge large }
+                      status
+                    }
+                  }
+                }
+                recommendations(perPage: 12, sort: RATING_DESC) {
+                  nodes {
+                    mediaRecommendation {
+                      id
+                      type
+                      title { romaji english native }
+                      coverImage { extraLarge large }
+                      status
+                    }
+                  }
+                }
               }
             }
         """
