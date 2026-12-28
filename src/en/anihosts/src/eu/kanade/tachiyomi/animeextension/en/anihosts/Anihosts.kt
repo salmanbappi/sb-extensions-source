@@ -18,6 +18,7 @@ import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.source.stream.StreamInterceptor
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.firstInstanceOrNull
@@ -41,9 +42,13 @@ abstract class Anihosts :
 
     private val preferences: SharedPreferences by getPreferencesLazy()
 
+    private val flixStreamInterceptor = FlixStreamInterceptor { headers }
+
+    override val streamInterceptors: List<StreamInterceptor> = listOf(flixStreamInterceptor)
+
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
-    private val kazeExtractor by lazy { KazeExtractor(client, playlistUtils, headers, baseUrl) }
+    private val kazeExtractor by lazy { KazeExtractor(client, playlistUtils, headers, baseUrl, flixStreamInterceptor) }
 
     private val megaPlayExtractor by lazy { MegaPlayExtractor(client, playlistUtils, baseUrl) }
 

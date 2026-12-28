@@ -30,6 +30,7 @@ class KazeExtractor(
     private val playlistUtils: PlaylistUtils,
     private val baseHeaders: Headers,
     private val siteOrigin: String,
+    private val streamInterceptor: FlixStreamInterceptor,
     private val json: Json = Json { ignoreUnknownKeys = true },
 ) {
 
@@ -52,8 +53,8 @@ class KazeExtractor(
     private fun extractFlixCloud(playerUrl: String, audioLabel: String): List<Video> {
         val flixHeaders = baseHeaders.newBuilder()
             .set("Accept", "*/*")
-            .set("Origin", FlixProxyServer.FLIX_CLOUD_URL)
-            .set("Referer", "${FlixProxyServer.FLIX_CLOUD_URL}/")
+            .set("Origin", FlixStreamInterceptor.FLIX_CLOUD_URL)
+            .set("Referer", "${FlixStreamInterceptor.FLIX_CLOUD_URL}/")
             .build()
 
         val decHeaders = baseHeaders.newBuilder()
@@ -69,7 +70,7 @@ class KazeExtractor(
             var xorMask: ByteArray? = null
             val scriptPath = HLS_SCRIPT_REGEX.find(html)?.groupValues?.get(1)
             if (scriptPath != null) {
-                val scriptUrl = if (scriptPath.startsWith("http")) scriptPath else "${FlixProxyServer.FLIX_CLOUD_URL}$scriptPath"
+                val scriptUrl = if (scriptPath.startsWith("http")) scriptPath else "${FlixStreamInterceptor.FLIX_CLOUD_URL}$scriptPath"
                 runCatching {
                     val jsContent = client.newCall(GET(scriptUrl, flixHeaders)).execute().use { it.body.string() }
                     xorMask = XOR_MASK_REGEX.find(jsContent)?.groupValues?.get(1)
@@ -86,12 +87,12 @@ class KazeExtractor(
                 json.decodeFromString<FlixcloudEmbedDataDto>(rawJson)
             }.getOrDefault(FlixcloudEmbedDataDto())
 
-            val server = getOrCreateProxyServer(baseHeaders, xorMask ?: FALLBACK_XOR_MASK)
+            val mask = xorMask ?: FlixStreamInterceptor.FALLBACK_MASK
 
             val subtitleTracks = embedDataDto.subtitles
                 ?.mapNotNull { sub ->
                     val subUrl = sub.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                    Track(server.createSubtitleUrl(subUrl), sub.language ?: "Unknown")
+                    Track(subUrl, sub.language ?: "Unknown")
                 }.orEmpty()
 
             val timestamps = buildList {
@@ -121,7 +122,7 @@ class KazeExtractor(
 
             val tokenDto = client.newCall(
                 Request.Builder()
-                    .url("${FlixProxyServer.DEC_API}/dec-flixcloud?type=token")
+                    .url("${FlixStreamInterceptor.DEC_API}/dec-flixcloud?type=token")
                     .post("""{"data":$embedData}""".toRequestBody("application/json".toMediaTypeOrNull()))
                     .headers(decHeaders)
                     .build(),
@@ -133,7 +134,7 @@ class KazeExtractor(
             if (tokenDto.status != 200 || tokenDto.result == null) return emptyList()
 
             val m3u8Body = client.newCall(
-                GET("${FlixProxyServer.FLIX_CLOUD_URL}/api/m3u8/${tokenDto.result.token}", flixHeaders),
+                GET("${FlixStreamInterceptor.FLIX_CLOUD_URL}/api/m3u8/${tokenDto.result.token}", flixHeaders),
             ).execute().use { resp ->
                 if (!resp.isSuccessful) return emptyList()
                 resp.body.string()
@@ -148,7 +149,7 @@ class KazeExtractor(
 
             val streamDto = client.newCall(
                 Request.Builder()
-                    .url("${FlixProxyServer.DEC_API}/dec-flixcloud?type=stream")
+                    .url("${FlixStreamInterceptor.DEC_API}/dec-flixcloud?type=stream")
                     .post(streamPayload.toRequestBody("application/json".toMediaTypeOrNull()))
                     .headers(decHeaders)
                     .build(),
@@ -161,11 +162,14 @@ class KazeExtractor(
 
             val streamUrl = streamDto.result.stream
             val wPayload = streamDto.result.context["w_payload"]?.jsonPrimitive?.content ?: return emptyList()
-            val localManifestUrl = server.createProxyUrl(streamUrl, wPayload)
-            val audioTracks = listOf(Track(localManifestUrl, audioLabel))
+            val interceptedUrl = streamInterceptor.streamUrl(streamUrl, wPayload, mask)
+            val audioTracks = listOf(Track(interceptedUrl, audioLabel))
 
             playlistUtils.extractFromHls(
-                playlistUrl = localManifestUrl,
+                playlistUrl = interceptedUrl,
+                referer = "${FlixStreamInterceptor.FLIX_CLOUD_URL}/",
+                masterHeadersGen = { _, _ -> flixHeaders },
+                videoHeadersGen = { _, _, _ -> flixHeaders },
                 subtitleList = subtitleTracks,
                 videoNameGen = { q -> "$audioLabel - $q" },
             ).map { video ->
@@ -176,8 +180,9 @@ class KazeExtractor(
             }.ifEmpty {
                 listOf(
                     Video(
-                        videoUrl = localManifestUrl,
+                        videoUrl = interceptedUrl,
                         videoTitle = "$audioLabel - Auto",
+                        headers = flixHeaders,
                         subtitleTracks = subtitleTracks,
                         audioTracks = audioTracks,
                         timestamps = timestamps,
@@ -342,34 +347,5 @@ class KazeExtractor(
         private val HLS_SCRIPT_REGEX = Regex("""<script[^>]+src="([^"]*hls[^"]*\.js[^"]*)"""", RegexOption.IGNORE_CASE)
         private val XOR_MASK_REGEX = Regex("""new\s+Uint8Array\(\[([\d,\s]+)\]\)""")
         private val PLAYER_URL_REGEX = Regex("""https://flixcloud\.cc/e/[^"\\]+""")
-
-        /** Live 16-byte mask observed in flixcloud.cc/artplayer-new/hls.js?v=105. */
-        private val FALLBACK_XOR_MASK = intArrayOf(
-            154, 4, 240, 121, 152, 64, 66, 134,
-            171, 146, 230, 91, 224, 136, 95, 149,
-        ).map { it.toByte() }.toByteArray()
-
-        @Volatile
-        private var proxyServer: FlixProxyServer? = null
-
-        private fun getOrCreateProxyServer(headers: Headers, mask: ByteArray): FlixProxyServer {
-            val current = proxyServer
-            if (current != null && current.isAlive) {
-                current.updateSegmentMask(mask)
-                return current
-            }
-            return synchronized(this) {
-                val recheck = proxyServer
-                if (recheck != null && recheck.isAlive) {
-                    recheck.updateSegmentMask(mask)
-                    recheck
-                } else {
-                    FlixProxyServer(headers, mask).apply {
-                        start()
-                        proxyServer = this
-                    }
-                }
-            }
-        }
     }
 }
