@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "AniHosts"
-    versionCode = 4
+    versionCode = 5
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -20,4 +20,5 @@ yuzono {
 
 dependencies {
     implementation(project(":lib:playlistutils"))
+    implementation("org.nanohttpd:nanohttpd:2.3.1")
 }

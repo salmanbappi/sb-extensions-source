@@ -43,6 +43,8 @@ abstract class Anihosts :
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
+    private val kazeExtractor by lazy { KazeExtractor(client, playlistUtils, headers, baseUrl) }
+
     private val megaPlayExtractor by lazy { MegaPlayExtractor(client, playlistUtils, baseUrl) }
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(4) { it.host == baseUrl.toHttpUrl().host }
@@ -250,6 +252,19 @@ abstract class Anihosts :
 
         val hosters = mutableListOf<Hoster>()
 
+        if ("Kaze" !in excludedServers && "Japanese" !in excludedAudio) {
+            val kazeRef = listOf(
+                StreamRefDto(
+                    owner = owner,
+                    episode = ep,
+                    audioKind = "sub",
+                    audioLabel = "Japanese",
+                    streamUrl = "$baseUrl/p/home/embed/mal/$owner/$ep",
+                ),
+            )
+            hosters += Hoster(hosterName = "Kaze", internalData = kazeRef.toJsonString())
+        }
+
         if ("Megaplay" !in excludedServers) {
             val megaRefs = audioCandidates.map { (kind, label) ->
                 StreamRefDto(
@@ -305,6 +320,12 @@ abstract class Anihosts :
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val refs = hoster.internalData.parseAs<List<StreamRefDto>>()
         if (refs.isEmpty()) return emptyList()
+
+        if (hoster.hosterName == "Kaze") {
+            return refs.parallelCatchingFlatMap { ref ->
+                kazeExtractor.videosFromKazePage(ref.streamUrl, ref.audioLabel)
+            }.distinctBy { "${it.videoTitle}|${it.videoUrl}" }.sortVideos()
+        }
 
         if (hoster.hosterName == "Megaplay") {
             return refs.parallelCatchingFlatMap { ref ->
@@ -456,8 +477,8 @@ abstract class Anihosts :
         private const val CDN_HOST = "https://cdn.anihosts.xyz"
 
         private const val PREF_SERVER_KEY = "preferred_server"
-        private const val PREF_SERVER_DEFAULT = "Megaplay"
-        private val SERVER_OPTIONS = listOf("Megaplay", "Edge")
+        private const val PREF_SERVER_DEFAULT = "Kaze"
+        private val SERVER_OPTIONS = listOf("Kaze", "Megaplay", "Edge")
         private const val PREF_EXCLUDED_SERVERS_KEY = "excluded_servers"
 
         private const val PREF_QUALITY_KEY = "preferred_quality"
