@@ -215,11 +215,11 @@ abstract class Zanora :
         val preferredServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT) ?: PREF_SERVER_DEFAULT
         val preferredQuality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT) ?: PREF_QUALITY_DEFAULT
 
-        // Fetch Lunaris P1, Lunaris P2 (both Sub/Japanese and Dub/English combined per server), and Multi (Hindi)
+        // Fetch Lunaris P1, Lunaris P2 (both Sub/Japanese and Dub/English combined per server), and Multi (all audio tracks)
         val tasks: List<suspend () -> Pair<String, List<Video>>?> = listOf(
             { SERVER_LUNARIS_1 to fetchLunarisServer(anilistId, epNum, "1", preferredAudio) },
             { SERVER_LUNARIS_2 to fetchLunarisServer(anilistId, epNum, "2", preferredAudio) },
-            { SERVER_MULTI_HINDI to fetchMultiHindiServer(titleParam, epNum, preferredAudio) },
+            { SERVER_MULTI_HINDI to fetchMultiHindiServer(titleParam, epNum) },
         )
 
         val rawHosters = tasks.parallelCatchingFlatMap { task ->
@@ -326,13 +326,8 @@ abstract class Zanora :
     private suspend fun fetchMultiHindiServer(
         title: String,
         epNum: Int,
-        preferredAudio: String,
     ): List<Video> {
         if (title.isBlank()) return emptyList()
-        if (preferredAudio == "japanese" || preferredAudio == "english") {
-            // Only keep Multi if user chose All or Hindi (it's primarily a Hindi/multi-audio section)
-            return emptyList()
-        }
 
         val apiHeaders = headers.newBuilder()
             .set("Accept", "application/json")
@@ -377,47 +372,81 @@ abstract class Zanora :
             client.get(extractUrl, apiHeaders).parseAs<MultiExtractResponse>(json)
         }.getOrNull() ?: return emptyList()
 
-        val audioSummary = extracted.defaultAudioOrder
+        val fallbackAudioSummary = extracted.defaultAudioOrder
             .takeIf { it.isNotEmpty() }
             ?.joinToString("/") { it.toAudioLabel() }
-            ?: "Hindi"
+            ?: "Multi"
 
         return extracted.servers.parallelCatchingFlatMap { server ->
-            val streamUrl = server.proxiedM3u8Url?.takeIf { it.isNotBlank() }
-                ?: server.m3u8Url?.takeIf { it.isNotBlank() }
-                ?: return@parallelCatchingFlatMap emptyList()
-            val referer = server.referer?.takeIf { it.isNotBlank() } ?: "$MULTI_EMBED/"
+            val useProxied = !server.proxiedM3u8Url.isNullOrBlank()
+            val streamUrl = if (useProxied) {
+                server.proxiedM3u8Url
+            } else {
+                server.m3u8Url?.takeIf { it.isNotBlank() } ?: return@parallelCatchingFlatMap emptyList()
+            }
+            // proxy-multi.zanora.xyz requires Referer: https://multi.zanora.xyz/ (sending upstream ravok.buzz returns HTTP 403)
+            val referer = if (useProxied) {
+                "$MULTI_EMBED/"
+            } else {
+                server.referer?.takeIf { it.isNotBlank() } ?: "$MULTI_EMBED/"
+            }
+            val origin = referer.trimEnd('/')
             val streamHeaders = headers.newBuilder()
                 .set("Referer", referer)
+                .set("Origin", origin)
                 .set("User-Agent", DEFAULT_UA)
                 .build()
 
-            runCatching {
+            val masterText = runCatching { client.get(streamUrl, streamHeaders).bodyString() }.getOrNull().orEmpty()
+            val hlsAudioTracks = parseHlsAudioTracks(masterText)
+            val audioSummary = hlsAudioTracks.takeIf { it.isNotEmpty() }
+                ?.joinToString("/") { it.lang }
+                ?: fallbackAudioSummary
+
+            val videos = runCatching {
                 playlistUtils.extractFromHls(
                     playlistUrl = streamUrl,
                     referer = referer,
                     masterHeaders = streamHeaders,
                     videoHeaders = streamHeaders,
+                    audioList = hlsAudioTracks,
                     videoNameGen = { q -> "$q - $audioSummary" },
                 )
-            }.getOrDefault(
+            }.getOrDefault(emptyList())
+
+            videos.ifEmpty {
                 listOf(
                     Video(
                         videoUrl = streamUrl,
                         videoTitle = "Auto - $audioSummary",
                         headers = streamHeaders,
+                        audioTracks = hlsAudioTracks,
                     ),
-                ),
-            )
+                )
+            }
         }
     }
 
+    private fun parseHlsAudioTracks(masterText: String): List<Track> = HLS_AUDIO_REGEX.findAll(masterText)
+        .mapNotNull { match ->
+            val attrs = match.groupValues[1]
+            val uri = HLS_URI_ATTR.find(attrs)?.groupValues?.get(1)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val name = HLS_NAME_ATTR.find(attrs)?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
+                ?: HLS_LANG_ATTR.find(attrs)?.groupValues?.get(1)?.toAudioLabel()
+                ?: "Audio"
+            Track(url = uri, lang = name)
+        }
+        .distinctBy { it.url }
+        .toList()
+
     private fun matchesAudio(video: Video, preferredAudio: String): Boolean {
-        val label = video.videoTitle.lowercase()
+        val label = (video.videoTitle + " " + video.audioTracks.joinToString(" ") { it.lang }).lowercase()
         return when (preferredAudio) {
             "japanese" -> label.contains("japanese") || label.contains("jpn") || label.contains("sub")
             "english" -> label.contains("english") || label.contains("eng") || label.contains("dub")
             "hindi" -> label.contains("hindi") || label.contains("hin")
+            "tamil" -> label.contains("tamil") || label.contains("tam")
+            "telugu" -> label.contains("telugu") || label.contains("tel")
             else -> true
         }
     }
@@ -448,8 +477,8 @@ abstract class Zanora :
         ListPreference(screen.context).apply {
             key = PREF_QUALITY_KEY
             title = "Preferred quality"
-            entries = arrayOf("1080p", "720p", "480p", "360p")
-            entryValues = arrayOf("1080p", "720p", "480p", "360p")
+            entries = arrayOf("1080p", "720p", "480p", "360p", "240p")
+            entryValues = arrayOf("1080p", "720p", "480p", "360p", "240p")
             setDefaultValue(PREF_QUALITY_DEFAULT)
             summary = "%s"
         }.let(screen::addPreference)
@@ -466,8 +495,8 @@ abstract class Zanora :
         ListPreference(screen.context).apply {
             key = PREF_AUDIO_KEY
             title = "Preferred audio"
-            entries = arrayOf("All", "Japanese", "English", "Hindi")
-            entryValues = arrayOf("all", "japanese", "english", "hindi")
+            entries = arrayOf("All", "Japanese", "English", "Hindi", "Tamil", "Telugu")
+            entryValues = arrayOf("all", "japanese", "english", "hindi", "tamil", "telugu")
             setDefaultValue(PREF_AUDIO_DEFAULT)
             summary = "%s"
         }.let(screen::addPreference)
@@ -588,6 +617,10 @@ abstract class Zanora :
         private val HTML_TAG_REGEX = Regex("<[^>]+>")
         private val NON_ALNUM_REGEX = Regex("[^a-z0-9]")
         private val QUALITY_REGEX = Regex("""(\d{3,4})p""")
+        private val HLS_AUDIO_REGEX = Regex("""#EXT-X-MEDIA:TYPE=AUDIO,([^\r\n]+)""")
+        private val HLS_URI_ATTR = Regex("""URI="([^"]+)"""")
+        private val HLS_NAME_ATTR = Regex("""NAME="([^"]+)"""")
+        private val HLS_LANG_ATTR = Regex("""LANGUAGE="([^"]+)"""")
 
         private const val PREF_QUALITY_KEY = "pref_quality"
         private const val PREF_QUALITY_DEFAULT = "1080p"

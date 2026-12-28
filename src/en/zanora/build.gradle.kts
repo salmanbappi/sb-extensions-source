@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Zanora"
-    versionCode = 31
+    versionCode = 32
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
