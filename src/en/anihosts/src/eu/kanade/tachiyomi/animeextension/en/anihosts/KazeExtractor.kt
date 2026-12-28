@@ -6,7 +6,6 @@ import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
-import fi.iki.elonen.NanoHTTPD
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -366,7 +365,7 @@ class KazeExtractor(
                     recheck
                 } else {
                     FlixProxyServer(headers, mask).apply {
-                        start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+                        start()
                         proxyServer = this
                     }
                 }

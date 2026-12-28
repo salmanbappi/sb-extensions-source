@@ -1,6 +1,5 @@
 package eu.kanade.tachiyomi.animeextension.en.anihosts
 
-import fi.iki.elonen.NanoHTTPD
 import okhttp3.ConnectionPool
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -10,18 +9,53 @@ import okio.Buffer
 import okio.ForwardingSource
 import okio.Source
 import okio.buffer
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URLDecoder
 import java.net.URLEncoder
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * Local NanoHTTPD relay kept inside `src/en/anihosts/` to strip disguised
- * RIFF/WEBP (12B) or PNG (8B) headers and XOR-unscramble FlixCloud ("Kaze")
- * HLS segments on the fly using the live 16-byte mask scraped from `hls.js`.
+ * Dependency-free loopback HTTP relay (`java.net.ServerSocket`, no NanoHTTPD)
+ * kept inside `src/en/anihosts/` to strip disguised RIFF/WEBP (12B) or PNG (8B)
+ * headers and XOR-unscramble FlixCloud ("Kaze") HLS segments on the fly using
+ * the live 16-byte mask scraped from `hls.js`.
  */
 class FlixProxyServer(
     private val headers: Headers,
-    private var segmentMask: ByteArray,
-) : NanoHTTPD("127.0.0.1", 0) {
+    @Volatile private var segmentMask: ByteArray,
+) {
+    private var serverSocket: ServerSocket? = null
+    private val executor = Executors.newCachedThreadPool()
+
+    @Volatile
+    private var port: Int = 0
+
+    val isAlive: Boolean
+        get() = serverSocket?.isClosed == false
+
+    fun start() {
+        if (isAlive) return
+        synchronized(this) {
+            if (isAlive) return
+            val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+            serverSocket = socket
+            port = socket.localPort
+            executor.execute {
+                while (!socket.isClosed) {
+                    val conn = try {
+                        socket.accept()
+                    } catch (_: Exception) {
+                        return@execute
+                    }
+                    executor.execute { handle(conn) }
+                }
+            }
+        }
+    }
 
     fun updateSegmentMask(newMask: ByteArray) {
         if (!newMask.contentEquals(segmentMask)) {
@@ -41,19 +75,20 @@ class FlixProxyServer(
     }
 
     fun createProxyUrl(originalUrl: String, wPayload: String): String {
+        start()
         val params = "url=${URLEncoder.encode(originalUrl, "UTF-8")}&w_payload=${URLEncoder.encode(wPayload, "UTF-8")}"
-        return "http://127.0.0.1:$listeningPort/proxy?$params"
+        return "http://127.0.0.1:$port/proxy?$params"
     }
 
     fun createSubtitleUrl(originalUrl: String): String {
+        start()
         val ext = when {
             originalUrl.contains(".ass", ignoreCase = true) -> ".ass"
             originalUrl.contains(".vtt", ignoreCase = true) -> ".vtt"
             originalUrl.contains(".srt", ignoreCase = true) -> ".srt"
             else -> ""
         }
-        val encodedUrl = URLEncoder.encode(originalUrl, "UTF-8")
-        return "http://127.0.0.1:$listeningPort/sub$ext?url=$encodedUrl"
+        return "http://127.0.0.1:$port/sub$ext?url=${URLEncoder.encode(originalUrl, "UTF-8")}"
     }
 
     private fun wrapInDecApi(originalUrl: String, wPayload: String): String {
@@ -86,25 +121,49 @@ class FlixProxyServer(
         segmentUrl
     }
 
-    override fun serve(session: IHTTPSession): Response {
-        val uri = session.uri
-        val params = session.parameters
-        val url = params["url"]?.firstOrNull()
-            ?: return newFixedLengthResponse(Response.Status.BAD_REQUEST, "text/plain", "Missing url")
-        val wPayload = params["w_payload"]?.firstOrNull() ?: ""
+    private fun handle(socket: Socket) {
+        try {
+            socket.tcpNoDelay = true
+            socket.setSoLinger(true, 5)
+            val reader = socket.getInputStream().bufferedReader()
+            val requestLine = reader.readLine() ?: return
+            while (true) {
+                val line = reader.readLine() ?: break
+                if (line.isEmpty()) break
+            }
 
-        return try {
+            val parts = requestLine.split(" ")
+            val isHead = parts.firstOrNull().equals("HEAD", ignoreCase = true)
+            val rawPath = parts.getOrNull(1) ?: return
+            val uri = rawPath.substringBefore("?")
+            val params = rawPath.substringAfter("?", "")
+                .split("&")
+                .mapNotNull { pair ->
+                    val sep = pair.indexOf('=')
+                    if (sep <= 0) {
+                        null
+                    } else {
+                        val k = URLDecoder.decode(pair.take(sep), "UTF-8")
+                        val v = URLDecoder.decode(pair.drop(sep + 1), "UTF-8")
+                        k to v
+                    }
+                }
+                .toMap()
+
+            val url = params["url"] ?: return sendText(socket, 400, "Bad Request", "Missing url", isHead)
+            val wPayload = params["w_payload"] ?: ""
+
             val isSubtitle = uri.startsWith("/sub") ||
                 url.contains(".ass", ignoreCase = true) ||
                 url.contains(".srt", ignoreCase = true) ||
                 url.contains(".vtt", ignoreCase = true)
             if (isSubtitle) {
-                return serveSubtitle(url)
+                serveSubtitle(socket, url, isHead)
+                return
             }
 
             val isManifest = url.contains(".m3u8")
             val finalUrl = if (isManifest) wrapInDecApi(url, wPayload) else url
-
             val proxyHeaders = headers.newBuilder()
                 .set("Accept", "*/*")
                 .removeAll("Origin").removeAll("Referer")
@@ -124,21 +183,21 @@ class FlixProxyServer(
                 }.build()
 
             if (!isManifest) {
-                serveSegment(finalUrl, proxyHeaders)
+                serveSegment(socket, finalUrl, proxyHeaders, isHead)
             } else {
-                serveManifest(url, finalUrl, wPayload, proxyHeaders)
+                serveManifest(socket, url, finalUrl, wPayload, proxyHeaders, isHead)
             }
         } catch (e: Exception) {
-            val status = if (e is java.net.SocketTimeoutException) {
-                Response.Status.SERVICE_UNAVAILABLE
-            } else {
-                Response.Status.INTERNAL_ERROR
+            runCatching {
+                val code = if (e is java.net.SocketTimeoutException) 503 else 500
+                sendText(socket, code, "Error", e.toString(), false)
             }
-            newFixedLengthResponse(status, "text/plain", e.toString())
+        } finally {
+            runCatching { socket.close() }
         }
     }
 
-    private fun serveSubtitle(url: String): Response {
+    private fun serveSubtitle(socket: Socket, url: String, isHead: Boolean) {
         val proxyHeaders = headers.newBuilder()
             .set("Accept", "*/*")
             .removeAll("Origin").removeAll("Referer")
@@ -148,77 +207,64 @@ class FlixProxyServer(
             .add("Referer", "$FLIX_CLOUD_URL/")
             .build()
 
-        val response = proxyClient.newCall(Request.Builder().url(url).headers(proxyHeaders).build()).execute()
-        if (!response.isSuccessful) {
-            val code = response.code
-            response.close()
-            return newFixedLengthResponse(
-                Response.Status.lookup(code) ?: Response.Status.INTERNAL_ERROR,
-                "text/plain",
-                "Subtitle CDN Error: $code",
-            )
-        }
-
-        val body = response.body
-        val contentType = when {
-            url.contains(".ass", ignoreCase = true) -> "text/x-ssa"
-            url.contains(".vtt", ignoreCase = true) -> "text/vtt"
-            url.contains(".srt", ignoreCase = true) -> "application/x-subrip"
-            else -> response.header("Content-Type") ?: "text/plain"
-        }
-        val length = body.contentLength()
-        val inputStream = body.byteStream()
-        return if (length > 0) {
-            newFixedLengthResponse(Response.Status.OK, contentType, inputStream, length)
-        } else {
-            newChunkedResponse(Response.Status.OK, contentType, inputStream)
+        proxyClient.newCall(Request.Builder().url(url).headers(proxyHeaders).build()).execute().use { response ->
+            if (!response.isSuccessful) {
+                sendText(socket, response.code, "Error", "Subtitle CDN Error: ${response.code}", isHead)
+                return
+            }
+            val contentType = when {
+                url.contains(".ass", ignoreCase = true) -> "text/x-ssa"
+                url.contains(".vtt", ignoreCase = true) -> "text/vtt"
+                url.contains(".srt", ignoreCase = true) -> "application/x-subrip"
+                else -> response.header("Content-Type") ?: "text/plain"
+            }
+            val bytes = if (isHead) ByteArray(0) else response.body.bytes()
+            val len = if (isHead) response.body.contentLength().coerceAtLeast(0L) else bytes.size.toLong()
+            val out = socket.getOutputStream()
+            writeHeaders(out, 200, "OK", contentType, len)
+            if (!isHead) out.write(bytes)
+            out.flush()
         }
     }
 
-    private fun serveSegment(finalUrl: String, proxyHeaders: Headers): Response {
-        val response = proxyClient.newCall(Request.Builder().url(finalUrl).headers(proxyHeaders).build()).execute()
-        if (!response.isSuccessful) {
-            val code = response.code
-            response.close()
-            return newFixedLengthResponse(
-                Response.Status.lookup(code) ?: Response.Status.INTERNAL_ERROR,
-                "text/plain",
-                "CDN Error: $code",
-            )
-        }
+    private fun serveSegment(socket: Socket, finalUrl: String, proxyHeaders: Headers, isHead: Boolean) {
+        proxyClient.newCall(Request.Builder().url(finalUrl).headers(proxyHeaders).build()).execute().use { response ->
+            if (!response.isSuccessful) {
+                sendText(socket, response.code, "Error", "CDN Error: ${response.code}", isHead)
+                return
+            }
+            val body = response.body
+            val source = body.source()
+            val headerBytes = try {
+                source.peek().readByteArray(13)
+            } catch (_: java.io.EOFException) {
+                ByteArray(0)
+            }
+            val headerSize = detectHeader(headerBytes)
+            val shouldXor = headerSize > 0
+            val origLen = body.contentLength()
+            val outLen = if (origLen > 0 && headerSize > 0) origLen - headerSize else origLen
 
-        val body = response.body
-        val source = body.source()
-        val headerBytes = try {
-            source.peek().readByteArray(13)
-        } catch (_: java.io.EOFException) {
-            ByteArray(0)
-        }
-
-        val headerSize = detectHeader(headerBytes)
-        val shouldXor = headerSize > 0
-        val originalLength = body.contentLength()
-        val outputLength = if (originalLength > 0 && headerSize > 0) {
-            originalLength - headerSize
-        } else {
-            originalLength
-        }
-
-        val xorSource = FlixcloudSegmentSource(source, segmentMask, headerSize, shouldXor)
-        val inputStream = xorSource.buffer().inputStream()
-        return if (outputLength > 0) {
-            newFixedLengthResponse(Response.Status.OK, "video/mp2t", inputStream, outputLength)
-        } else {
-            newChunkedResponse(Response.Status.OK, "video/mp2t", inputStream)
+            val out = socket.getOutputStream()
+            writeHeaders(out, 200, "OK", "video/mp2t", outLen)
+            if (!isHead) {
+                val xorSource = FlixcloudSegmentSource(source, segmentMask, headerSize, shouldXor)
+                xorSource.buffer().inputStream().use { input ->
+                    input.copyTo(out)
+                }
+            }
+            out.flush()
         }
     }
 
     private fun serveManifest(
+        socket: Socket,
         url: String,
         finalUrl: String,
         wPayload: String,
         proxyHeaders: Headers,
-    ): Response {
+        isHead: Boolean,
+    ) {
         val request = Request.Builder().url(finalUrl).headers(proxyHeaders).build()
         var response: okhttp3.Response? = null
         var attempt = 0
@@ -231,63 +277,82 @@ class FlixProxyServer(
             }
         }
 
-        if (!response.isSuccessful) {
-            val errorBody = response.body.string()
-            response.close()
-            return newFixedLengthResponse(
-                Response.Status.lookup(response.code) ?: Response.Status.INTERNAL_ERROR,
-                "text/plain",
-                "Manifest Error: $errorBody",
-            )
-        }
+        response.use { resp ->
+            if (!resp.isSuccessful) {
+                sendText(socket, resp.code, "Error", "Manifest Error: ${resp.body.string()}", isHead)
+                return
+            }
+            val bodyText = resp.body.string()
+            val parentHttpUrl = if (url.contains(ENC_DEC_URL)) {
+                url.toHttpUrl().queryParameter("url")?.toHttpUrl() ?: url.toHttpUrl()
+            } else {
+                url.toHttpUrl()
+            }
 
-        val bodyText = response.body.string()
-        response.close()
+            val modifiedText = bodyText.split("\n").joinToString("\n") { line ->
+                val trimmed = line.trim()
+                if (trimmed.isEmpty()) return@joinToString ""
 
-        val parentHttpUrl = if (url.contains(ENC_DEC_URL)) {
-            url.toHttpUrl().queryParameter("url")?.toHttpUrl() ?: url.toHttpUrl()
-        } else {
-            url.toHttpUrl()
-        }
-
-        val modifiedText = bodyText.split("\n").joinToString("\n") { line ->
-            val trimmed = line.trim()
-            if (trimmed.isEmpty()) return@joinToString ""
-
-            if (trimmed.startsWith("#")) {
-                val cleanedLine = if (trimmed.startsWith("#EXT-X-STREAM-INF")) {
-                    val peakBw = BANDWIDTH_REGEX.find(trimmed)?.groupValues?.get(1)?.toLongOrNull()
-                    val avgBw = AVERAGE_BANDWIDTH_REGEX.find(trimmed)?.groupValues?.get(1)?.toLongOrNull()
-                    if (peakBw != null && peakBw < 100_000L) {
-                        val finalBw = if (avgBw != null && avgBw > 100_000L) avgBw else peakBw * 1000L
-                        trimmed.replace(BANDWIDTH_REGEX, "BANDWIDTH=$finalBw")
+                if (trimmed.startsWith("#")) {
+                    val cleanedLine = if (trimmed.startsWith("#EXT-X-STREAM-INF")) {
+                        val peakBw = BANDWIDTH_REGEX.find(trimmed)?.groupValues?.get(1)?.toLongOrNull()
+                        val avgBw = AVERAGE_BANDWIDTH_REGEX.find(trimmed)?.groupValues?.get(1)?.toLongOrNull()
+                        if (peakBw != null && peakBw < 100_000L) {
+                            val finalBw = if (avgBw != null && avgBw > 100_000L) avgBw else peakBw * 1000L
+                            trimmed.replace(BANDWIDTH_REGEX, "BANDWIDTH=$finalBw")
+                        } else {
+                            trimmed
+                        }
                     } else {
                         trimmed
                     }
-                } else {
-                    trimmed
-                }
 
-                if (cleanedLine.contains("URI=\"")) {
-                    val uri = URI_REGEX.find(cleanedLine)?.groupValues?.get(1) ?: ""
-                    if (uri.isNotEmpty()) {
-                        var resolvedUri = parentHttpUrl.resolve(uri).toString()
-                        resolvedUri = ensureToken(resolvedUri, url)
-                        cleanedLine.replace(URI_REGEX, "URI=\"${createProxyUrl(resolvedUri, wPayload)}\"")
+                    if (cleanedLine.contains("URI=\"")) {
+                        val uri = URI_REGEX.find(cleanedLine)?.groupValues?.get(1) ?: ""
+                        if (uri.isNotEmpty()) {
+                            var resolvedUri = parentHttpUrl.resolve(uri).toString()
+                            resolvedUri = ensureToken(resolvedUri, url)
+                            cleanedLine.replace(URI_REGEX, "URI=\"${createProxyUrl(resolvedUri, wPayload)}\"")
+                        } else {
+                            cleanedLine
+                        }
                     } else {
                         cleanedLine
                     }
                 } else {
-                    cleanedLine
+                    var resolvedUrl = parentHttpUrl.resolve(trimmed).toString()
+                    resolvedUrl = ensureToken(resolvedUrl, url)
+                    createProxyUrl(resolvedUrl, wPayload)
                 }
-            } else {
-                var resolvedUrl = parentHttpUrl.resolve(trimmed).toString()
-                resolvedUrl = ensureToken(resolvedUrl, url)
-                createProxyUrl(resolvedUrl, wPayload)
             }
-        }
 
-        return newFixedLengthResponse(Response.Status.OK, "application/vnd.apple.mpegurl", modifiedText)
+            val bytes = modifiedText.toByteArray(Charsets.UTF_8)
+            val out = socket.getOutputStream()
+            writeHeaders(out, 200, "OK", "application/vnd.apple.mpegurl", bytes.size.toLong())
+            if (!isHead) out.write(bytes)
+            out.flush()
+        }
+    }
+
+    private fun sendText(socket: Socket, code: Int, reason: String, body: String, isHead: Boolean) {
+        val bytes = body.toByteArray(Charsets.UTF_8)
+        val out = socket.getOutputStream()
+        writeHeaders(out, code, reason, "text/plain; charset=utf-8", bytes.size.toLong())
+        if (!isHead) out.write(bytes)
+        out.flush()
+    }
+
+    private fun writeHeaders(out: OutputStream, code: Int, reason: String, contentType: String, contentLength: Long) {
+        val sb = StringBuilder()
+        sb.append("HTTP/1.1 ").append(code).append(' ').append(reason).append("\r\n")
+        sb.append("Content-Type: ").append(contentType).append("\r\n")
+        sb.append("Access-Control-Allow-Origin: *\r\n")
+        sb.append("Connection: close\r\n")
+        if (contentLength >= 0L) {
+            sb.append("Content-Length: ").append(contentLength).append("\r\n")
+        }
+        sb.append("\r\n")
+        out.write(sb.toString().toByteArray(Charsets.US_ASCII))
     }
 
     companion object {
