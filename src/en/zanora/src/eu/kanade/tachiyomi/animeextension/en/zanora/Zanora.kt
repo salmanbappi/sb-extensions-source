@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.animeextension.en.zanora
 
 import android.content.SharedPreferences
 import androidx.preference.ListPreference
+import androidx.preference.MultiSelectListPreference
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
@@ -214,28 +215,29 @@ abstract class Zanora :
         val preferredAudio = preferences.getString(PREF_AUDIO_KEY, PREF_AUDIO_DEFAULT) ?: PREF_AUDIO_DEFAULT
         val preferredServer = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT) ?: PREF_SERVER_DEFAULT
         val preferredQuality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT) ?: PREF_QUALITY_DEFAULT
+        val excludedServers = preferences.getStringSet(PREF_EXCLUDED_SERVERS_KEY, emptySet()).orEmpty()
+        val excludedAudio = preferences.getStringSet(PREF_EXCLUDED_AUDIO_KEY, emptySet()).orEmpty()
 
-        // Fetch Lunaris P1, Lunaris P2 (both Sub/Japanese and Dub/English combined per server), and Multi (all audio tracks)
-        val tasks: List<suspend () -> Pair<String, List<Video>>?> = listOf(
-            { SERVER_LUNARIS_1 to fetchLunarisServer(anilistId, epNum, "1", preferredAudio) },
-            { SERVER_LUNARIS_2 to fetchLunarisServer(anilistId, epNum, "2", preferredAudio) },
-            { SERVER_MULTI_HINDI to fetchMultiHindiServer(titleParam, epNum) },
+        // Preferred settings only SORT (never remove). Only explicit Excluded settings hide servers or audio tracks.
+        val serverDefs = listOf(
+            SERVER_LUNARIS_1 to suspend { fetchLunarisServer(anilistId, epNum, "1", excludedAudio) },
+            SERVER_LUNARIS_2 to suspend { fetchLunarisServer(anilistId, epNum, "2", excludedAudio) },
+            SERVER_MULTI_HINDI to suspend { fetchMultiHindiServer(titleParam, epNum) },
         )
+        val activeServers = serverDefs.filterNot { (name, _) -> name in excludedServers }
+            .ifEmpty { serverDefs }
 
         // Dedupe by (videoTitle, videoUrl) so separated audio tracks sharing the same master variant URL are kept
-        val rawHosters = tasks.parallelCatchingFlatMap { task ->
-            val pair = task() ?: return@parallelCatchingFlatMap emptyList()
-            val (serverName, videos) = pair
+        val rawHosters = activeServers.parallelCatchingFlatMap { (serverName, fetcher) ->
+            val videos = fetcher()
             if (videos.isEmpty()) emptyList() else listOf(serverName to videos.distinctBy { "${it.videoTitle}|${it.videoUrl}" })
         }
 
-        // Strict audio filtering: when user selects a specific language (e.g., Japanese),
-        // only keep matching audio streams across hosters that have them.
         val hosters = rawHosters.mapNotNull { (serverName, videos) ->
-            val filtered = if (preferredAudio == "all") {
+            val filtered = if (excludedAudio.isEmpty()) {
                 videos
             } else {
-                videos.filter { video -> matchesAudio(video, preferredAudio) }
+                videos.filterNot { video -> excludedAudio.any { lang -> matchesAudio(video, lang) } }
             }
             if (filtered.isEmpty()) {
                 null
@@ -247,7 +249,7 @@ abstract class Zanora :
             }
         }
 
-        // Fallback to unfiltered hosters only if the strict filter would leave zero streams
+        // Fallback to unfiltered hosters only if exclusions would leave zero playable streams
         val finalHosters = hosters.ifEmpty {
             rawHosters.map { (serverName, videos) ->
                 Hoster(
@@ -266,14 +268,13 @@ abstract class Zanora :
         anilistId: String,
         epNum: Int,
         playerNum: String,
-        preferredAudio: String,
+        excludedAudio: Set<String>,
     ): List<Video> {
-        val tracksToFetch = when (preferredAudio) {
-            "japanese" -> listOf("sub")
-            "english" -> listOf("dub")
-            "hindi" -> return emptyList()
-            else -> listOf("sub", "dub")
+        val tracksToFetch = buildList {
+            if ("japanese" !in excludedAudio) add("sub")
+            if ("english" !in excludedAudio) add("dub")
         }
+        if (tracksToFetch.isEmpty()) return emptyList()
 
         val embedHeaders = headers.newBuilder()
             .set("Referer", "$baseUrl/")
@@ -467,6 +468,9 @@ abstract class Zanora :
             "hindi" -> label.contains("hindi") || label.contains("hin")
             "tamil" -> label.contains("tamil") || label.contains("tam")
             "telugu" -> label.contains("telugu") || label.contains("tel")
+            "bengali" -> label.contains("bengali") || label.contains("ben")
+            "malayalam" -> label.contains("malayalam") || label.contains("mal")
+            "kannada" -> label.contains("kannada") || label.contains("kan")
             else -> true
         }
     }
@@ -535,10 +539,28 @@ abstract class Zanora :
         ListPreference(screen.context).apply {
             key = PREF_AUDIO_KEY
             title = "Preferred audio"
-            entries = arrayOf("All", "Japanese", "English", "Hindi", "Tamil", "Telugu")
-            entryValues = arrayOf("all", "japanese", "english", "hindi", "tamil", "telugu")
+            entries = AUDIO_ENTRIES
+            entryValues = AUDIO_VALUES
             setDefaultValue(PREF_AUDIO_DEFAULT)
             summary = "%s"
+        }.let(screen::addPreference)
+
+        MultiSelectListPreference(screen.context).apply {
+            key = PREF_EXCLUDED_SERVERS_KEY
+            title = "Excluded servers"
+            entries = arrayOf(SERVER_LUNARIS_1, SERVER_LUNARIS_2, SERVER_MULTI_HINDI)
+            entryValues = arrayOf(SERVER_LUNARIS_1, SERVER_LUNARIS_2, SERVER_MULTI_HINDI)
+            setDefaultValue(emptySet<String>())
+            summary = "Hide selected servers from the hoster list"
+        }.let(screen::addPreference)
+
+        MultiSelectListPreference(screen.context).apply {
+            key = PREF_EXCLUDED_AUDIO_KEY
+            title = "Excluded audio"
+            entries = EXCLUDED_AUDIO_ENTRIES
+            entryValues = EXCLUDED_AUDIO_VALUES
+            setDefaultValue(emptySet<String>())
+            summary = "Hide selected audio languages from quality sheets"
         }.let(screen::addPreference)
     }
 
@@ -667,7 +689,14 @@ abstract class Zanora :
         private const val PREF_SERVER_KEY = "pref_server"
         private const val PREF_SERVER_DEFAULT = SERVER_LUNARIS_1
         private const val PREF_AUDIO_KEY = "pref_audio"
-        private const val PREF_AUDIO_DEFAULT = "all"
+        private const val PREF_AUDIO_DEFAULT = "japanese"
+        private const val PREF_EXCLUDED_SERVERS_KEY = "pref_excluded_servers"
+        private const val PREF_EXCLUDED_AUDIO_KEY = "pref_excluded_audio"
+
+        private val AUDIO_ENTRIES = arrayOf("Japanese", "English", "Hindi", "Tamil", "Telugu", "Bengali", "Malayalam", "Kannada")
+        private val AUDIO_VALUES = arrayOf("japanese", "english", "hindi", "tamil", "telugu", "bengali", "malayalam", "kannada")
+        private val EXCLUDED_AUDIO_ENTRIES = AUDIO_ENTRIES
+        private val EXCLUDED_AUDIO_VALUES = AUDIO_VALUES
 
         private val SORT_OPTIONS = listOf(
             "Popular" to "POPULARITY_DESC",
