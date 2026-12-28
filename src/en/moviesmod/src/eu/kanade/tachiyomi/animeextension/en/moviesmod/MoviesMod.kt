@@ -30,6 +30,7 @@ import kotlinx.serialization.json.Json
 import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Response
+import java.util.concurrent.TimeUnit
 import uy.kohesive.injekt.injectLazy
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -62,7 +63,19 @@ abstract class MoviesMod :
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
-    private val noRedirectClient by lazy { client.newBuilder().followRedirects(false).build() }
+    private val fastClient by lazy {
+        client.newBuilder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val noRedirectClient by lazy {
+        fastClient.newBuilder()
+            .followRedirects(false)
+            .build()
+    }
 
     override fun getAnimeUrl(anime: SAnime): String = currentBaseUrl + anime.url
 
@@ -241,7 +254,7 @@ abstract class MoviesMod :
         val links = runCatching { json.decodeFromString<EpLinks>(episode.url) }.getOrNull()?.urls
             ?: return emptyList()
 
-        return links.parallelCatchingFlatMap { link ->
+        return links.distinctBy { it.url }.parallelCatchingFlatMap { link ->
             val mediaUrl = driveLinkResolver.fileUrl(link.url) ?: return@parallelCatchingFlatMap emptyList()
             extractVideos(mediaUrl, link.quality)
         }
@@ -253,7 +266,7 @@ abstract class MoviesMod :
     }
 
     private suspend fun extractVideos(fileUrl: String, quality: String): List<Pair<String, Video>> {
-        val doc = runCatching { client.get(fileUrl, headers).asJsoup() }.getOrNull()
+        val doc = runCatching { fastClient.get(fileUrl, headers).asJsoup() }.getOrNull()
             ?: return emptyList()
 
         val resolution = RESOLUTION_REGEX.find(quality)?.value?.lowercase() ?: quality
@@ -268,6 +281,10 @@ abstract class MoviesMod :
             val server = btn.text()
 
             when {
+                href.contains("r2.dev") && (href.contains(".mkv", ignoreCase = true) || href.contains(".mp4", ignoreCase = true)) -> {
+                    listOf(server to Video(videoUrl = href, videoTitle = title, resolution = resolution.toVideoResolution()))
+                }
+
                 href.contains("cdn.video-gen.xyz") || href.contains("video-seed.dev") ||
                     href.contains("r2.dev") || href.contains("instant.video-gen") -> {
                     val finalUrl = resolveRedirect(href)
@@ -302,13 +319,13 @@ abstract class MoviesMod :
     }.getOrNull()?.let { it.queryParameter("url") ?: it.toString() } ?: url
 
     private suspend fun extractWorkerLinks(wfileUrl: String, resolution: String, size: String): List<Pair<String, Video>> {
-        val servers = runCatching { client.get(wfileUrl, headers).asJsoup() }.getOrNull()
+        val servers = runCatching { fastClient.get(wfileUrl, headers).asJsoup() }.getOrNull()
             ?.select("a[href*='?type=']")
             ?.distinctBy { it.attr("abs:href") }
             .orEmpty()
 
         return servers.parallelCatchingFlatMap { server ->
-            val doc = client.get(server.attr("abs:href"), headers, CacheControl.FORCE_NETWORK).asJsoup()
+            val doc = fastClient.get(server.attr("abs:href"), headers, CacheControl.FORCE_NETWORK).asJsoup()
             doc.select("div.mb-4 > a[href*=workers.dev]").mapNotNull { link ->
                 val url = link.attr("abs:href").takeIf { isPlayable(it) } ?: return@mapNotNull null
                 "Direct ${server.text()}" to Video(
@@ -333,7 +350,7 @@ abstract class MoviesMod :
     private fun String.toVideoResolution(): Int? = removeSuffix("p").toIntOrNull()
 
     // ============================= Utilities ==============================
-    private val driveLinkResolver by lazy { DriveLinkResolver(client, headers) }
+    private val driveLinkResolver by lazy { DriveLinkResolver(fastClient, headers) }
 
     private fun List<Video>.sortVideosByPreference(): List<Video> {
         val quality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT) ?: PREF_QUALITY_DEFAULT
