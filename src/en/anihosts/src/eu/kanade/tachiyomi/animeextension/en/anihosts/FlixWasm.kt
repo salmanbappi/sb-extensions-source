@@ -102,9 +102,14 @@ object FlixWasm {
             while (ip < rBody.size) {
                 val insn = rBody[ip]
                 when (insn.op) {
-                    0x02 -> frames.add(0x02 to insn.target) // block -> break jumps to end+1
-                    0x03 -> frames.add(0x03 to ip + 1) // loop -> break jumps to loop start
+                    0x02 -> frames.add(0x02 to insn.target)
+
+                    // block -> break jumps to end+1
+                    0x03 -> frames.add(0x03 to ip + 1)
+
+                    // loop -> break jumps to loop start
                     0x0B -> if (frames.isNotEmpty()) frames.removeAt(frames.lastIndex)
+
                     0x0C -> { // br depth
                         val idx = frames.lastIndex - insn.arg
                         if (idx < 0) return mem.copyOfRange(tOff, tOff + len)
@@ -128,9 +133,15 @@ object FlixWasm {
                         }
                     }
 
-                    0x20 -> stack[sp++] = locals[insn.arg] // local.get
-                    0x21 -> locals[insn.arg] = stack[--sp] // local.set
-                    0x23 -> stack[sp++] = seed // global.get 0
+                    0x20 -> stack[sp++] = locals[insn.arg]
+
+                    // local.get
+                    0x21 -> locals[insn.arg] = stack[--sp]
+
+                    // local.set
+                    0x23 -> stack[sp++] = seed
+
+                    // global.get 0
                     0x2D -> { // i32.load8_u
                         val addr = stack[--sp] + insn.arg2
                         stack[sp++] = mem[addr].toInt() and 0xFF
@@ -142,21 +153,62 @@ object FlixWasm {
                         mem[addr] = v.toByte()
                     }
 
-                    0x41 -> stack[sp++] = insn.arg // i32.const
+                    0x41 -> stack[sp++] = insn.arg
+
+                    // i32.const
                     0x4F -> { // i32.ge_u
                         val b = stack[--sp]
                         val a = stack[--sp]
                         stack[sp++] = if (a.toUInt() >= b.toUInt()) 1 else 0
                     }
 
-                    0x6A -> { val b = stack[--sp]; val a = stack[--sp]; stack[sp++] = a + b }
-                    0x6B -> { val b = stack[--sp]; val a = stack[--sp]; stack[sp++] = a - b }
-                    0x6C -> { val b = stack[--sp]; val a = stack[--sp]; stack[sp++] = a * b }
-                    0x71 -> { val b = stack[--sp]; val a = stack[--sp]; stack[sp++] = a and b }
-                    0x72 -> { val b = stack[--sp]; val a = stack[--sp]; stack[sp++] = a or b }
-                    0x73 -> { val b = stack[--sp]; val a = stack[--sp]; stack[sp++] = a xor b }
-                    0x74 -> { val b = stack[--sp]; val a = stack[--sp]; stack[sp++] = a shl b }
-                    0x76 -> { val b = stack[--sp]; val a = stack[--sp]; stack[sp++] = a ushr b }
+                    0x6A -> {
+                        val b = stack[--sp]
+                        val a = stack[--sp]
+                        stack[sp++] = a + b
+                    }
+
+                    0x6B -> {
+                        val b = stack[--sp]
+                        val a = stack[--sp]
+                        stack[sp++] = a - b
+                    }
+
+                    0x6C -> {
+                        val b = stack[--sp]
+                        val a = stack[--sp]
+                        stack[sp++] = a * b
+                    }
+
+                    0x71 -> {
+                        val b = stack[--sp]
+                        val a = stack[--sp]
+                        stack[sp++] = a and b
+                    }
+
+                    0x72 -> {
+                        val b = stack[--sp]
+                        val a = stack[--sp]
+                        stack[sp++] = a or b
+                    }
+
+                    0x73 -> {
+                        val b = stack[--sp]
+                        val a = stack[--sp]
+                        stack[sp++] = a xor b
+                    }
+
+                    0x74 -> {
+                        val b = stack[--sp]
+                        val a = stack[--sp]
+                        stack[sp++] = a shl b
+                    }
+
+                    0x76 -> {
+                        val b = stack[--sp]
+                        val a = stack[--sp]
+                        stack[sp++] = a ushr b
+                    }
                 }
                 ip++
             }
