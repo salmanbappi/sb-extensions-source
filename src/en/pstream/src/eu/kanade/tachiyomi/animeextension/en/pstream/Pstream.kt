@@ -106,12 +106,15 @@ abstract class Pstream :
             for (filter in filters) {
                 when (filter) {
                     is Filters.MediaTypeFilter -> mediaType = filter.selected
+
                     is Filters.SortFilter -> sortBy = filter.selected
+
                     is Filters.GenreFilter -> {
                         filter.state.forEach { check ->
                             if (check.state) genreIds.add(check.value)
                         }
                     }
+
                     else -> {}
                 }
             }
@@ -359,8 +362,11 @@ abstract class Pstream :
             }
 
             rawUrl.startsWith("vidfast:") -> extractUniversal("https://vidfast.vc/$path", "Vidfast", subTracks)
+
             rawUrl.startsWith("moviesapi:") -> extractUniversal("https://moviesapi.club/$path", "MoviesAPI", subTracks)
+
             rawUrl.startsWith("2embed:") -> extractUniversal("https://www.2embed.cc/embed/$path", "2Embed", subTracks)
+
             else -> emptyList()
         }
 
