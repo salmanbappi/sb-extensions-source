@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "MoviesMod"
-    versionCode = 15
+    versionCode = 16
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -14,7 +14,7 @@ yuzono {
         name = "Movies Mod"
         lang = "en"
         baseUrl {
-            custom("https://moviesmod.free")
+            custom("https://moviesmod.ceo")
         }
     }
 }

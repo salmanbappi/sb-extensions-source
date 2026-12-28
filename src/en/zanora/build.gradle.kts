@@ -6,13 +6,13 @@ plugins {
 
 yuzono {
     name = "Zanora"
-    versionCode = 27
+    versionCode = 28
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "en"
-        baseUrl = "https://zanora.lol"
+        baseUrl = "https://zanora.xyz"
     }
 }
 
