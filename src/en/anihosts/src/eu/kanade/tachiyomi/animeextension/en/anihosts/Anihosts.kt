@@ -43,6 +43,8 @@ abstract class Anihosts :
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
+    private val megaPlayExtractor by lazy { MegaPlayExtractor(client, playlistUtils, baseUrl) }
+
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(4) { it.host == baseUrl.toHttpUrl().host }
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
@@ -240,33 +242,59 @@ abstract class Anihosts :
         if (owner.isBlank() || ep.isBlank()) return emptyList()
 
         val excludedAudio = preferences.getStringSet(PREF_EXCLUDED_AUDIO_KEY, emptySet()).orEmpty()
-        val playerHeaders = headers.newBuilder()
-            .set("Referer", "$baseUrl/p/$owner/$ep")
-            .set("Origin", baseUrl)
-            .build()
-
-        val candidates = listOf(
+        val excludedServers = preferences.getStringSet(PREF_EXCLUDED_SERVERS_KEY, emptySet()).orEmpty()
+        val audioCandidates = listOf(
             "sub" to "Japanese",
             "dub" to "English",
         ).filter { (_, label) -> label !in excludedAudio }
 
-        val refs = candidates.mapNotNull { (kind, label) ->
-            val streamUrl = "$EDGE_HOST/v/$owner/$ep/$kind.m3u8"
-            if (isPlaylistReachable(streamUrl, playerHeaders)) {
+        val hosters = mutableListOf<Hoster>()
+
+        if ("Megaplay" !in excludedServers) {
+            val megaRefs = audioCandidates.map { (kind, label) ->
                 StreamRefDto(
                     owner = owner,
                     episode = ep,
                     audioKind = kind,
                     audioLabel = label,
-                    streamUrl = streamUrl,
+                    streamUrl = "${MegaPlayExtractor.MEGAPLAY}/stream/mal/$owner/$ep/$kind",
                 )
-            } else {
-                null
+            }
+            if (megaRefs.isNotEmpty()) {
+                hosters += Hoster(hosterName = "Megaplay", internalData = megaRefs.toJsonString())
             }
         }
 
-        if (refs.isEmpty()) return emptyList()
-        return listOf(Hoster(hosterName = "Edge", internalData = refs.toJsonString()))
+        if ("Edge" !in excludedServers) {
+            val playerHeaders = headers.newBuilder()
+                .set("Referer", "$baseUrl/p/$owner/$ep")
+                .set("Origin", baseUrl)
+                .build()
+            val edgeRefs = audioCandidates.mapNotNull { (kind, label) ->
+                val streamUrl = "$EDGE_HOST/v/$owner/$ep/$kind.m3u8"
+                if (isPlaylistReachable(streamUrl, playerHeaders)) {
+                    StreamRefDto(
+                        owner = owner,
+                        episode = ep,
+                        audioKind = kind,
+                        audioLabel = label,
+                        streamUrl = streamUrl,
+                    )
+                } else {
+                    null
+                }
+            }
+            if (edgeRefs.isNotEmpty()) {
+                hosters += Hoster(hosterName = "Edge", internalData = edgeRefs.toJsonString())
+            }
+        }
+
+        return hosters
+    }
+
+    override fun List<Hoster>.sortHosters(): List<Hoster> {
+        val preferred = preferences.getString(PREF_SERVER_KEY, PREF_SERVER_DEFAULT) ?: PREF_SERVER_DEFAULT
+        return sortedByDescending { it.hosterName.equals(preferred, ignoreCase = true) }
     }
 
     private fun isPlaylistReachable(url: String, reqHeaders: Headers): Boolean = runCatching {
@@ -277,6 +305,12 @@ abstract class Anihosts :
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> {
         val refs = hoster.internalData.parseAs<List<StreamRefDto>>()
         if (refs.isEmpty()) return emptyList()
+
+        if (hoster.hosterName == "Megaplay") {
+            return refs.parallelCatchingFlatMap { ref ->
+                megaPlayExtractor.videosFromEmbed(ref.streamUrl, ref.audioLabel)
+            }.distinctBy { "${it.videoTitle}|${it.videoUrl}" }.sortVideos()
+        }
 
         val first = refs.first()
         val subMeta = runCatching {
@@ -391,6 +425,22 @@ abstract class Anihosts :
             default = PREF_AUDIO_DEFAULT,
             summary = "%s",
         )
+        screen.addListPreference(
+            key = PREF_SERVER_KEY,
+            title = "Preferred server",
+            entries = SERVER_OPTIONS,
+            entryValues = SERVER_OPTIONS,
+            default = PREF_SERVER_DEFAULT,
+            summary = "%s",
+        )
+        screen.addSetPreference(
+            key = PREF_EXCLUDED_SERVERS_KEY,
+            title = "Excluded servers",
+            entries = SERVER_OPTIONS,
+            entryValues = SERVER_OPTIONS,
+            default = emptySet(),
+            summary = "Hide selected servers from the list",
+        )
         screen.addSetPreference(
             key = PREF_EXCLUDED_AUDIO_KEY,
             title = "Excluded audio",
@@ -404,6 +454,11 @@ abstract class Anihosts :
     companion object {
         private const val EDGE_HOST = "https://edge.anihosts.xyz"
         private const val CDN_HOST = "https://cdn.anihosts.xyz"
+
+        private const val PREF_SERVER_KEY = "preferred_server"
+        private const val PREF_SERVER_DEFAULT = "Megaplay"
+        private val SERVER_OPTIONS = listOf("Megaplay", "Edge")
+        private const val PREF_EXCLUDED_SERVERS_KEY = "excluded_servers"
 
         private const val PREF_QUALITY_KEY = "preferred_quality"
         private const val PREF_QUALITY_DEFAULT = "1080p"
