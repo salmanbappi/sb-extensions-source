@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Zanora"
-    versionCode = 28
+    versionCode = 29
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -18,7 +18,4 @@ yuzono {
 
 dependencies {
     implementation(project(":lib:playlistutils"))
-    implementation(project(":lib:megacloudextractor"))
-    implementation(project(":lib:universalextractor"))
-    implementation(project(":lib:m3u8server"))
 }
