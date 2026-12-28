@@ -12,6 +12,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import org.jsoup.nodes.Document
+import java.net.URLEncoder
 
 /**
  * Resolves the download buttons of MoviesMod-family sites (UHD Movies, MoviesMod) to a drive
@@ -60,8 +61,14 @@ class DriveLinkResolver(private val client: OkHttpClient, private val headers: H
             .firstNotNullOfOrNull { data -> GO_URL_REGEX.find(data)?.let { data to it } } ?: return null
         val goUrl = goMatch.groupValues[1].unescape().toHttpUrlOrNull() ?: return null
         val cookieName = goUrl.queryParameter("lp_go") ?: goUrl.queryParameter("go") ?: return null
-        val cookieValue = Regex("""['"]${Regex.escape(cookieName)}['"]\s*,\s*['"]([^'"]+)""")
-            .find(script)?.groupValues?.get(1)?.unescape() ?: return null
+        val cookieMatch = Regex("""['"]${Regex.escape(cookieName)}['"]\s*,\s*(encodeURIComponent\s*\(\s*)?['"]([^'"]+)""")
+            .find(script) ?: return null
+        val rawValue = cookieMatch.groupValues[2].unescape()
+        val cookieValue = if (cookieMatch.groupValues[1].isNotEmpty()) {
+            URLEncoder.encode(rawValue, "UTF-8").replace("+", "%20")
+        } else {
+            rawValue
+        }
 
         // Each link gets its own short-lived cookie name, so parallel bypasses don't clash or pile up
         Cookie.parse(goUrl, "$cookieName=$cookieValue; path=/; max-age=$COOKIE_MAX_AGE")
