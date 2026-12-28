@@ -69,9 +69,10 @@ abstract class Zanora :
     }
 
     private fun AniListMedia.toSAnime(): SAnime = SAnime.create().apply {
-        val displayTitle = title.english?.takeIf { it.isNotBlank() }
-            ?: title.romaji?.takeIf { it.isNotBlank() }
-            ?: title.native.orEmpty()
+        val mediaTitle = this@toSAnime.title
+        val displayTitle = mediaTitle.english?.takeIf { it.isNotBlank() }
+            ?: mediaTitle.romaji?.takeIf { it.isNotBlank() }
+            ?: mediaTitle.native.orEmpty()
         this.title = displayTitle
         this.url = "/anime/$id"
         this.thumbnail_url = coverImage?.extraLarge ?: coverImage?.large
@@ -322,7 +323,7 @@ abstract class Zanora :
 
     @Serializable
     private data class AniListMedia(
-        val id: Int,
+        val id: Int = 0,
         val title: AniListTitle = AniListTitle(),
         val coverImage: AniListCover? = null,
         val description: String? = null,
