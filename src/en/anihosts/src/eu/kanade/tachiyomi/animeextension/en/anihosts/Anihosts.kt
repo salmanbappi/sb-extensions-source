@@ -174,12 +174,12 @@ abstract class Anihosts :
                     }
                     val seasonLabel = season.season ?: season.title ?: "Season $seasonId"
                     seasonData.episodes.forEach { ep ->
-                        epList += ep.toSEpisode(defaultOwner, seasonId, seasonLabel, numFormat, true)
+                        epList += ep.toSEpisode(defaultOwner, seasonId, seasonLabel, numFormat, true, (epList.size + 1).toFloat())
                     }
                 }
             } else {
                 data.episodes.forEach { ep ->
-                    epList += ep.toSEpisode(defaultOwner, 1, null, numFormat, false)
+                    epList += ep.toSEpisode(defaultOwner, 1, null, numFormat, false, null)
                 }
             }
 
@@ -197,6 +197,7 @@ abstract class Anihosts :
         seasonLabel: String?,
         numFormat: DecimalFormat,
         multiSeason: Boolean,
+        sequentialNumber: Float?,
     ): SEpisode {
         val parts = ids?.split(":")
         val owner = parts?.getOrNull(0)?.takeIf { it.isNotBlank() } ?: defaultOwner
@@ -209,7 +210,7 @@ abstract class Anihosts :
 
         return SEpisode.create().apply {
             url = "/p/$owner/$epSlug"
-            episode_number = if (multiSeason) (seasonId * 1000f) + epNumFloat else epNumFloat
+            episode_number = sequentialNumber ?: epNumFloat
             name = buildString {
                 if (multiSeason) append("S$seasonId ")
                 append("Ep. $epNumText")
