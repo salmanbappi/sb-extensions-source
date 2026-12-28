@@ -222,10 +222,11 @@ abstract class Zanora :
             { SERVER_MULTI_HINDI to fetchMultiHindiServer(titleParam, epNum) },
         )
 
+        // Dedupe by (videoTitle, videoUrl) so separated audio tracks sharing the same master variant URL are kept
         val rawHosters = tasks.parallelCatchingFlatMap { task ->
             val pair = task() ?: return@parallelCatchingFlatMap emptyList()
             val (serverName, videos) = pair
-            if (videos.isEmpty()) emptyList() else listOf(serverName to videos.distinctBy { it.videoUrl })
+            if (videos.isEmpty()) emptyList() else listOf(serverName to videos.distinctBy { "${it.videoTitle}|${it.videoUrl}" })
         }
 
         // Strict audio filtering: when user selects a specific language (e.g., Japanese),
@@ -308,13 +309,13 @@ abstract class Zanora :
                     masterHeaders = streamHeaders,
                     videoHeaders = streamHeaders,
                     subtitleList = subTracks,
-                    videoNameGen = { q -> "$q - $audioLabel" },
+                    videoNameGen = { q -> "$audioLabel - $q" },
                 )
             }.getOrDefault(
                 listOf(
                     Video(
                         videoUrl = m3u8Url,
-                        videoTitle = "Auto - $audioLabel",
+                        videoTitle = "$audioLabel - Auto",
                         headers = streamHeaders,
                         subtitleTracks = subTracks,
                     ),
@@ -399,30 +400,49 @@ abstract class Zanora :
 
             val masterText = runCatching { client.get(streamUrl, streamHeaders).bodyString() }.getOrNull().orEmpty()
             val hlsAudioTracks = parseHlsAudioTracks(masterText)
-            val audioSummary = hlsAudioTracks.takeIf { it.isNotEmpty() }
-                ?.joinToString("/") { it.lang }
-                ?: fallbackAudioSummary
 
-            val videos = runCatching {
+            val baseVideos = runCatching {
                 playlistUtils.extractFromHls(
                     playlistUrl = streamUrl,
                     referer = referer,
                     masterHeaders = streamHeaders,
                     videoHeaders = streamHeaders,
-                    audioList = hlsAudioTracks,
-                    videoNameGen = { q -> "$q - $audioSummary" },
+                    videoNameGen = { q -> q },
                 )
-            }.getOrDefault(emptyList())
-
-            videos.ifEmpty {
+            }.getOrDefault(emptyList()).ifEmpty {
                 listOf(
                     Video(
                         videoUrl = streamUrl,
-                        videoTitle = "Auto - $audioSummary",
+                        videoTitle = "Auto",
                         headers = streamHeaders,
-                        audioTracks = hlsAudioTracks,
                     ),
                 )
+            }
+
+            // Expand one clean Video per (audioTrack x quality) so each entry has a single audio track
+            if (hlsAudioTracks.isNotEmpty()) {
+                hlsAudioTracks.flatMap { audioTrack ->
+                    baseVideos.map { v ->
+                        Video(
+                            videoUrl = v.videoUrl,
+                            videoTitle = "${audioTrack.lang} - ${v.videoTitle}",
+                            headers = v.headers,
+                            subtitleTracks = v.subtitleTracks,
+                            audioTracks = listOf(audioTrack),
+                        )
+                    }
+                }
+            } else {
+                val singleLabel = fallbackAudioSummary.substringBefore("/")
+                baseVideos.map { v ->
+                    Video(
+                        videoUrl = v.videoUrl,
+                        videoTitle = "$singleLabel - ${v.videoTitle}",
+                        headers = v.headers,
+                        subtitleTracks = v.subtitleTracks,
+                        audioTracks = v.audioTracks,
+                    )
+                }
             }
         }
     }
@@ -451,11 +471,31 @@ abstract class Zanora :
         }
     }
 
-    private fun sortVideos(videos: List<Video>, preferredQuality: String, preferredAudio: String): List<Video> = videos.sortedWith(
-        compareByDescending<Video> { matchesAudio(it, preferredAudio) }
-            .thenByDescending { it.videoTitle.contains(preferredQuality, ignoreCase = true) }
-            .thenByDescending { QUALITY_REGEX.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
-    )
+    private fun sortVideos(videos: List<Video>, preferredQuality: String, preferredAudio: String): List<Video> {
+        fun audioGroupRank(video: Video): Int {
+            val label = video.videoTitle.substringBefore(" - ").lowercase()
+            if (preferredAudio != "all" && matchesAudio(video, preferredAudio)) return 0
+            return when {
+                label.contains("japanese") || label.contains("jpn") -> 1
+                label.contains("english") || label.contains("eng") -> 2
+                label.contains("hindi") || label.contains("hin") -> 3
+                label.contains("tamil") || label.contains("tam") -> 4
+                label.contains("telugu") || label.contains("tel") -> 5
+                label.contains("bengali") || label.contains("ben") -> 6
+                label.contains("malayalam") || label.contains("mal") -> 7
+                label.contains("kannada") || label.contains("kan") -> 8
+                else -> 9
+            }
+        }
+
+        // Group by audio FIRST (preferred audio at front), THEN descending quality (1080p -> 720p -> 480p -> 360p -> 240p)
+        return videos.sortedWith(
+            compareBy<Video> { audioGroupRank(it) }
+                .thenBy { it.videoTitle.substringBefore(" - ") }
+                .thenByDescending { it.videoTitle.contains(preferredQuality, ignoreCase = true) }
+                .thenByDescending { QUALITY_REGEX.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0 },
+        )
+    }
 
     private fun String.normalizeTitle(): String = lowercase().replace(NON_ALNUM_REGEX, "")
 
@@ -605,7 +645,7 @@ abstract class Zanora :
 
         private const val SERVER_LUNARIS_1 = "Lunaris P1"
         private const val SERVER_LUNARIS_2 = "Lunaris P2"
-        private const val SERVER_MULTI_HINDI = "Multi (Hindi)"
+        private const val SERVER_MULTI_HINDI = "Multi"
 
         private const val PER_PAGE = 24
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
