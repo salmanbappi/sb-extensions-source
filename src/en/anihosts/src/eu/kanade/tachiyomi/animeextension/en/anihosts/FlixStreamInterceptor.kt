@@ -45,8 +45,8 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
 
     private val proxyClient by lazy {
         OkHttpClient.Builder()
-            .readTimeout(30.seconds)
-            .connectTimeout(10.seconds)
+            .readTimeout(12.seconds)
+            .connectTimeout(5.seconds)
             .connectionPool(ConnectionPool(30, 2, TimeUnit.MINUTES))
             .followRedirects(false)
             .followSslRedirects(false)
@@ -181,21 +181,21 @@ class FlixStreamInterceptor(private val sourceHeaders: () -> Headers) : StreamIn
             .build()
     }
 
-    private fun executeWithRetry(request: Request, maxAttempts: Int = 3): Response {
+    private fun executeWithRetry(request: Request, maxAttempts: Int = 2): Response {
         var lastError: SocketTimeoutException? = null
         repeat(maxAttempts) { attempt ->
             try {
                 val resp = proxyClient.newCall(request).execute()
                 if (resp.code in RETRY_CODES && attempt < maxAttempts - 1) {
                     resp.close()
-                    Thread.sleep(600L * (attempt + 1))
+                    Thread.sleep(150L)
                 } else {
                     return resp
                 }
             } catch (e: SocketTimeoutException) {
                 lastError = e
                 if (attempt >= maxAttempts - 1) throw e
-                Thread.sleep(600L * (attempt + 1))
+                Thread.sleep(150L)
             }
         }
         throw lastError ?: SocketTimeoutException("Request failed after $maxAttempts attempts")

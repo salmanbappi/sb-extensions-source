@@ -286,23 +286,14 @@ abstract class Anihosts :
         }
 
         if ("Edge" !in excludedServers) {
-            val playerHeaders = headers.newBuilder()
-                .set("Referer", "$baseUrl/p/$owner/$ep")
-                .set("Origin", baseUrl)
-                .build()
-            val edgeRefs = audioCandidates.mapNotNull { (kind, label) ->
-                val streamUrl = "$EDGE_HOST/v/$owner/$ep/$kind.m3u8"
-                if (isPlaylistReachable(streamUrl, playerHeaders)) {
-                    StreamRefDto(
-                        owner = owner,
-                        episode = ep,
-                        audioKind = kind,
-                        audioLabel = label,
-                        streamUrl = streamUrl,
-                    )
-                } else {
-                    null
-                }
+            val edgeRefs = audioCandidates.map { (kind, label) ->
+                StreamRefDto(
+                    owner = owner,
+                    episode = ep,
+                    audioKind = kind,
+                    audioLabel = label,
+                    streamUrl = "$EDGE_HOST/v/$owner/$ep/$kind.m3u8",
+                )
             }
             if (edgeRefs.isNotEmpty()) {
                 hosters += Hoster(hosterName = "Edge", internalData = edgeRefs.toJsonString())
@@ -338,7 +329,16 @@ abstract class Anihosts :
             }.distinctBy { "${it.videoTitle}|${it.videoUrl}" }.sortVideos()
         }
 
-        val first = refs.first()
+        val reachableRefs = refs.filter { ref ->
+            val h = headers.newBuilder()
+                .set("Referer", "$baseUrl/p/${ref.owner}/${ref.episode}")
+                .set("Origin", baseUrl)
+                .build()
+            isPlaylistReachable(ref.streamUrl, h)
+        }
+        if (reachableRefs.isEmpty()) return emptyList()
+
+        val first = reachableRefs.first()
         val subMeta = runCatching {
             val metaUrl = "$CDN_HOST/${first.owner}/${first.episode}"
             client.get(metaUrl).parseAs<SubtitleMetaDto>()
@@ -374,7 +374,7 @@ abstract class Anihosts :
             }
         }
 
-        val videos = refs.parallelCatchingFlatMap { ref ->
+        val videos = reachableRefs.parallelCatchingFlatMap { ref ->
             val refHeaders = headers.newBuilder()
                 .set("Referer", "$baseUrl/p/${ref.owner}/${ref.episode}")
                 .set("Origin", baseUrl)

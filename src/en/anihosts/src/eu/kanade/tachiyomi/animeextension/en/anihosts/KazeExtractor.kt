@@ -169,7 +169,7 @@ class KazeExtractor(
         }
     }
 
-    private fun executeWithRetry(request: Request, maxAttempts: Int = 3): String? {
+    private fun executeWithRetry(request: Request, maxAttempts: Int = 2): String? {
         repeat(maxAttempts) { attempt ->
             runCatching {
                 client.newCall(request).execute().use { resp ->
@@ -177,7 +177,7 @@ class KazeExtractor(
                     if (resp.code !in RETRY_CODES) return null
                 }
             }
-            if (attempt < maxAttempts - 1) Thread.sleep(600L * (attempt + 1))
+            if (attempt < maxAttempts - 1) Thread.sleep(150L)
         }
         return null
     }
