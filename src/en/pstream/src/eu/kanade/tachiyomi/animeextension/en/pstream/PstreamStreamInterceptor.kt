@@ -106,8 +106,7 @@ class PstreamStreamInterceptor : StreamInterceptor {
             .build()
     }
 
-    private fun isPlaylist(url: String, contentType: String): Boolean =
-        M3U8_REGEX.containsMatchIn(url) || contentType.contains("mpegurl")
+    private fun isPlaylist(url: String, contentType: String): Boolean = M3U8_REGEX.containsMatchIn(url) || contentType.contains("mpegurl")
 
     private fun findTsSyncOffset(bytes: ByteArray): Int {
         if (bytes.isEmpty()) return -1
