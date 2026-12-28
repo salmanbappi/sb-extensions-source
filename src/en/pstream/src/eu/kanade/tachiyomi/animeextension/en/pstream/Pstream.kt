@@ -3,7 +3,6 @@ package eu.kanade.tachiyomi.animeextension.en.pstream
 import android.net.Uri
 import android.util.Base64
 import androidx.preference.PreferenceScreen
-import aniyomi.lib.m3u8server.M3u8Integration
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
@@ -20,6 +19,7 @@ import keiyoushi.annotation.Source
 import keiyoushi.network.rateLimit
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.source.stream.StreamInterceptor
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
@@ -57,7 +57,10 @@ abstract class Pstream :
         .add("Origin", baseUrl)
         .add("Accept", "application/json, text/plain, */*")
 
-    private val m3u8Integration by lazy { M3u8Integration(client) }
+    private val streamInterceptor = PstreamStreamInterceptor()
+
+    override val streamInterceptors: List<StreamInterceptor> = listOf(streamInterceptor)
+
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
     private val vidsrcExtractor by lazy { VidsrcExtractor(client, headers) }
     private val universalExtractor by lazy { UniversalExtractor(client) }
@@ -373,9 +376,10 @@ abstract class Pstream :
         }
 
         val distinctSubs = subTracks.distinctBy { it.url }
-        val resolved = videos
+        return videos
             .distinctBy { it.videoUrl }
             .map { v ->
+                streamInterceptor.registerUrl(v.videoUrl)
                 Video(
                     videoUrl = v.videoUrl,
                     videoTitle = v.videoTitle,
@@ -385,7 +389,6 @@ abstract class Pstream :
                 )
             }
             .sortVideos()
-        return m3u8Integration.processVideoList(resolved)
     }
 
     private fun fetchSubtitles(subPath: String): List<Track> {
@@ -442,6 +445,7 @@ abstract class Pstream :
         val encrypted = serverDto.url ?: return emptyList()
         val streamUrl = decryptVidrock(encrypted)
         if (streamUrl.isBlank()) return emptyList()
+        streamInterceptor.registerUrl(streamUrl)
 
         val lang = serverDto.language.orEmpty()
         val langSuffix = if (lang.isNotBlank() && !lang.equals("English", true)) " [$lang]" else ""
