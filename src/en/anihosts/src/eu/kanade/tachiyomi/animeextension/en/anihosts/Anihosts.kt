@@ -45,7 +45,8 @@ abstract class Anihosts :
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(4) { it.host == baseUrl.toHttpUrl().host }
 
-    override fun Headers.Builder.configureHeaders(): Headers.Builder = set("Referer", "$baseUrl/")
+    override fun headersBuilder(): Headers.Builder = super.headersBuilder()
+        .set("Referer", "$baseUrl/")
         .set("Origin", baseUrl)
 
     // ============================== Popular ===============================
@@ -187,7 +188,7 @@ abstract class Anihosts :
             null
         }
 
-        return SAnimeUpdate(updatedAnime, updatedEpisodes)
+        return SAnimeUpdate(updatedAnime ?: anime, updatedEpisodes ?: episodes)
     }
 
     private fun EpisodeDto.toSEpisode(
