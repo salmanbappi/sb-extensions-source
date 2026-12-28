@@ -404,14 +404,14 @@ abstract class Zanora :
             .set("User-Agent", DEFAULT_UA)
             .build()
 
-        return tracksToFetch.parallelCatchingFlatMap { track ->
+        suspend fun fetchTrack(track: String): Pair<Boolean, List<Video>> {
             val audioLabel = if (track == "dub") "English" else "Japanese"
             val embedUrl = "https://player.lunaris.live/embed/ani/$anilistId/$epNum?track=$track&player=$playerNum"
             val html = runCatching {
                 client.get(embedUrl, embedHeaders).bodyString()
-            }.getOrNull() ?: return@parallelCatchingFlatMap emptyList()
+            }.getOrNull() ?: return false to emptyList()
 
-            val m3u8Url = M3U8_REGEX.find(html)?.value ?: return@parallelCatchingFlatMap emptyList()
+            val m3u8Url = M3U8_REGEX.find(html)?.value ?: return false to emptyList()
             val allVtts = VTT_REGEX.findAll(html).map { it.value }.distinct().toList()
             val thumbsVtt = allVtts.firstOrNull { it.contains("thumbnails.vtt", ignoreCase = true) }
             val subTracks = allVtts
@@ -425,30 +425,30 @@ abstract class Zanora :
                 .set("User-Agent", DEFAULT_UA)
                 .build()
 
-            val videos = runCatching {
-                playlistUtils.extractFromHls(
-                    playlistUrl = m3u8Url,
-                    referer = "https://player.lunaris.live/",
-                    masterHeaders = streamHeaders,
-                    videoHeaders = streamHeaders,
-                    subtitleList = subTracks,
-                    videoNameGen = { q -> "$audioLabel - $q" },
-                )
-            }.getOrDefault(
-                listOf(
-                    Video(
-                        videoUrl = m3u8Url,
-                        videoTitle = "$audioLabel - Auto",
-                        headers = streamHeaders,
-                        subtitleTracks = subTracks,
-                    ),
-                ),
+            val (hasMultiAudio, videos) = expandHlsVideos(
+                streamUrl = m3u8Url,
+                referer = "https://player.lunaris.live/",
+                streamHeaders = streamHeaders,
+                fallbackAudioLabel = audioLabel,
+                subtitleTracks = subTracks,
             )
             if (!thumbsVtt.isNullOrBlank()) {
                 videos.forEach { v -> thumbnailVttByVideoUrl[v.videoUrl] = thumbsVtt }
             }
-            videos
+            return hasMultiAudio to videos
         }
+
+        // Fetch sub and dub in parallel; if either returns a multi-audio HLS master playlist (#EXT-X-MEDIA:TYPE=AUDIO),
+        // prefer that expanded list so we don't duplicate tracks when both embed URLs point to the same multi-audio source.
+        val results = tracksToFetch.parallelCatchingFlatMap { track ->
+            val (hasMulti, videos) = fetchTrack(track)
+            if (videos.isEmpty()) emptyList() else listOf(Triple(track, hasMulti, videos))
+        }
+        val multiAudioResult = results.firstOrNull { it.second }
+        if (multiAudioResult != null) {
+            return multiAudioResult.third
+        }
+        return results.flatMap { it.third }
     }
 
     private suspend fun fetchMultiHindiServer(
@@ -525,50 +525,67 @@ abstract class Zanora :
                 .set("User-Agent", DEFAULT_UA)
                 .build()
 
-            val masterText = runCatching { client.get(streamUrl, streamHeaders).bodyString() }.getOrNull().orEmpty()
-            val hlsAudioTracks = parseHlsAudioTracks(masterText)
+            expandHlsVideos(
+                streamUrl = streamUrl,
+                referer = referer,
+                streamHeaders = streamHeaders,
+                fallbackAudioLabel = fallbackAudioLabel,
+            ).second
+        }
+    }
 
-            val baseVideos = runCatching {
-                playlistUtils.extractFromHls(
-                    playlistUrl = streamUrl,
-                    referer = referer,
-                    masterHeaders = streamHeaders,
-                    videoHeaders = streamHeaders,
-                    videoNameGen = { q -> q },
-                )
-            }.getOrDefault(emptyList()).ifEmpty {
-                listOf(
-                    Video(
-                        videoUrl = streamUrl,
-                        videoTitle = "Auto",
-                        headers = streamHeaders,
-                    ),
-                )
-            }
+    private suspend fun expandHlsVideos(
+        streamUrl: String,
+        referer: String,
+        streamHeaders: okhttp3.Headers,
+        fallbackAudioLabel: String,
+        subtitleTracks: List<Track> = emptyList(),
+    ): Pair<Boolean, List<Video>> {
+        val masterText = runCatching { client.get(streamUrl, streamHeaders).bodyString() }.getOrNull().orEmpty()
+        val hlsAudioTracks = parseHlsAudioTracks(masterText)
 
-            // Expand one clean Video per (audioTrack x quality) so each entry has a single audio track
-            if (hlsAudioTracks.isNotEmpty()) {
-                hlsAudioTracks.flatMap { audioTrack ->
-                    baseVideos.map { v ->
-                        Video(
-                            videoUrl = v.videoUrl,
-                            videoTitle = "${audioTrack.lang} - ${v.videoTitle}",
-                            headers = v.headers,
-                            subtitleTracks = v.subtitleTracks,
-                            audioTracks = listOf(audioTrack),
-                        )
-                    }
-                }
-            } else {
+        val baseVideos = runCatching {
+            playlistUtils.extractFromHls(
+                playlistUrl = streamUrl,
+                referer = referer,
+                masterHeaders = streamHeaders,
+                videoHeaders = streamHeaders,
+                subtitleList = subtitleTracks,
+                videoNameGen = { q -> q },
+            )
+        }.getOrDefault(emptyList()).ifEmpty {
+            listOf(
+                Video(
+                    videoUrl = streamUrl,
+                    videoTitle = "Auto",
+                    headers = streamHeaders,
+                    subtitleTracks = subtitleTracks,
+                ),
+            )
+        }
+
+        // Expand one clean Video per (audioTrack x quality) so each entry has a single audio track
+        return if (hlsAudioTracks.isNotEmpty()) {
+            true to hlsAudioTracks.flatMap { audioTrack ->
                 baseVideos.map { v ->
                     Video(
                         videoUrl = v.videoUrl,
-                        videoTitle = "$fallbackAudioLabel - ${v.videoTitle}",
+                        videoTitle = "${audioTrack.lang} - ${v.videoTitle}",
                         headers = v.headers,
                         subtitleTracks = v.subtitleTracks,
-                        audioTracks = v.audioTracks,
+                        audioTracks = listOf(audioTrack),
                     )
                 }
+            }
+        } else {
+            false to baseVideos.map { v ->
+                Video(
+                    videoUrl = v.videoUrl,
+                    videoTitle = "$fallbackAudioLabel - ${v.videoTitle}",
+                    headers = v.headers,
+                    subtitleTracks = v.subtitleTracks,
+                    audioTracks = v.audioTracks,
+                )
             }
         }
     }
