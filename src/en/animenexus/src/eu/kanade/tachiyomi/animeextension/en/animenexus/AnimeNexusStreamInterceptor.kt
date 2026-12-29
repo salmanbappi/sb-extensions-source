@@ -422,11 +422,17 @@ internal class AnimeNexusStreamInterceptor(
             ws = client.newWebSocket(
                 req,
                 object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        Log.d(TAG, "ws open HTTP ${response.code}")
+                    }
+
                     override fun onMessage(webSocket: WebSocket, text: String) {
+                        Log.d(TAG, "ws<< ${text.take(300)}")
                         handleMessage(webSocket, text)
                     }
 
                     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        Log.d(TAG, "ws closed code=$code reason=$reason")
                         connected = false
                     }
 
