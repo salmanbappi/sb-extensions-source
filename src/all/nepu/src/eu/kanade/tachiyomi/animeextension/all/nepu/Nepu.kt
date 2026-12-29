@@ -18,7 +18,6 @@ import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
-import eu.kanade.tachiyomi.lib.cloudflareinterceptor.CloudflareInterceptor
 import eu.kanade.tachiyomi.lib.doodextractor.DoodExtractor
 import eu.kanade.tachiyomi.lib.filemoonextractor.FilemoonExtractor
 import eu.kanade.tachiyomi.lib.streamtapeextractor.StreamTapeExtractor
@@ -93,21 +92,6 @@ abstract class Nepu :
         }
     }
 
-    private fun solveCloudflare(url: String) {
-        try {
-            val cfInterceptor = CloudflareInterceptor(network.client, userAgent)
-            cfInterceptor.resolveWithWebView(GET(url, headers), network.client)
-        } catch (_: Exception) {
-            try {
-                val getRequest = Request.Builder()
-                    .url(url)
-                    .headers(headers)
-                    .build()
-                client.newCall(getRequest).execute().close()
-            } catch (_: Exception) {}
-        }
-    }
-
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor { chain ->
         val request = chain.request()
         val builder = request.newBuilder()
@@ -122,7 +106,7 @@ abstract class Nepu :
             }
         }
         chain.proceed(builder.build())
-    }.addInterceptor(CloudflareInterceptor(network.client, userAgent))
+    }
 
     // ============================== Popular ===============================
 
@@ -653,13 +637,7 @@ abstract class Nepu :
                 .build()
 
             val responseBody = withContext(Dispatchers.IO) {
-                var embedResponse = client.newCall(postRequest).execute()
-                if (embedResponse.code == 403) {
-                    embedResponse.close()
-                    solveCloudflare(pageUrl)
-                    embedResponse = client.newCall(postRequest).execute()
-                }
-                embedResponse.use { it.body.string() }
+                client.newCall(postRequest).execute().use { it.body.string() }
             }
 
             val servedUrlRegex = Regex("""(?:var|let|const)\s+(?:relayManifestUrl|servedUrl|plainManifestUrl|opaqueManifestUrl|manifestUrl)\s*=\s*["']([^"']+)["']""")

@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Nepu"
-    versionCode = 1177
+    versionCode = 1178
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -18,7 +18,6 @@ yuzono {
 }
 
 dependencies {
-    implementation(project(":lib:cloudflareinterceptor"))
     implementation(project(":lib:universalextractor"))
     implementation(project(":lib:playlistutils"))
     implementation(project(":lib:doodextractor"))
