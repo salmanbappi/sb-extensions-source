@@ -77,6 +77,7 @@ internal object InlineTurnstileHelper {
         val showing = AtomicBoolean(false)
         val capturedToken = AtomicReference<String?>(null)
         val capturedFingerprint = AtomicReference<String?>(null)
+        val mainFrameChallenge = AtomicBoolean(false)
         val widgetFoundAt = arrayOf(0L)
         val startedAt = System.currentTimeMillis()
 
@@ -202,6 +203,11 @@ internal object InlineTurnstileHelper {
                     return
                 }
 
+                if (mainFrameChallenge.get()) {
+                    mainHandler.postDelayed(this, POLL_INTERVAL_MS)
+                    return
+                }
+
                 webView?.evaluateJavascript(WIDGET_RECT_SCRIPT) { raw ->
                     if (latch.count == 0L) return@evaluateJavascript
                     val rect = parseRect(raw)
@@ -287,12 +293,19 @@ internal object InlineTurnstileHelper {
                     }
 
                     override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-                        view?.evaluateJavascript(HOOK_SCRIPT, null)
+                        if (!mainFrameChallenge.get()) {
+                            view?.evaluateJavascript(HOOK_SCRIPT, null)
+                        }
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
-                        Log.d(TAG, "onPageFinished url=$url title=${view?.title}")
-                        view?.evaluateJavascript(HOOK_SCRIPT, null)
+                        val title = view?.title.orEmpty()
+                        val isCfPage = title.contains("Just a moment", ignoreCase = true)
+                        mainFrameChallenge.set(isCfPage)
+                        Log.d(TAG, "onPageFinished url=$url title=$title cf=$isCfPage")
+                        if (!isCfPage) {
+                            view?.evaluateJavascript(HOOK_SCRIPT, null)
+                        }
                         if (checkCompletion()) {
                             finish(true)
                         }
@@ -304,7 +317,11 @@ internal object InlineTurnstileHelper {
                         errorResponse: WebResourceResponse?,
                     ) {
                         if (request?.isForMainFrame == true) {
-                            Log.w(TAG, "main frame HTTP ${errorResponse?.statusCode} url=${request.url}")
+                            val code = errorResponse?.statusCode ?: 0
+                            if (code == 403 || code == 503) {
+                                mainFrameChallenge.set(true)
+                            }
+                            Log.w(TAG, "main frame HTTP $code url=${request.url}")
                         }
                     }
 

@@ -550,6 +550,10 @@ abstract class AnimeNexus :
             fingerprint = verification.fingerprint,
         )
         if (!sessionReady) {
+            // Clear any Cloudflare "Just a moment..." challenge first using the app's
+            // isolated-world CloudflareInterceptor so InlineTurnstileHelper loads the real watch page.
+            runCatching { client.newCall(GET(watchUrl, headers)).execute().close() }
+
             verification = InlineTurnstileHelper.solve(
                 watchUrl = watchUrl,
                 cookieJar = client.cookieJar,
