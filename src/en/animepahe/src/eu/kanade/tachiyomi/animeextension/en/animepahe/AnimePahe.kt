@@ -172,7 +172,7 @@ abstract class AnimePahe :
     }
 
     // ============================== Popular ===============================
-    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/api?m=airing&page=$page")
+    override fun popularAnimeRequest(page: Int): Request = GET("$baseUrl/api?m=airing&page=$page", headers)
 
     override suspend fun getPopularAnime(page: Int): AnimesPage {
         if (page > 1) {
@@ -188,8 +188,10 @@ abstract class AnimePahe :
         }
 
         if (response.code == 429 || response.headers["Content-Type"]?.contains("text/html") == true) {
+            val code = response.code
+            val contentType = response.headers["Content-Type"].orEmpty()
             response.close()
-            throw IOException("You have been rate limited. Wait a few seconds and refresh")
+            throw IOException("You have been rate limited (HTTP $code, $contentType). Wait a few seconds and refresh")
         }
 
         return popularAnimeParse(response)
