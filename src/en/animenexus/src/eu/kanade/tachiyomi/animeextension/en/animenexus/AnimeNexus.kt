@@ -482,14 +482,15 @@ abstract class AnimeNexus :
             .addQueryParameter("recaps", "true")
             .build()
 
+        val watchUrl = if (watchPath.startsWith("http://") || watchPath.startsWith("https://")) {
+            watchPath
+        } else {
+            "$baseUrl/${watchPath.trimStart('/')}"
+        }
+
         var response = streamClient.newCall(GET(url, headers)).execute()
         if (response.code == 403 || response.code == 503) {
             response.close()
-            val watchUrl = if (watchPath.startsWith("http://") || watchPath.startsWith("https://")) {
-                watchPath
-            } else {
-                "$baseUrl/${watchPath.trimStart('/')}"
-            }
             val cleared = InlineTurnstileHelper.solve(
                 watchUrl = watchUrl,
                 cookieJar = client.cookieJar,
@@ -527,12 +528,29 @@ abstract class AnimeNexus :
             if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "$baseUrl$raw"
         }
 
-        val videos = playlistUtils.extractFromHls(
-            playlistUrl = hlsUrl,
-            referer = "$baseUrl/",
-            subtitleList = subtitleTracks,
-            videoNameGen = { quality -> "AnimeNexus - $quality" },
-        )
+        val videos = try {
+            playlistUtils.extractFromHls(
+                playlistUrl = hlsUrl,
+                referer = "$baseUrl/",
+                subtitleList = subtitleTracks,
+                videoNameGen = { quality -> "AnimeNexus - $quality" },
+            )
+        } catch (e: Exception) {
+            val is403 = e.message?.contains("403") == true
+            if (!is403) throw e
+            val cleared = InlineTurnstileHelper.solve(
+                watchUrl = watchUrl,
+                cookieJar = client.cookieJar,
+                userAgent = headers["User-Agent"],
+            )
+            if (!cleared) throw e
+            playlistUtils.extractFromHls(
+                playlistUrl = hlsUrl,
+                referer = "$baseUrl/",
+                subtitleList = subtitleTracks,
+                videoNameGen = { quality -> "AnimeNexus - $quality" },
+            )
+        }
 
         return if (videos.isEmpty()) {
             val streamHeaders = headersBuilder()
