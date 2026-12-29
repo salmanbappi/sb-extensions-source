@@ -744,8 +744,7 @@ abstract class AnimeNexus :
             }
         }
 
-        fun qualityValue(title: String): Int =
-            Regex("""(\d{3,4})p""").find(title)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        fun qualityValue(title: String): Int = Regex("""(\d{3,4})p""").find(title)?.groupValues?.get(1)?.toIntOrNull() ?: 0
 
         return sortedWith(
             compareBy<Video> { audioRank(it.videoTitle) }
