@@ -244,10 +244,8 @@ internal object InlineTurnstileHelper {
                     useWideViewPort = true
                     loadWithOverviewMode = true
                     cacheMode = WebSettings.LOAD_DEFAULT
-                    if (!userAgent.isNullOrBlank()) {
-                        userAgentString = userAgent.replace("; wv", "")
-                    }
                 }
+                Log.d(TAG, "WebView UA=${settings.userAgentString} | extUA=$userAgent")
                 val cm = CookieManager.getInstance()
                 cm.setAcceptCookie(true)
                 cm.setAcceptThirdPartyCookies(this, true)
@@ -293,7 +291,7 @@ internal object InlineTurnstileHelper {
                         request: WebResourceRequest?,
                     ): WebResourceResponse? {
                         val host = request?.url?.host?.lowercase().orEmpty()
-                        if (host.isNotEmpty() && !isAllowedHost(host)) {
+                        if (!mainFrameChallenge.get() && host.isNotEmpty() && !isAllowedHost(host)) {
                             return WebResourceResponse("text/plain", "utf-8", 204, "No Content", emptyMap(), ByteArrayInputStream(ByteArray(0)))
                         }
                         return null
@@ -473,6 +471,7 @@ internal object InlineTurnstileHelper {
         host.endsWith(".anime.nexus") ||
         host == "challenges.cloudflare.com" ||
         host.endsWith(".cloudflare.com") ||
+        host.endsWith(".cloudflareinsights.com") ||
         host == "cdn.nexus" ||
         host.endsWith(".cdn.nexus")
 
