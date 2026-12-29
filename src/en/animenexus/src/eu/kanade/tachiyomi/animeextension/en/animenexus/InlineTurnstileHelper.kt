@@ -204,6 +204,13 @@ internal object InlineTurnstileHelper {
                 }
 
                 if (mainFrameChallenge.get()) {
+                    val elapsed = System.currentTimeMillis() - startedAt
+                    if (!showing.get() && elapsed >= AUTO_PASS_GRACE_MS) {
+                        val boxW = (pageWidth * 0.9f).toInt().coerceAtMost((420 * metrics.density).toInt())
+                        val boxH = (320 * metrics.density).toInt().coerceAtMost((pageHeight * 0.8f).toInt())
+                        Log.d(TAG, "mainFrameChallenge visible fallback rect=(0,0,$boxW,$boxH)")
+                        showOverlay(Rect(0, 0, boxW, boxH))
+                    }
                     mainHandler.postDelayed(this, POLL_INTERVAL_MS)
                     return
                 }

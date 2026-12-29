@@ -551,8 +551,14 @@ abstract class AnimeNexus :
         )
         if (!sessionReady) {
             // Clear any Cloudflare "Just a moment..." challenge first using the app's
-            // isolated-world CloudflareInterceptor so InlineTurnstileHelper loads the real watch page.
-            runCatching { client.newCall(GET(watchUrl, headers)).execute().close() }
+            // isolated-world CloudflareInterceptor with proper HTML navigation headers.
+            val htmlHeaders = headers.newBuilder()
+                .removeAll("Origin")
+                .removeAll("Referer")
+                .set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .build()
+            runCatching { client.newCall(GET(watchUrl, htmlHeaders)).execute().close() }
+                .onFailure { e -> android.util.Log.w("AnimeNexusStream", "CF pre-clear failed: ${e.message}") }
 
             verification = InlineTurnstileHelper.solve(
                 watchUrl = watchUrl,
