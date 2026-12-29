@@ -11,6 +11,7 @@ import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.View
@@ -52,6 +53,7 @@ internal object InlineTurnstileHelper {
         val fingerprint: String? = null,
     )
 
+    private const val TAG = "AnimeNexusTurnstile"
     private const val AUTO_PASS_GRACE_MS = 3_500L
     private const val NO_WIDGET_TIMEOUT_MS = 25_000L
     private const val INTERACTIVE_TIMEOUT_MS = 180_000L
@@ -87,6 +89,7 @@ internal object InlineTurnstileHelper {
         val pageHeight = metrics.heightPixels.coerceAtLeast(1)
 
         fun finish(success: Boolean) {
+            Log.d(TAG, "finish(success=$success, hasToken=${!capturedToken.get().isNullOrBlank()}, showing=${showing.get()})")
             if (success) {
                 syncCookies(watchUrl, targetUrl.host, cookieJar)
                 solved.set(true)
@@ -146,8 +149,14 @@ internal object InlineTurnstileHelper {
 
         fun showOverlay(crop: Rect) {
             val wv = webView ?: return
-            val activity = findResumedActivity() ?: return
-            if (activity.isFinishing || activity.isDestroyed) return
+            val activity = findResumedActivity() ?: run {
+                Log.w(TAG, "showOverlay: no resumed activity")
+                return
+            }
+            if (activity.isFinishing || activity.isDestroyed) {
+                Log.w(TAG, "showOverlay: activity finishing/destroyed")
+                return
+            }
 
             currentCrop = crop
             val existing = dialog
@@ -157,6 +166,7 @@ internal object InlineTurnstileHelper {
             }
 
             showing.set(true)
+            Log.d(TAG, "showOverlay: showing dialog on ${activity.javaClass.simpleName} crop=$crop")
             val d = Dialog(activity).apply {
                 setCancelable(true)
                 setCanceledOnTouchOutside(true)
@@ -170,7 +180,10 @@ internal object InlineTurnstileHelper {
             }
             dialog = d
             placeWebViewInDialog(d, wv, crop)
-            runCatching { d.show() }.onFailure { finish(false) }
+            runCatching { d.show() }.onFailure {
+                Log.e(TAG, "showOverlay failed", it)
+                finish(false)
+            }
         }
 
         val pollRunnable = object : Runnable {
@@ -194,7 +207,10 @@ internal object InlineTurnstileHelper {
                     val rect = parseRect(raw)
                     if (rect != null) {
                         val now = System.currentTimeMillis()
-                        if (widgetFoundAt[0] == 0L) widgetFoundAt[0] = now
+                        if (widgetFoundAt[0] == 0L) {
+                            widgetFoundAt[0] = now
+                            Log.d(TAG, "widget found rect=$rect")
+                        }
                         val shouldShow = now - widgetFoundAt[0] >= AUTO_PASS_GRACE_MS
                         if (shouldShow && (!showing.get() || rect != currentCrop)) {
                             showOverlay(rect)
@@ -235,6 +251,7 @@ internal object InlineTurnstileHelper {
                         @Suppress("unused")
                         @JavascriptInterface
                         fun onToken(token: String, fingerprint: String?) {
+                            Log.d(TAG, "onToken(len=${token.length}, fpLen=${fingerprint?.length ?: 0})")
                             if (token.isNotBlank()) {
                                 capturedToken.set(token)
                             }
@@ -274,9 +291,20 @@ internal object InlineTurnstileHelper {
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
+                        Log.d(TAG, "onPageFinished url=$url title=${view?.title}")
                         view?.evaluateJavascript(HOOK_SCRIPT, null)
                         if (checkCompletion()) {
                             finish(true)
+                        }
+                    }
+
+                    override fun onReceivedHttpError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        errorResponse: WebResourceResponse?,
+                    ) {
+                        if (request?.isForMainFrame == true) {
+                            Log.w(TAG, "main frame HTTP ${errorResponse?.statusCode} url=${request.url}")
                         }
                     }
 
