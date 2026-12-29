@@ -56,6 +56,7 @@ internal object InlineTurnstileHelper {
     )
 
     private const val TAG = "AnimeNexusTurnstile"
+    private val SOCKET_COOKIE_NAMES = setOf("cf_clearance", "anime_nexus_session", "application_viewable", "sid", "nx-anonymous-viewer")
     private const val AUTO_PASS_GRACE_MS = 3_500L
     private const val NO_WIDGET_TIMEOUT_MS = 25_000L
     private const val INTERACTIVE_TIMEOUT_MS = 180_000L
@@ -82,6 +83,7 @@ internal object InlineTurnstileHelper {
         val capturedAttestation = AtomicReference<String?>(null)
         val capturedUserAgent = AtomicReference<String?>(null)
         val mainFrameChallenge = AtomicBoolean(false)
+        var cfReloadCount = 0
         val widgetFoundAt = arrayOf(0L)
         val startedAt = System.currentTimeMillis()
 
@@ -329,7 +331,15 @@ internal object InlineTurnstileHelper {
                         val isCfPage = title.contains("Just a moment", ignoreCase = true)
                         mainFrameChallenge.set(isCfPage)
                         Log.d(TAG, "onPageFinished url=$url title=$title cf=$isCfPage")
-                        if (!isCfPage) {
+                        if (isCfPage) {
+                            cfReloadCount++
+                            if (cfReloadCount == 3) {
+                                Log.w(TAG, "Clearing stale cookies after 3 Cloudflare challenge reloads")
+                                CookieManager.getInstance().removeAllCookies(null)
+                                CookieManager.getInstance().flush()
+                            }
+                        } else {
+                            cfReloadCount = 0
                             view?.evaluateJavascript(HOOK_SCRIPT, null)
                         }
                         if (checkCompletion()) {
@@ -412,21 +422,34 @@ internal object InlineTurnstileHelper {
     private fun syncCookies(watchUrl: String, host: String, cookieJar: CookieJar) {
         val cm = CookieManager.getInstance()
         cm.flush()
-        val rawCookies = listOf(watchUrl, "https://$host/", "https://api.$host/", "https://prd-socket.$host/")
+        // Deduplicate by cookie name so rotated/overlapping cookies never trigger HTTP 431 on uWebSockets.
+        val byName = LinkedHashMap<String, String>()
+        listOf(watchUrl, "https://$host/", "https://api.$host/", "https://prd-socket.$host/")
             .mapNotNull { cm.getCookie(it) }
             .flatMap { it.split(';') }
             .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .distinct()
-        if (rawCookies.isEmpty()) return
-        val urls = listOfNotNull(
+            .filter { '=' in it }
+            .forEach { pair ->
+                val name = pair.substringBefore('=').trim()
+                if (name.isNotEmpty()) byName[name] = pair
+            }
+        if (byName.isEmpty()) return
+        val allPairs = byName.values.toList()
+        val socketPairs = byName.filterKeys { it in SOCKET_COOKIE_NAMES }.values.toList()
+
+        listOfNotNull(
             watchUrl.toHttpUrlOrNull(),
             "https://$host/".toHttpUrlOrNull(),
             "https://api.$host/".toHttpUrlOrNull(),
-            "https://prd-socket.$host/".toHttpUrlOrNull(),
-        )
-        urls.forEach { target ->
-            val parsed = rawCookies.mapNotNull { Cookie.parse(target, it) }
+        ).forEach { target ->
+            val parsed = allPairs.mapNotNull { Cookie.parse(target, it) }
+            if (parsed.isNotEmpty()) {
+                runCatching { cookieJar.saveFromResponse(target, parsed) }
+            }
+        }
+        "https://prd-socket.$host/".toHttpUrlOrNull()?.let { target ->
+            val parsed = (if (socketPairs.isNotEmpty()) socketPairs else allPairs)
+                .mapNotNull { Cookie.parse(target, it) }
             if (parsed.isNotEmpty()) {
                 runCatching { cookieJar.saveFromResponse(target, parsed) }
             }

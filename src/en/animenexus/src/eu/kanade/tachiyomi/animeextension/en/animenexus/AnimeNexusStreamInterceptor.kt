@@ -379,7 +379,6 @@ internal class AnimeNexusStreamInterceptor(
             val req = Request.Builder()
                 .url(wsUrl)
                 .header("Origin", origin)
-                .header("Referer", referer)
                 .apply {
                     if (!userAgent.isNullOrBlank()) header("User-Agent", userAgent)
                 }
