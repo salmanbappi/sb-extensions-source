@@ -84,7 +84,8 @@ internal class AnimeNexusStreamInterceptor(
             val obj = runCatching { json.parseToJsonElement(attestationJson).jsonObject }.getOrNull()
             refId = obj?.get("refId")?.jsonPrimitive?.content
                 ?: obj?.get("ref")?.jsonPrimitive?.content
-            proofSecret = obj?.get("proofKey")?.jsonPrimitive?.content
+            proofSecret = obj?.get("wireSecret")?.jsonPrimitive?.content
+                ?: obj?.get("proofKey")?.jsonPrimitive?.content
                 ?: obj?.get("wireProofKey")?.jsonPrimitive?.content
                 ?: obj?.get("secret")?.jsonPrimitive?.content
                 ?: obj?.get("key")?.jsonPrimitive?.content
@@ -126,7 +127,8 @@ internal class AnimeNexusStreamInterceptor(
                     ?: return@use false
                 refId = obj["refId"]?.jsonPrimitive?.content
                     ?: obj["ref"]?.jsonPrimitive?.content
-                proofSecret = obj["proofKey"]?.jsonPrimitive?.content
+                proofSecret = obj["wireSecret"]?.jsonPrimitive?.content
+                    ?: obj["proofKey"]?.jsonPrimitive?.content
                     ?: obj["wireProofKey"]?.jsonPrimitive?.content
                     ?: obj["secret"]?.jsonPrimitive?.content
                     ?: obj["key"]?.jsonPrimitive?.content
@@ -293,7 +295,7 @@ internal class AnimeNexusStreamInterceptor(
 
     companion object {
         private const val TAG = "AnimeNexusStream"
-        private const val SOCKET_BASE = "wss://prd-socket.anime.nexus/api/socket/"
+        private const val SOCKET_BASE = "https://prd-socket.anime.nexus/api/socket/"
         private val JSON_MEDIA_TYPE = "application/json".toMediaType()
         private val TEXT_MEDIA_TYPE = "text/plain".toMediaType()
         private val VIDEO_ID_REGEX = Regex("""/api/anime/video/([^/]+)/stream/""")
