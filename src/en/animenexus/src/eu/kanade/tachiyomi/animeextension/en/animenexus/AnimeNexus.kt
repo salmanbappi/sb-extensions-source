@@ -49,6 +49,14 @@ abstract class AnimeNexus :
         PlaylistUtils(client, headers)
     }
 
+    // Stream API returns 403 when the inline Turnstile widget on anime.nexus hasn't been solved yet.
+    // Skip the app's CloudflareInterceptor on this call so it doesn't stall 30s loading the JSON API URL.
+    private val streamClient by lazy {
+        client.newBuilder().apply {
+            interceptors().removeAll { it.javaClass.simpleName == "CloudflareInterceptor" }
+        }.build()
+    }
+
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .add("Origin", baseUrl)
         .add("Referer", "$baseUrl/")
@@ -467,7 +475,24 @@ abstract class AnimeNexus :
             .addQueryParameter("recaps", "true")
             .build()
 
-        val response = client.newCall(GET(url, headers)).execute()
+        var response = streamClient.newCall(GET(url, headers)).execute()
+        if (response.code == 403 || response.code == 503) {
+            response.close()
+            val watchUrl = if (watchPath.startsWith("http://") || watchPath.startsWith("https://")) {
+                watchPath
+            } else {
+                "$baseUrl/${watchPath.trimStart('/')}"
+            }
+            val cleared = InlineTurnstileHelper.solve(
+                watchUrl = watchUrl,
+                cookieJar = client.cookieJar,
+                userAgent = headers["User-Agent"],
+            )
+            if (!cleared) {
+                throw Exception("Verification required. Open this episode in WebView to complete the challenge, then retry.")
+            }
+            response = streamClient.newCall(GET(url, headers)).execute()
+        }
         val streamDto = response.use { res ->
             if (res.code == 403) {
                 throw Exception("Verification required. Open this episode in WebView to complete the challenge, then retry.")
