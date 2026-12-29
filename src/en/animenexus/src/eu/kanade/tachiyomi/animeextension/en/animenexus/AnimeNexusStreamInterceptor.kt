@@ -409,6 +409,10 @@ internal class AnimeNexusStreamInterceptor(
             val req = Request.Builder()
                 .url(wsUrl)
                 .header("Origin", origin)
+                .header("Sec-Fetch-Site", "same-site")
+                .header("Sec-Fetch-Mode", "websocket")
+                .header("Sec-Fetch-Dest", "empty")
+                .header("Accept-Language", "en-US,en;q=0.9")
                 .apply {
                     if (!userAgent.isNullOrBlank()) header("User-Agent", userAgent)
                     if (cookieHeader.isNotBlank()) header("Cookie", cookieHeader)
