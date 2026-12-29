@@ -672,11 +672,14 @@ abstract class AnimeNexus :
         val seen = mutableSetOf<String>()
 
         if (audioTracks.isNotEmpty()) {
-            audioTracks.forEach { audio ->
-                uniqueVariants.forEach { variant ->
+            uniqueVariants.forEach { variant ->
+                val matchingAudio = audioTracks
+                    .filter { variant.audioGroupId.isNullOrBlank() || it.groupId == variant.audioGroupId }
+                    .ifEmpty { audioTracks }
+                    .distinctBy { it.label }
+                matchingAudio.forEach { audio ->
                     val title = "${audio.label} - ${variant.label}"
-                    val dedupeKey = "$title|${variant.url}|${audio.url}"
-                    if (seen.add(dedupeKey)) {
+                    if (seen.add(title)) {
                         videos.add(
                             Video(
                                 videoUrl = variant.url,
