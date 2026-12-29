@@ -48,7 +48,7 @@ abstract class AnimeNexus :
     }
 
     private val playlistUtils by lazy {
-        PlaylistUtils(client, headers)
+        PlaylistUtils(streamClient, headers)
     }
 
     // Stream API returns 403 when the inline Turnstile widget on anime.nexus hasn't been solved yet.
