@@ -31,16 +31,26 @@ import uy.kohesive.injekt.api.get
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Loads the actual `anime.nexus` watch page (where the inline Turnstile widget lives),
  * waits briefly for auto-pass, and otherwise crops and displays the widget in a dimmed
  * dialog on the foreground Activity (following Keiyoushi's `TurnstileHelper` pattern).
+ *
+ * Also captures the Turnstile token and `current_fingerprint` from `sessionStorage` so
+ * [AnimeNexusStreamInterceptor] can authenticate with `prd-socket.anime.nexus/video`.
  */
 internal object InlineTurnstileHelper {
 
+    data class VerificationResult(
+        val cleared: Boolean,
+        val turnstileToken: String? = null,
+        val fingerprint: String? = null,
+    )
+
     private const val AUTO_PASS_GRACE_MS = 3_500L
-    private const val NO_WIDGET_TIMEOUT_MS = 20_000L
+    private const val NO_WIDGET_TIMEOUT_MS = 25_000L
     private const val INTERACTIVE_TIMEOUT_MS = 180_000L
     private const val POLL_INTERVAL_MS = 300L
 
@@ -51,14 +61,17 @@ internal object InlineTurnstileHelper {
         watchUrl: String,
         cookieJar: CookieJar,
         userAgent: String?,
-    ): Boolean {
+        requireTurnstileToken: Boolean = false,
+    ): VerificationResult {
         val app = Injekt.get<Application>()
-        val targetUrl = watchUrl.toHttpUrlOrNull() ?: return false
+        val targetUrl = watchUrl.toHttpUrlOrNull() ?: return VerificationResult(false)
         val previousClearance = readClearance(watchUrl, targetUrl.host)
 
         val latch = CountDownLatch(1)
         val solved = AtomicBoolean(false)
         val showing = AtomicBoolean(false)
+        val capturedToken = AtomicReference<String?>(null)
+        val capturedFingerprint = AtomicReference<String?>(null)
         val widgetFoundAt = arrayOf(0L)
         val startedAt = System.currentTimeMillis()
 
@@ -71,15 +84,28 @@ internal object InlineTurnstileHelper {
         val pageHeight = metrics.heightPixels.coerceAtLeast(1)
 
         fun finish(success: Boolean) {
-            if (success) solved.set(true)
+            if (success) {
+                syncCookies(watchUrl, targetUrl.host, cookieJar)
+                solved.set(true)
+            }
             latch.countDown()
         }
 
-        fun checkCookiesAndSync(): Boolean {
+        fun hasClearanceUpdate(): Boolean {
             val current = readClearance(watchUrl, targetUrl.host)
-            if (current.isNullOrBlank() || current == previousClearance) return false
-            syncCookies(watchUrl, targetUrl.host, cookieJar)
-            return true
+            if (current.isNullOrBlank()) return false
+            return current != previousClearance || !capturedToken.get().isNullOrBlank()
+        }
+
+        fun checkCompletion(): Boolean {
+            val hasToken = !capturedToken.get().isNullOrBlank()
+            val hasClearance = hasClearanceUpdate()
+            val ready = if (requireTurnstileToken) hasToken else (hasClearance || hasToken)
+            if (ready) {
+                syncCookies(watchUrl, targetUrl.host, cookieJar)
+                return true
+            }
+            return false
         }
 
         fun dismissDialog() {
@@ -148,7 +174,7 @@ internal object InlineTurnstileHelper {
             override fun run() {
                 if (latch.count == 0L) return
 
-                if (checkCookiesAndSync()) {
+                if (checkCompletion()) {
                     finish(true)
                     return
                 }
@@ -205,9 +231,23 @@ internal object InlineTurnstileHelper {
                     object {
                         @Suppress("unused")
                         @JavascriptInterface
-                        fun onCleared() {
+                        fun onToken(token: String, fingerprint: String?) {
+                            if (token.isNotBlank()) {
+                                capturedToken.set(token)
+                            }
+                            if (!fingerprint.isNullOrBlank()) {
+                                capturedFingerprint.set(fingerprint)
+                            }
                             mainHandler.post {
-                                if (checkCookiesAndSync()) finish(true)
+                                if (checkCompletion()) finish(true)
+                            }
+                        }
+
+                        @Suppress("unused")
+                        @JavascriptInterface
+                        fun onFingerprint(fingerprint: String) {
+                            if (fingerprint.isNotBlank()) {
+                                capturedFingerprint.set(fingerprint)
                             }
                         }
                     },
@@ -215,8 +255,13 @@ internal object InlineTurnstileHelper {
                 )
 
                 webViewClient = object : WebViewClient() {
+                    override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                        view?.evaluateJavascript(HOOK_SCRIPT, null)
+                    }
+
                     override fun onPageFinished(view: WebView?, url: String?) {
-                        if (checkCookiesAndSync()) {
+                        view?.evaluateJavascript(HOOK_SCRIPT, null)
+                        if (checkCompletion()) {
                             finish(true)
                         }
                     }
@@ -255,7 +300,11 @@ internal object InlineTurnstileHelper {
         }
         destroyLatch.await(2, TimeUnit.SECONDS)
 
-        return solved.get()
+        return VerificationResult(
+            cleared = solved.get(),
+            turnstileToken = capturedToken.get(),
+            fingerprint = capturedFingerprint.get(),
+        )
     }
 
     private fun readClearance(watchUrl: String, host: String): String? {
@@ -329,12 +378,43 @@ internal object InlineTurnstileHelper {
         }
     }.getOrNull()?.takeIf { !it.isFinishing && !it.isDestroyed }
 
+    private val HOOK_SCRIPT = """
+        (function() {
+            if (window.__anxHooked) return;
+            window.__anxHooked = true;
+            var origFetch = window.fetch;
+            window.fetch = function(input, init) {
+                try {
+                    var url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+                    if (url.indexOf('/api/auth/ws-token') !== -1 && init && typeof init.body === 'string') {
+                        var body = JSON.parse(init.body);
+                        if (body.fingerprint) {
+                            try { AnimeNexusTurnstile.onFingerprint(body.fingerprint); } catch (e) {}
+                        }
+                        if (body.turnstileToken) {
+                            try { AnimeNexusTurnstile.onToken(body.turnstileToken, body.fingerprint || ''); } catch (e) {}
+                        }
+                    }
+                } catch (e) {}
+                return origFetch.apply(this, arguments);
+            };
+        })();
+    """.trimIndent()
+
     private val WIDGET_RECT_SCRIPT = """
         (function() {
-            if (document.cookie && document.cookie.indexOf('cf_clearance=') !== -1) {
-                try { AnimeNexusTurnstile.onCleared(); } catch (e) {}
+            try {
+                var fp = sessionStorage.getItem('current_fingerprint');
+                if (fp) AnimeNexusTurnstile.onFingerprint(fp);
+            } catch (e) {}
+            var inp = document.querySelector('input[name="cf-turnstile-response"]');
+            if (inp && inp.value) {
+                try {
+                    AnimeNexusTurnstile.onToken(inp.value, sessionStorage.getItem('current_fingerprint') || '');
+                } catch (e) {}
             }
-            var el = document.querySelector('input[name="cf-turnstile-response"]')?.parentElement
+            var el = (inp && inp.parentElement)
+                || document.querySelector('.turnstile-container')
                 || document.querySelector('iframe[src*="challenges.cloudflare.com"]');
             if (!el) return null;
             el.scrollIntoView({ block: 'center', inline: 'center' });

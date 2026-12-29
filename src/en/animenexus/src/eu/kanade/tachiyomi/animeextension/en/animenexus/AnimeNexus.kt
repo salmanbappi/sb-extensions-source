@@ -10,13 +10,13 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.episodemetadatafetcher.EpisodeMetadataFetcher
-import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.annotation.Source
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.source.stream.StreamInterceptor
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSwitchPreference
 import keiyoushi.utils.getPreferencesLazy
@@ -47,9 +47,17 @@ abstract class AnimeNexus :
         EpisodeMetadataFetcher(client, json)
     }
 
-    private val playlistUtils by lazy {
-        PlaylistUtils(streamClient, headers)
+    private val streamInterceptor by lazy {
+        AnimeNexusStreamInterceptor(
+            baseUrl = baseUrl,
+            json = json,
+            cookieJar = client.cookieJar,
+            baseHeaders = { headers },
+        )
     }
+
+    override val streamInterceptors: List<StreamInterceptor>
+        get() = listOf(streamInterceptor)
 
     // Stream API returns 403 when the inline Turnstile widget on anime.nexus hasn't been solved yet.
     // Use a fresh client sharing cookies so the app's (possibly R8-obfuscated) CloudflareInterceptor
@@ -488,15 +496,17 @@ abstract class AnimeNexus :
             "$baseUrl/${watchPath.trimStart('/')}"
         }
 
+        var verification = InlineTurnstileHelper.VerificationResult(cleared = false)
         var response = streamClient.newCall(GET(url, headers)).execute()
         if (response.code == 403 || response.code == 503) {
             response.close()
-            val cleared = InlineTurnstileHelper.solve(
+            verification = InlineTurnstileHelper.solve(
                 watchUrl = watchUrl,
                 cookieJar = client.cookieJar,
                 userAgent = headers["User-Agent"],
+                requireTurnstileToken = true,
             )
-            if (!cleared) {
+            if (!verification.cleared) {
                 throw Exception("Verification required. Open this episode in WebView to complete the challenge, then retry.")
             }
             response = streamClient.newCall(GET(url, headers)).execute()
@@ -528,51 +538,52 @@ abstract class AnimeNexus :
             if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "$baseUrl$raw"
         }
 
-        // PlaylistUtils.extractFromHls uses execute().bodyString(), which never throws on HTTP 403/503.
-        // Probe the manifest directly so a challenge response triggers the inline Turnstile solver.
-        val hlsHeaders = playlistUtils.generateMasterHeaders(headers, "$baseUrl/")
-        var hlsResponse = streamClient.newCall(GET(hlsUrl, hlsHeaders)).execute()
-        if (hlsResponse.code == 403 || hlsResponse.code == 503) {
-            hlsResponse.close()
-            val cleared = InlineTurnstileHelper.solve(
+        val videoId = VIDEO_ID_REGEX.find(hlsUrl)?.groupValues?.get(1)
+            ?: throw Exception("Could not extract video ID from stream URL.")
+
+        var sessionReady = streamInterceptor.ensureSession(
+            videoId = videoId,
+            hlsUrl = hlsUrl,
+            watchUrl = watchUrl,
+            userAgent = headers["User-Agent"],
+            turnstileToken = verification.turnstileToken,
+            fingerprint = verification.fingerprint,
+        )
+        if (!sessionReady) {
+            verification = InlineTurnstileHelper.solve(
                 watchUrl = watchUrl,
                 cookieJar = client.cookieJar,
                 userAgent = headers["User-Agent"],
+                requireTurnstileToken = true,
             )
-            if (!cleared) {
-                throw Exception("Verification required for stream. Open this episode in WebView to complete the challenge, then retry.")
+            if (!verification.cleared) {
+                throw Exception("Verification required for stream. Complete the Turnstile check and retry.")
             }
-            hlsResponse = streamClient.newCall(GET(hlsUrl, hlsHeaders)).execute()
+            sessionReady = streamInterceptor.ensureSession(
+                videoId = videoId,
+                hlsUrl = hlsUrl,
+                watchUrl = watchUrl,
+                userAgent = headers["User-Agent"],
+                turnstileToken = verification.turnstileToken,
+                fingerprint = verification.fingerprint,
+            )
         }
-        hlsResponse.use { res ->
-            if (!res.isSuccessful) {
-                throw Exception("Failed to load stream manifest (HTTP ${res.code}).")
-            }
+        if (!sessionReady) {
+            throw Exception("Failed to authenticate stream session with AnimeNexus.")
         }
 
-        val videos = playlistUtils.extractFromHls(
-            playlistUrl = hlsUrl,
-            referer = "$baseUrl/",
-            subtitleList = subtitleTracks,
-            videoNameGen = { quality -> "AnimeNexus - $quality" },
+        val streamHeaders = headersBuilder()
+            .set("Referer", "$baseUrl/")
+            .set("Origin", baseUrl)
+            .build()
+        return listOf(
+            Video(
+                videoUrl = hlsUrl,
+                videoTitle = "AnimeNexus - Auto",
+                headers = streamHeaders,
+                subtitleTracks = subtitleTracks,
+            ),
         )
-
-        return if (videos.isEmpty()) {
-            val streamHeaders = headersBuilder()
-                .set("Referer", "$baseUrl/")
-                .set("Origin", baseUrl)
-                .build()
-            listOf(
-                Video(
-                    videoUrl = hlsUrl,
-                    videoTitle = "AnimeNexus - Auto",
-                    headers = streamHeaders,
-                    subtitleTracks = subtitleTracks,
-                ),
-            )
-        } else {
-            videos
-        }
     }
 
     override fun List<Video>.sortVideos(): List<Video> {
@@ -630,6 +641,8 @@ abstract class AnimeNexus :
     }
 
     companion object {
+        private val VIDEO_ID_REGEX = Regex("""/api/anime/video/([^/]+)/stream/""")
+
         private const val PAGE_SIZE = 20
         private const val EPISODES_PER_PAGE = 50
         private const val MAX_EPISODE_PAGES = 40

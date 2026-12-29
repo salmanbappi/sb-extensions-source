@@ -1,0 +1,525 @@
+package eu.kanade.tachiyomi.animeextension.en.animenexus
+
+import android.util.Log
+import keiyoushi.source.stream.StreamInterceptor
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.CookieJar
+import okhttp3.Headers
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+
+/**
+ * In-process [StreamInterceptor] for `anime.nexus` HLS streams.
+ *
+ * Uses `AniSource`'s built-in [keiyoushi.source.stream.StreamProxy] (no standalone loopback server)
+ * to authenticate with `prd-socket.anime.nexus/video` over Socket.IO v4, fetch short-lived tokens
+ * for the master playlist, variant manifests, init segments, and `.m4s` media segments, and attach
+ * the required `X-Challenge` / `X-Encrypted-Secret` / `X-Video-UUID` / `X-Session-ID` headers.
+ */
+internal class AnimeNexusStreamInterceptor(
+    private val baseUrl: String,
+    private val json: Json,
+    private val cookieJar: CookieJar,
+    private val baseHeaders: () -> Headers,
+) : StreamInterceptor {
+
+    private val upstreamClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .cookieJar(cookieJar)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    private val sessions = ConcurrentHashMap<String, SocketSession>()
+
+    @Volatile
+    private var activeVideoId: String? = null
+
+    fun ensureSession(
+        videoId: String,
+        hlsUrl: String,
+        watchUrl: String,
+        userAgent: String?,
+        turnstileToken: String? = null,
+        fingerprint: String? = null,
+    ): Boolean {
+        activeVideoId = videoId
+        val existing = sessions[videoId]
+        if (existing != null && existing.isReady()) {
+            return true
+        }
+
+        val fp = fingerprint?.takeIf { it.isNotBlank() }
+            ?: existing?.fingerprint
+            ?: generateFingerprint()
+
+        val wsTokenBody = buildString {
+            append("""{"videoId":""")
+            append(quoteJson(videoId))
+            append(""","fingerprint":""")
+            append(quoteJson(fp))
+            append(""","purpose":"init"""")
+            if (!turnstileToken.isNullOrBlank()) {
+                append(""","turnstileToken":""")
+                append(quoteJson(turnstileToken))
+            }
+            append('}')
+        }
+
+        val req = Request.Builder()
+            .url("$baseUrl/api/auth/ws-token")
+            .headers(
+                baseHeaders().newBuilder()
+                    .set("Origin", baseUrl)
+                    .set("Referer", watchUrl)
+                    .set("Content-Type", "application/json")
+                    .build(),
+            )
+            .post(wsTokenBody.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        var refId: String? = null
+        var proofSecret: String? = null
+
+        val attOk = upstreamClient.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) {
+                Log.w(TAG, "ws-token failed HTTP ${res.code}")
+                return@use false
+            }
+            val obj = runCatching { json.parseToJsonElement(res.body.string()).jsonObject }.getOrNull()
+                ?: return@use false
+            refId = obj["refId"]?.jsonPrimitive?.content
+                ?: obj["ref"]?.jsonPrimitive?.content
+            proofSecret = obj["proofKey"]?.jsonPrimitive?.content
+                ?: obj["wireProofKey"]?.jsonPrimitive?.content
+                ?: obj["secret"]?.jsonPrimitive?.content
+                ?: obj["key"]?.jsonPrimitive?.content
+            !refId.isNullOrBlank()
+        }
+
+        if (!attOk) return false
+
+        existing?.close()
+        val session = SocketSession(
+            client = upstreamClient,
+            json = json,
+            origin = baseUrl,
+            referer = watchUrl,
+            userAgent = userAgent,
+            videoId = videoId,
+            m3u8Url = hlsUrl,
+            fingerprint = fp,
+            refId = refId,
+            proofSecret = proofSecret,
+        )
+        if (!session.connectAndAuth()) {
+            session.close()
+            return false
+        }
+        sessions[videoId] = session
+        return true
+    }
+
+    fun clearSession(videoId: String) {
+        sessions.remove(videoId)?.close()
+    }
+
+    override fun handles(url: HttpUrl): Boolean {
+        val host = url.host
+        val path = url.encodedPath
+        if (host == "api.anime.nexus" && path.contains("/api/anime/video/") && path.endsWith("/stream/video.m3u8")) {
+            return true
+        }
+        return host.endsWith(".cdn.nexus") && path.contains("/anime/streams/")
+    }
+
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        val url = request.url
+        val path = url.encodedPath
+
+        val isMaster = url.host == "api.anime.nexus" && path.endsWith("/stream/video.m3u8")
+        val videoId = if (isMaster) {
+            VIDEO_ID_REGEX.find(path)?.groupValues?.get(1) ?: activeVideoId
+        } else {
+            activeVideoId
+        }
+
+        val session = videoId?.let { sessions[it] }
+        if (session == null || !session.isReady()) {
+            return errorResponse(request, 403, "AnimeNexus stream session not authenticated")
+        }
+
+        return try {
+            val signedRequest = if (isMaster) {
+                buildMasterRequest(request, session)
+            } else {
+                val segMatch = SEGMENT_REGEX.find(path)
+                if (segMatch != null) {
+                    val variant = segMatch.groupValues[1]
+                    val segIdx = segMatch.groupValues[2].toIntOrNull() ?: 0
+                    val track = segMatch.groupValues[3]
+                    buildSegmentRequest(request, session, variant, segIdx, track)
+                } else {
+                    buildManifestRequest(request, session)
+                }
+            }
+            upstreamClient.newCall(signedRequest).execute()
+        } catch (e: SocketTimeoutException) {
+            errorResponse(request, 503, e.message ?: "Stream token timeout")
+        } catch (e: Exception) {
+            Log.e(TAG, "Stream proxy failed for $url", e)
+            errorResponse(request, 502, e.message ?: "Stream proxy error")
+        }
+    }
+
+    private fun buildMasterRequest(request: Request, session: SocketSession): Request {
+        val token = session.requestMasterToken()
+            ?: throw IOException("Failed to acquire master manifest token")
+        val signedUrl = request.url.newBuilder()
+            .setQueryParameter("token", token)
+            .setQueryParameter("requestType", "master")
+            .setQueryParameter("sessionId", session.sessionId)
+            .build()
+
+        val headers = baseHeaders().newBuilder()
+            .set("Accept", "*/*")
+            .set("Origin", baseUrl)
+            .set("Referer", "$baseUrl/")
+            .set("X-Challenge", session.challenge)
+            .set("X-Encrypted-Secret", session.encryptedSecret)
+            .set("X-Session-ID", session.sessionId)
+            .set("X-Fingerprint", session.fingerprint)
+            .build()
+
+        return request.newBuilder().url(signedUrl).headers(headers).build()
+    }
+
+    private fun buildManifestRequest(request: Request, session: SocketSession): Request {
+        val pathname = request.url.encodedPath
+        val token = session.requestManifestToken(pathname)
+            ?: throw IOException("Failed to acquire variant manifest token")
+        val signedUrl = request.url.newBuilder()
+            .setQueryParameter("token", token)
+            .setQueryParameter("requestType", "manifest")
+            .setQueryParameter("sessionId", session.sessionId)
+            .build()
+
+        val headers = commonCdnHeaders(session)
+        return request.newBuilder().url(signedUrl).headers(headers).build()
+    }
+
+    private fun buildSegmentRequest(
+        request: Request,
+        session: SocketSession,
+        variant: String,
+        segIdx: Int,
+        track: String,
+    ): Request {
+        val pathname = request.url.encodedPath
+        val token = session.requestSegmentToken(variant, segIdx, track, pathname)
+            ?: throw IOException("Failed to acquire segment token")
+        val signedUrl = request.url.newBuilder()
+            .setQueryParameter("token", token)
+            .setQueryParameter("requestType", "segment")
+            .setQueryParameter("sessionId", session.sessionId)
+            .setQueryParameter("segmentPath", pathname)
+            .build()
+
+        val headers = commonCdnHeaders(session)
+        return request.newBuilder().url(signedUrl).headers(headers).build()
+    }
+
+    private fun commonCdnHeaders(session: SocketSession): Headers = baseHeaders().newBuilder()
+        .set("Accept", "*/*")
+        .set("Origin", baseUrl)
+        .set("Referer", "$baseUrl/")
+        .set("X-Video-UUID", session.videoId)
+        .set("X-Client-Fingerprint", session.fingerprint)
+        .set("X-Fingerprint", session.fingerprint)
+        .set("X-Session-ID", session.sessionId)
+        .build()
+
+    private fun errorResponse(request: Request, code: Int, message: String): Response = Response.Builder()
+        .request(request)
+        .protocol(Protocol.HTTP_1_1)
+        .code(code)
+        .message(message)
+        .body(message.toResponseBody(TEXT_MEDIA_TYPE))
+        .build()
+
+    private fun generateFingerprint(): String =
+        "fp_${UUID.randomUUID().toString().replace("-", "")}"
+
+    companion object {
+        private const val TAG = "AnimeNexusStream"
+        private const val SOCKET_BASE = "wss://prd-socket.anime.nexus/api/socket/"
+        private val JSON_MEDIA_TYPE = "application/json".toMediaType()
+        private val TEXT_MEDIA_TYPE = "text/plain".toMediaType()
+        private val VIDEO_ID_REGEX = Regex("""/api/anime/video/([^/]+)/stream/""")
+        private val SEGMENT_REGEX = Regex("""_(\d+)_(\d+)-(\d+)\.m4s$""")
+
+        private fun quoteJson(value: String): String = buildString {
+            append('"')
+            value.forEach { ch ->
+                when (ch) {
+                    '\\' -> append("\\\\")
+                    '"' -> append("\\\"")
+                    '\n' -> append("\\n")
+                    '\r' -> append("\\r")
+                    '\t' -> append("\\t")
+                    else -> append(ch)
+                }
+            }
+            append('"')
+        }
+
+        private fun hmacSha256Hex(key: String, message: String): String {
+            val mac = Mac.getInstance("HmacSHA256")
+            mac.init(SecretKeySpec(key.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+            return mac.doFinal(message.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+        }
+    }
+
+    private class SocketSession(
+        private val client: OkHttpClient,
+        private val json: Json,
+        private val origin: String,
+        private val referer: String,
+        private val userAgent: String?,
+        val videoId: String,
+        private val m3u8Url: String,
+        val fingerprint: String,
+        private val refId: String?,
+        private val proofSecret: String?,
+    ) {
+        private val ackCounter = AtomicInteger(1)
+        private val pendingAcks = ConcurrentHashMap<Int, CountDownLatch>()
+        private val ackResults = ConcurrentHashMap<Int, String>()
+        private val readyLatch = CountDownLatch(2) // connected + authenticated
+
+        @Volatile
+        private var ws: WebSocket? = null
+
+        @Volatile
+        private var connected = false
+
+        @Volatile
+        private var authFailed = false
+
+        @Volatile
+        var sessionId: String = ""
+            private set
+
+        @Volatile
+        var challenge: String = ""
+            private set
+
+        @Volatile
+        var encryptedSecret: String = ""
+            private set
+
+        @Volatile
+        private var lastMasterToken: String? = null
+
+        fun isReady(): Boolean =
+            connected && !authFailed && sessionId.isNotBlank() && challenge.isNotBlank() && encryptedSecret.isNotBlank()
+
+        fun connectAndAuth(): Boolean {
+            val wsUrl = SOCKET_BASE.toHttpUrl().newBuilder()
+                .addQueryParameter("videoId", videoId)
+                .addQueryParameter("fingerprint", fingerprint)
+                .addQueryParameter("m3u8Url", m3u8Url)
+                .addQueryParameter("EIO", "4")
+                .addQueryParameter("transport", "websocket")
+                .build()
+
+            val req = Request.Builder()
+                .url(wsUrl)
+                .header("Origin", origin)
+                .header("Referer", referer)
+                .apply {
+                    if (!userAgent.isNullOrBlank()) header("User-Agent", userAgent)
+                }
+                .build()
+
+            ws = client.newWebSocket(
+                req,
+                object : WebSocketListener() {
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        handleMessage(webSocket, text)
+                    }
+
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        connected = false
+                    }
+
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        Log.w(TAG, "Socket failure: ${t.message}")
+                        connected = false
+                        authFailed = true
+                        readyLatch.countDown()
+                        readyLatch.countDown()
+                        pendingAcks.values.forEach { it.countDown() }
+                    }
+                },
+            )
+
+            readyLatch.await(12, TimeUnit.SECONDS)
+            return isReady()
+        }
+
+        private fun handleMessage(webSocket: WebSocket, text: String) {
+            when {
+                text == "2" -> webSocket.send("3")
+
+                text.startsWith("0{") -> webSocket.send("40/video,")
+
+                text.startsWith("40/video,") -> {
+                    connected = true
+                    val authJson = buildString {
+                        append("""["auth",{"fingerprint":""")
+                        append(quoteJson(fingerprint))
+                        if (!refId.isNullOrBlank()) {
+                            append(""","ref":""")
+                            append(quoteJson(refId))
+                            if (!proofSecret.isNullOrBlank()) {
+                                val proof = hmacSha256Hex(proofSecret, refId)
+                                append(""","proof":""")
+                                append(quoteJson(proof))
+                            }
+                        }
+                        append("}]")
+                    }
+                    webSocket.send("42/video,$authJson")
+                }
+
+                text.startsWith("42/video,") -> {
+                    val payload = text.removePrefix("42/video,")
+                    when {
+                        payload.startsWith("""["connected",""") -> {
+                            extractJsonObject(payload)?.let { obj ->
+                                sessionId = obj["sessionId"]?.jsonPrimitive?.content.orEmpty()
+                            }
+                            readyLatch.countDown()
+                        }
+
+                        payload.startsWith("""["authenticated",""") -> {
+                            extractJsonObject(payload)?.let { obj ->
+                                challenge = obj["challenge"]?.jsonPrimitive?.content.orEmpty()
+                                encryptedSecret = obj["encryptedSecret"]?.jsonPrimitive?.content.orEmpty()
+                            }
+                            readyLatch.countDown()
+                        }
+
+                        payload.startsWith("""["authentication-error",""") -> {
+                            Log.w(TAG, "Socket authentication error: $payload")
+                            authFailed = true
+                            readyLatch.countDown()
+                            readyLatch.countDown()
+                        }
+                    }
+                }
+
+                text.startsWith("43/video,") -> {
+                    val rest = text.removePrefix("43/video,")
+                    val bracketIdx = rest.indexOf('[')
+                    if (bracketIdx > 0) {
+                        val ackId = rest.substring(0, bracketIdx).toIntOrNull() ?: return
+                        ackResults[ackId] = rest.substring(bracketIdx)
+                        pendingAcks.remove(ackId)?.countDown()
+                    }
+                }
+            }
+        }
+
+        private fun extractJsonObject(arrayStr: String): kotlinx.serialization.json.JsonObject? = runCatching {
+            val start = arrayStr.indexOf('{')
+            val end = arrayStr.lastIndexOf('}')
+            if (start == -1 || end <= start) return null
+            json.parseToJsonElement(arrayStr.substring(start, end + 1)).jsonObject
+        }.getOrNull()
+
+        fun requestMasterToken(): String? {
+            val body = buildString {
+                append("""{"requestType":"manifest"""")
+                lastMasterToken?.takeIf { it.isNotBlank() }?.let { prev ->
+                    append(""","prevToken":""")
+                    append(quoteJson(prev))
+                }
+                append('}')
+            }
+            return emitGetToken(body)?.also { lastMasterToken = it }
+        }
+
+        fun requestManifestToken(manifestPath: String): String? {
+            val body = """{"requestType":"manifest","manifestUrl":${quoteJson(manifestPath)},"videoId":${quoteJson(videoId)}}"""
+            return emitGetToken(body)
+        }
+
+        fun requestSegmentToken(
+            variant: String,
+            segIdx: Int,
+            track: String,
+            segmentPath: String,
+        ): String? {
+            val body = """{"requestType":"segment","variant":${quoteJson(variant)},"segIdx":$segIdx,"track":${quoteJson(track)},"videoId":${quoteJson(videoId)},"segmentUrl":${quoteJson(segmentPath)}}"""
+            return emitGetToken(body)
+        }
+
+        private fun emitGetToken(payloadJson: String): String? {
+            val socket = ws ?: return null
+            if (!connected) return null
+            val ackId = ackCounter.getAndIncrement()
+            val latch = CountDownLatch(1)
+            pendingAcks[ackId] = latch
+            val sent = socket.send("""42/video,$ackId["getToken",$payloadJson]""")
+            if (!sent) {
+                pendingAcks.remove(ackId)
+                return null
+            }
+            latch.await(10, TimeUnit.SECONDS)
+            pendingAcks.remove(ackId)
+            val raw = ackResults.remove(ackId) ?: return null
+            val obj = extractJsonObject(raw) ?: return null
+            obj["error"]?.jsonPrimitive?.content?.let { err ->
+                Log.w(TAG, "getToken error: $err")
+                return null
+            }
+            return obj["token"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+        }
+
+        fun close() {
+            connected = false
+            runCatching { ws?.close(1000, "done") }
+            ws = null
+            pendingAcks.values.forEach { it.countDown() }
+            pendingAcks.clear()
+            ackResults.clear()
+        }
+    }
+}
