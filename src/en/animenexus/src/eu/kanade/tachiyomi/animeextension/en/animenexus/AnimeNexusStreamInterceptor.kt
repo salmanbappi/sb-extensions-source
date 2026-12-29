@@ -5,6 +5,7 @@ import keiyoushi.source.stream.StreamInterceptor
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.ConnectionPool
 import okhttp3.CookieJar
 import okhttp3.Headers
 import okhttp3.HttpUrl
@@ -47,6 +48,7 @@ internal class AnimeNexusStreamInterceptor(
     private val upstreamClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .cookieJar(cookieJar)
+            .connectionPool(ConnectionPool(20, 2, TimeUnit.MINUTES))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
@@ -61,6 +63,8 @@ internal class AnimeNexusStreamInterceptor(
             .retryOnConnectionFailure(true)
             .build()
     }
+
+    private val pairPlaylists = ConcurrentHashMap<String, String>()
 
     private val sessions = ConcurrentHashMap<String, SocketSession>()
 
@@ -201,9 +205,39 @@ internal class AnimeNexusStreamInterceptor(
         }.getOrNull()
     }
 
+    /**
+     * Registers a synthetic 1-video + 1-audio HLS master playlist so MPV uses a single native
+     * HLS demuxer (shared PTS clock, no `audio-add` A/V drift) while keeping every
+     * `(audio × quality)` entry selectable in the Qualities sheet.
+     */
+    fun registerPair(
+        key: String,
+        audioLabel: String,
+        audioUrl: String,
+        videoUrl: String,
+        resolution: String?,
+        bandwidth: Long,
+    ): String {
+        val safeKey = key.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
+        val m3u8 = buildString {
+            appendLine("#EXTM3U")
+            appendLine("#EXT-X-VERSION:6")
+            appendLine("""#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="$audioLabel",DEFAULT=YES,AUTOSELECT=YES,URI="$audioUrl"""")
+            append("#EXT-X-STREAM-INF:BANDWIDTH=${bandwidth.coerceAtLeast(100_000L)}")
+            if (!resolution.isNullOrBlank()) append(",RESOLUTION=$resolution")
+            appendLine(""",AUDIO="aud"""")
+            appendLine(videoUrl)
+        }
+        pairPlaylists[safeKey] = m3u8
+        return "https://api.anime.nexus/anx-pair/$safeKey.m3u8"
+    }
+
     override fun handles(url: HttpUrl): Boolean {
         val host = url.host
         val path = url.encodedPath
+        if (host == "api.anime.nexus" && path.startsWith("/anx-pair/") && path.endsWith(".m3u8")) {
+            return true
+        }
         if (host == "api.anime.nexus" && path.contains("/api/anime/video/") && path.endsWith("/stream/video.m3u8")) {
             return true
         }
@@ -214,6 +248,20 @@ internal class AnimeNexusStreamInterceptor(
         val request = chain.request()
         val url = request.url
         val path = url.encodedPath
+
+        if (url.host == "api.anime.nexus" && path.startsWith("/anx-pair/") && path.endsWith(".m3u8")) {
+            val key = path.removePrefix("/anx-pair/").removeSuffix(".m3u8")
+            val m3u8 = pairPlaylists[key]
+                ?: return errorResponse(request, 404, "Stream pair not found")
+            return Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .header("Content-Type", "application/vnd.apple.mpegurl")
+                .body(m3u8.toResponseBody("application/vnd.apple.mpegurl".toMediaType()))
+                .build()
+        }
 
         val isMaster = url.host == "api.anime.nexus" && path.endsWith("/stream/video.m3u8")
         // Always look up the session registered with the episode ID (activeVideoId).

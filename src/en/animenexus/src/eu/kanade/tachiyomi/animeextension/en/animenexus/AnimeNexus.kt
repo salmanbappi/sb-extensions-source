@@ -622,7 +622,7 @@ abstract class AnimeNexus :
         val lines = playlistText.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
 
         data class AudioTrackInfo(val groupId: String, val label: String, val url: String)
-        data class VideoVariantInfo(val label: String, val height: Int, val bandwidth: Long, val audioGroupId: String?, val url: String)
+        data class VideoVariantInfo(val label: String, val res: String?, val height: Int, val bandwidth: Long, val audioGroupId: String?, val url: String)
 
         val audioTracks = mutableListOf<AudioTrackInfo>()
         val videoVariants = mutableListOf<VideoVariantInfo>()
@@ -652,7 +652,7 @@ abstract class AnimeNexus :
                         val audioGroup = ATTR_AUDIO_REGEX.find(line)?.groupValues?.get(1)
                         val qualityLabel = standardQuality(height, res)
                         val resolvedUrl = baseHttpUrl.resolve(nextLine)?.toString() ?: nextLine
-                        videoVariants.add(VideoVariantInfo(qualityLabel, height, bw, audioGroup, resolvedUrl))
+                        videoVariants.add(VideoVariantInfo(qualityLabel, res, height, bw, audioGroup, resolvedUrl))
                         i++
                     }
                 }
@@ -680,13 +680,20 @@ abstract class AnimeNexus :
                 matchingAudio.forEach { audio ->
                     val title = "${audio.label} - ${variant.label}"
                     if (seen.add(title)) {
+                        val pairUrl = streamInterceptor.registerPair(
+                            key = "$title-${variant.url.hashCode()}",
+                            audioLabel = audio.label,
+                            audioUrl = audio.url,
+                            videoUrl = variant.url,
+                            resolution = variant.res,
+                            bandwidth = variant.bandwidth,
+                        )
                         videos.add(
                             Video(
-                                videoUrl = variant.url,
+                                videoUrl = pairUrl,
                                 videoTitle = title,
                                 headers = streamHeaders,
                                 subtitleTracks = subtitleTracks,
-                                audioTracks = listOf(Track(audio.url, audio.label)),
                             ),
                         )
                     }
