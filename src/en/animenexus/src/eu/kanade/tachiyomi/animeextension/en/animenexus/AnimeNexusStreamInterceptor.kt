@@ -321,7 +321,7 @@ internal class AnimeNexusStreamInterceptor(
     companion object {
         private const val TAG = "AnimeNexusStream"
         private const val SOCKET_BASE = "https://prd-socket.anime.nexus/api/socket/"
-        private val SOCKET_COOKIE_NAMES = setOf("cf_clearance", "anime_nexus_session", "application_viewable", "sid")
+        private val SOCKET_COOKIE_NAMES = setOf("cf_clearance", "anime_nexus_session", "application_viewable", "sid", "nx-anonymous-viewer")
         private val JSON_MEDIA_TYPE = "application/json".toMediaType()
         private val TEXT_MEDIA_TYPE = "text/plain".toMediaType()
         private val VIDEO_ID_REGEX = Regex("""/api/anime/video/([^/]+)/stream/""")
@@ -458,6 +458,7 @@ internal class AnimeNexusStreamInterceptor(
 
                 text.startsWith("40/video,") -> {
                     connected = true
+                    val nowMs = System.currentTimeMillis()
                     val authJson = buildString {
                         append("""["auth",{"fingerprint":""")
                         append(quoteJson(fingerprint))
@@ -470,8 +471,11 @@ internal class AnimeNexusStreamInterceptor(
                                 append(quoteJson(proof))
                             }
                         }
-                        append("}]")
+                        append(""","_m":{"navigation":{"startTime":0,"domContentLoaded":420,"loadComplete":980},"audio":{"sampleRate":48000,"baseLatency":0.01,"outputLatency":0.02},"screen":{"width":393,"height":873,"colorDepth":24,"pixelRatio":2.75},"collectedAt":""")
+                        append(nowMs)
+                        append("}}]")
                     }
+                    Log.d(TAG, "ws>> auth (hasRef=${!refId.isNullOrBlank()}, hasSecret=${!proofSecret.isNullOrBlank()}, videoId=$videoId)")
                     webSocket.send("42/video,$authJson")
                 }
 
