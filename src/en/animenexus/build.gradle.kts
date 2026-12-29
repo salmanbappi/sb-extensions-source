@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "AnimeNexus"
-    versionCode = 3
+    versionCode = 4
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -20,6 +20,5 @@ yuzono {
 
 dependencies {
     implementation(project(":lib:playlistutils"))
-    implementation(project(":lib:cloudflareinterceptor"))
     implementation(project(":lib:episodemetadatafetcher"))
 }
