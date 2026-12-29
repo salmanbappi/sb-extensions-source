@@ -511,13 +511,13 @@ internal object InlineTurnstileHelper {
                 } catch (e) {}
                 var p = origFetch.apply(this, arguments);
                 if (url.indexOf('/api/auth/ws-token') !== -1 && body && body.turnstileToken) {
-                    p.then(function(res) {
-                        try {
-                            res.clone().text().then(function(txt) {
-                                try { AnimeNexusTurnstile.onAttestation(txt, body.fingerprint || ''); } catch (e) {}
-                            });
-                        } catch (e) {}
-                    }).catch(function() {});
+                    return p.then(function(res) {
+                        return res.clone().text().then(function(txt) {
+                            try { AnimeNexusTurnstile.onAttestation(txt, body.fingerprint || ''); } catch (e) {}
+                            // Prevent the watch page from opening a competing Socket.IO connection with this refId.
+                            return new Response('{"error":"handled"}', { status: 500, headers: { 'Content-Type': 'application/json' } });
+                        });
+                    });
                 }
                 return p;
             };

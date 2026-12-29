@@ -538,11 +538,10 @@ abstract class AnimeNexus :
             if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "$baseUrl$raw"
         }
 
-        val videoId = VIDEO_ID_REGEX.find(hlsUrl)?.groupValues?.get(1)
-            ?: throw Exception("Could not extract video ID from stream URL.")
-
+        // prd-socket.anime.nexus validates `videoId` against the episode ID (from /watch/<episodeId>/...),
+        // not the stream UUID inside data.hls.
         var sessionReady = streamInterceptor.ensureSession(
-            videoId = videoId,
+            videoId = episodeId,
             hlsUrl = hlsUrl,
             watchUrl = watchUrl,
             userAgent = verification.webViewUserAgent ?: headers["User-Agent"],
@@ -571,7 +570,7 @@ abstract class AnimeNexus :
                 throw Exception("Verification required for stream. Complete the Turnstile check and retry.")
             }
             sessionReady = streamInterceptor.ensureSession(
-                videoId = videoId,
+                videoId = episodeId,
                 hlsUrl = hlsUrl,
                 watchUrl = watchUrl,
                 userAgent = verification.webViewUserAgent ?: headers["User-Agent"],

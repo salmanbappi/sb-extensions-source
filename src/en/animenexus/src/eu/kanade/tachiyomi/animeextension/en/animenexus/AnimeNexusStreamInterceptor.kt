@@ -192,13 +192,9 @@ internal class AnimeNexusStreamInterceptor(
         val path = url.encodedPath
 
         val isMaster = url.host == "api.anime.nexus" && path.endsWith("/stream/video.m3u8")
-        val videoId = if (isMaster) {
-            VIDEO_ID_REGEX.find(path)?.groupValues?.get(1) ?: activeVideoId
-        } else {
-            activeVideoId
-        }
-
-        val session = videoId?.let { sessions[it] }
+        // Always look up the session registered with the episode ID (activeVideoId).
+        val session = activeVideoId?.let { sessions[it] }
+            ?: sessions.values.firstOrNull { it.isReady() }
         if (session == null || !session.isReady()) {
             return errorResponse(request, 403, "AnimeNexus stream session not authenticated")
         }
