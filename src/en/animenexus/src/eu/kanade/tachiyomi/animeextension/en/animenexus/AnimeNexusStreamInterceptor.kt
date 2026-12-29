@@ -280,20 +280,34 @@ internal class AnimeNexusStreamInterceptor(
         }
 
         return try {
-            val signedRequest = if (isMaster) {
-                buildMasterRequest(request, session)
+            if (isMaster) {
+                upstreamClient.newCall(buildMasterRequest(request, session)).execute()
             } else {
                 val segMatch = SEGMENT_REGEX.find(path)
                 if (segMatch != null) {
                     val variant = segMatch.groupValues[1]
                     val segIdx = segMatch.groupValues[2].toIntOrNull() ?: 0
                     val track = segMatch.groupValues[3].toIntOrNull() ?: 0
-                    buildSegmentRequest(request, session, variant, segIdx, track)
+                    val res = upstreamClient.newCall(buildSegmentRequest(request, session, variant, segIdx, track)).execute()
+                    if (res.code == 403) {
+                        res.close()
+                        session.invalidateSegmentToken(variant, segIdx, track)
+                        Log.w(TAG, "CDN 403 for segment $path, retrying with fresh token")
+                        upstreamClient.newCall(buildSegmentRequest(request, session, variant, segIdx, track, forceRefresh = true)).execute()
+                    } else {
+                        res
+                    }
                 } else {
-                    buildManifestRequest(request, session)
+                    val res = upstreamClient.newCall(buildManifestRequest(request, session)).execute()
+                    if (res.code == 403) {
+                        res.close()
+                        Log.w(TAG, "CDN 403 for manifest $path, retrying with fresh token")
+                        upstreamClient.newCall(buildManifestRequest(request, session)).execute()
+                    } else {
+                        res
+                    }
                 }
             }
-            upstreamClient.newCall(signedRequest).execute()
         } catch (e: SocketTimeoutException) {
             errorResponse(request, 503, e.message ?: "Stream token timeout")
         } catch (e: Exception) {
@@ -344,9 +358,10 @@ internal class AnimeNexusStreamInterceptor(
         variant: String,
         segIdx: Int,
         track: Int,
+        forceRefresh: Boolean = false,
     ): Request {
         val pathname = request.url.encodedPath
-        val token = session.requestSegmentToken(variant, segIdx, track, pathname)
+        val token = session.requestSegmentToken(variant, segIdx, track, pathname, forceRefresh = forceRefresh)
             ?: throw IOException("Failed to acquire segment token")
 
         // Prefetch upcoming segment tokens in the background so MPV doesn't stall on Socket.IO.
@@ -477,7 +492,6 @@ internal class AnimeNexusStreamInterceptor(
     ) {
         private data class CachedToken(val token: String, val expiresAtMs: Long)
 
-        private val initTokenCache = ConcurrentHashMap<String, String>()
         private val segmentTokenCache = ConcurrentHashMap<String, CachedToken>()
         private val inFlightSegmentTokens = ConcurrentHashMap.newKeySet<String>()
         private val ackCounter = AtomicInteger(1)
@@ -658,14 +672,12 @@ internal class AnimeNexusStreamInterceptor(
         }
 
         fun requestManifestToken(manifestPath: String): String? {
-            val isInit = manifestPath.contains("_init-") && manifestPath.endsWith(".mp4")
-            if (isInit) {
-                initTokenCache[manifestPath]?.let { return it }
-            }
             val body = """{"requestType":"manifest","manifestUrl":${quoteJson(manifestPath)},"videoId":${quoteJson(videoId)}}"""
-            return emitGetToken(body)?.also { token ->
-                if (isInit) initTokenCache[manifestPath] = token
-            }
+            return emitGetToken(body)
+        }
+
+        fun invalidateSegmentToken(variant: String, segIdx: Int, track: Int) {
+            segmentTokenCache.remove("${variant}_${segIdx}_$track")
         }
 
         fun hasFreshSegmentToken(variant: String, segIdx: Int, track: Int): Boolean {
@@ -680,12 +692,17 @@ internal class AnimeNexusStreamInterceptor(
             segIdx: Int,
             track: Int,
             segmentPath: String,
+            forceRefresh: Boolean = false,
         ): String? {
             val key = "${variant}_${segIdx}_$track"
-            segmentTokenCache[key]?.let { cached ->
-                if (System.currentTimeMillis() < cached.expiresAtMs) {
-                    return cached.token
+            if (!forceRefresh) {
+                segmentTokenCache[key]?.let { cached ->
+                    if (System.currentTimeMillis() < cached.expiresAtMs) {
+                        return cached.token
+                    }
+                    segmentTokenCache.remove(key)
                 }
+            } else {
                 segmentTokenCache.remove(key)
             }
             if (!inFlightSegmentTokens.add(key)) {
@@ -744,7 +761,6 @@ internal class AnimeNexusStreamInterceptor(
             pendingAcks.clear()
             ackResults.clear()
             segmentTokenCache.clear()
-            initTokenCache.clear()
             inFlightSegmentTokens.clear()
         }
     }
