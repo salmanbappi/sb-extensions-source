@@ -25,6 +25,7 @@ import java.net.SocketTimeoutException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Mac
@@ -43,6 +44,7 @@ internal class AnimeNexusStreamInterceptor(
     private val json: Json,
     private val cookieJar: CookieJar,
     private val baseHeaders: () -> Headers,
+    private val prefetchPercent: () -> Int = { 10 },
 ) : StreamInterceptor {
 
     private val upstreamClient: OkHttpClient by lazy {
@@ -62,6 +64,10 @@ internal class AnimeNexusStreamInterceptor(
             .readTimeout(30, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
+    }
+
+    private val prefetchExecutor = Executors.newFixedThreadPool(2) { r ->
+        Thread(r, "anx-prefetch").apply { isDaemon = true }
     }
 
     private val pairPlaylists = ConcurrentHashMap<String, String>()
@@ -342,6 +348,14 @@ internal class AnimeNexusStreamInterceptor(
         val pathname = request.url.encodedPath
         val token = session.requestSegmentToken(variant, segIdx, track, pathname)
             ?: throw IOException("Failed to acquire segment token")
+
+        // Prefetch upcoming segment tokens in the background so MPV doesn't stall on Socket.IO.
+        val pct = prefetchPercent().coerceIn(0, 100)
+        if (pct > 0) {
+            val lookAhead = ((pct / 10) * 2).coerceIn(2, 20)
+            scheduleSegmentPrefetch(session, variant, segIdx, track, pathname, lookAhead)
+        }
+
         val signedUrl = request.url.newBuilder()
             .setQueryParameter("token", token)
             .setQueryParameter("requestType", "segment")
@@ -351,6 +365,31 @@ internal class AnimeNexusStreamInterceptor(
 
         val headers = commonCdnHeaders(session)
         return request.newBuilder().url(signedUrl).headers(headers).build()
+    }
+
+    private fun scheduleSegmentPrefetch(
+        session: SocketSession,
+        variant: String,
+        currentIdx: Int,
+        track: Int,
+        samplePathname: String,
+        lookAhead: Int,
+    ) {
+        val idxStr = String.format("%04d", currentIdx)
+        val suffix = "_${variant}_$idxStr-$track.m4s"
+        if (!samplePathname.endsWith(suffix)) return
+        val prefix = samplePathname.removeSuffix(suffix)
+
+        for (offset in 1..lookAhead) {
+            val nextIdx = currentIdx + offset
+            if (session.hasFreshSegmentToken(variant, nextIdx, track)) continue
+            val nextPath = "${prefix}_${variant}_${String.format("%04d", nextIdx)}-$track.m4s"
+            prefetchExecutor.execute {
+                runCatching {
+                    session.requestSegmentToken(variant, nextIdx, track, nextPath)
+                }
+            }
+        }
     }
 
     private fun commonCdnHeaders(session: SocketSession): Headers = baseHeaders().newBuilder()
@@ -436,7 +475,11 @@ internal class AnimeNexusStreamInterceptor(
         private val refId: String?,
         private val proofSecret: String?,
     ) {
+        private data class CachedToken(val token: String, val expiresAtMs: Long)
+
         private val initTokenCache = ConcurrentHashMap<String, String>()
+        private val segmentTokenCache = ConcurrentHashMap<String, CachedToken>()
+        private val inFlightSegmentTokens = ConcurrentHashMap.newKeySet<String>()
         private val ackCounter = AtomicInteger(1)
         private val pendingAcks = ConcurrentHashMap<Int, CountDownLatch>()
         private val ackResults = ConcurrentHashMap<Int, String>()
@@ -625,14 +668,50 @@ internal class AnimeNexusStreamInterceptor(
             }
         }
 
+        fun hasFreshSegmentToken(variant: String, segIdx: Int, track: Int): Boolean {
+            val key = "${variant}_${segIdx}_$track"
+            val cached = segmentTokenCache[key]
+            if (cached != null && System.currentTimeMillis() < cached.expiresAtMs) return true
+            return key in inFlightSegmentTokens
+        }
+
         fun requestSegmentToken(
             variant: String,
             segIdx: Int,
             track: Int,
             segmentPath: String,
         ): String? {
-            val body = """{"requestType":"segment","variant":${quoteJson(variant)},"segIdx":$segIdx,"track":$track,"videoId":${quoteJson(videoId)},"segmentUrl":${quoteJson(segmentPath)}}"""
-            return emitGetToken(body)
+            val key = "${variant}_${segIdx}_$track"
+            segmentTokenCache[key]?.let { cached ->
+                if (System.currentTimeMillis() < cached.expiresAtMs) {
+                    return cached.token
+                }
+                segmentTokenCache.remove(key)
+            }
+            if (!inFlightSegmentTokens.add(key)) {
+                // Brief wait if a prefetch thread is already requesting this exact token.
+                repeat(20) {
+                    Thread.sleep(50)
+                    segmentTokenCache[key]?.let { cached ->
+                        if (System.currentTimeMillis() < cached.expiresAtMs) return cached.token
+                    }
+                }
+            }
+            return try {
+                val body = """{"requestType":"segment","variant":${quoteJson(variant)},"segIdx":$segIdx,"track":$track,"videoId":${quoteJson(videoId)},"segmentUrl":${quoteJson(segmentPath)}}"""
+                emitGetToken(body)?.also { token ->
+                    // Extract unix expiry from `<ts>_<hash>` prefix when available (5s safety margin).
+                    val expSec = token.substringBefore('_').toLongOrNull()
+                    val expiresAtMs = if (expSec != null && expSec > 1_000_000_000L) {
+                        (expSec - 5L) * 1000L
+                    } else {
+                        System.currentTimeMillis() + 30_000L
+                    }
+                    segmentTokenCache[key] = CachedToken(token, expiresAtMs)
+                }
+            } finally {
+                inFlightSegmentTokens.remove(key)
+            }
         }
 
         private fun emitGetToken(payloadJson: String): String? {
@@ -664,6 +743,9 @@ internal class AnimeNexusStreamInterceptor(
             pendingAcks.values.forEach { it.countDown() }
             pendingAcks.clear()
             ackResults.clear()
+            segmentTokenCache.clear()
+            initTokenCache.clear()
+            inFlightSegmentTokens.clear()
         }
     }
 }

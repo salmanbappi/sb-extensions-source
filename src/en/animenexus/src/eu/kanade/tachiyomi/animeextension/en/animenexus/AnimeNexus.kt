@@ -53,6 +53,9 @@ abstract class AnimeNexus :
             json = json,
             cookieJar = network.client.cookieJar,
             baseHeaders = { headers },
+            prefetchPercent = {
+                preferences.getString(PREF_PREFETCH_KEY, PREF_PREFETCH_DEFAULT)?.toIntOrNull() ?: 10
+            },
         )
     }
 
@@ -784,6 +787,14 @@ abstract class AnimeNexus :
             default = PREF_LATEST_AUDIO_DEFAULT,
             summary = "%s",
         )
+        screen.addListPreference(
+            key = PREF_PREFETCH_KEY,
+            title = "Segment prefetch",
+            entries = listOf("Off", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%"),
+            entryValues = listOf("0", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100"),
+            default = PREF_PREFETCH_DEFAULT,
+            summary = "Prefetch upcoming stream tokens ahead of playback (%s)",
+        )
         screen.addSwitchPreference(
             key = PREF_FETCH_DESCRIPTION_KEY,
             title = "Fetch anime description",
@@ -831,6 +842,9 @@ abstract class AnimeNexus :
 
         private const val PREF_QUALITY_KEY = "pref_quality"
         private const val PREF_QUALITY_DEFAULT = "1080"
+
+        private const val PREF_PREFETCH_KEY = "pref_prefetch_pct"
+        private const val PREF_PREFETCH_DEFAULT = "10"
 
         private const val PREF_LATEST_AUDIO_KEY = "pref_latest_audio"
         private const val PREF_LATEST_AUDIO_DEFAULT = "all"
