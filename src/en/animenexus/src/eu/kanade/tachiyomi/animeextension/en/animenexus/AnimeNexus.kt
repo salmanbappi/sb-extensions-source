@@ -528,29 +528,34 @@ abstract class AnimeNexus :
             if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "$baseUrl$raw"
         }
 
-        val videos = try {
-            playlistUtils.extractFromHls(
-                playlistUrl = hlsUrl,
-                referer = "$baseUrl/",
-                subtitleList = subtitleTracks,
-                videoNameGen = { quality -> "AnimeNexus - $quality" },
-            )
-        } catch (e: Exception) {
-            val is403 = e.message?.contains("403") == true
-            if (!is403) throw e
+        // PlaylistUtils.extractFromHls uses execute().bodyString(), which never throws on HTTP 403/503.
+        // Probe the manifest directly so a challenge response triggers the inline Turnstile solver.
+        val hlsHeaders = playlistUtils.generateMasterHeaders(headers, "$baseUrl/")
+        var hlsResponse = streamClient.newCall(GET(hlsUrl, hlsHeaders)).execute()
+        if (hlsResponse.code == 403 || hlsResponse.code == 503) {
+            hlsResponse.close()
             val cleared = InlineTurnstileHelper.solve(
                 watchUrl = watchUrl,
                 cookieJar = client.cookieJar,
                 userAgent = headers["User-Agent"],
             )
-            if (!cleared) throw e
-            playlistUtils.extractFromHls(
-                playlistUrl = hlsUrl,
-                referer = "$baseUrl/",
-                subtitleList = subtitleTracks,
-                videoNameGen = { quality -> "AnimeNexus - $quality" },
-            )
+            if (!cleared) {
+                throw Exception("Verification required for stream. Open this episode in WebView to complete the challenge, then retry.")
+            }
+            hlsResponse = streamClient.newCall(GET(hlsUrl, hlsHeaders)).execute()
         }
+        hlsResponse.use { res ->
+            if (!res.isSuccessful) {
+                throw Exception("Failed to load stream manifest (HTTP ${res.code}).")
+            }
+        }
+
+        val videos = playlistUtils.extractFromHls(
+            playlistUrl = hlsUrl,
+            referer = "$baseUrl/",
+            subtitleList = subtitleTracks,
+            videoNameGen = { quality -> "AnimeNexus - $quality" },
+        )
 
         return if (videos.isEmpty()) {
             val streamHeaders = headersBuilder()

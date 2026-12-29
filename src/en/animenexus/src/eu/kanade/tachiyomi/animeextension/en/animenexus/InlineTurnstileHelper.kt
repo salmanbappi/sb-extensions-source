@@ -260,28 +260,36 @@ internal object InlineTurnstileHelper {
 
     private fun readClearance(watchUrl: String, host: String): String? {
         val cm = CookieManager.getInstance()
-        val raw = cm.getCookie(watchUrl)
-            ?: cm.getCookie("https://$host/")
-            ?: cm.getCookie("https://api.$host/")
-            ?: return null
-        return raw.split(';')
-            .map { it.trim() }
-            .firstOrNull { it.startsWith("cf_clearance=") }
-            ?.substringAfter('=')
-            ?.takeIf { it.isNotBlank() }
+        val candidates = listOf(watchUrl, "https://$host/", "https://api.$host/")
+        for (url in candidates) {
+            val raw = cm.getCookie(url) ?: continue
+            val value = raw.split(';')
+                .map { it.trim() }
+                .firstOrNull { it.startsWith("cf_clearance=") }
+                ?.substringAfter('=')
+                ?.takeIf { it.isNotBlank() }
+            if (value != null) return value
+        }
+        return null
     }
 
     private fun syncCookies(watchUrl: String, host: String, cookieJar: CookieJar) {
         val cm = CookieManager.getInstance()
         cm.flush()
-        val raw = cm.getCookie(watchUrl) ?: cm.getCookie("https://$host/") ?: return
+        val rawCookies = listOf(watchUrl, "https://$host/", "https://api.$host/")
+            .mapNotNull { cm.getCookie(it) }
+            .flatMap { it.split(';') }
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        if (rawCookies.isEmpty()) return
         val urls = listOfNotNull(
             watchUrl.toHttpUrlOrNull(),
             "https://$host/".toHttpUrlOrNull(),
             "https://api.$host/".toHttpUrlOrNull(),
         )
         urls.forEach { target ->
-            val parsed = raw.split(';').mapNotNull { Cookie.parse(target, it.trim()) }
+            val parsed = rawCookies.mapNotNull { Cookie.parse(target, it) }
             if (parsed.isNotEmpty()) {
                 runCatching { cookieJar.saveFromResponse(target, parsed) }
             }
