@@ -67,8 +67,14 @@ internal class AnimeNexusStreamInterceptor(
             .build()
     }
 
-    private val prefetchExecutor = Executors.newFixedThreadPool(2) { r ->
-        Thread(r, "anx-prefetch").apply { isDaemon = true }
+    private val prefetchExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread({
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            r.run()
+        }, "anx-prefetch").apply {
+            isDaemon = true
+            priority = Thread.MIN_PRIORITY
+        }
     }
 
     private val pairPlaylists = ConcurrentHashMap<String, String>()
