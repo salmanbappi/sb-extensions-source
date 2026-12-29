@@ -51,7 +51,7 @@ abstract class AnimeNexus :
         AnimeNexusStreamInterceptor(
             baseUrl = baseUrl,
             json = json,
-            cookieJar = client.cookieJar,
+            cookieJar = network.client.cookieJar,
             baseHeaders = { headers },
         )
     }
