@@ -548,6 +548,7 @@ abstract class AnimeNexus :
             userAgent = headers["User-Agent"],
             turnstileToken = verification.turnstileToken,
             fingerprint = verification.fingerprint,
+            attestationJson = verification.attestationJson,
         )
         if (!sessionReady) {
             // Clear any Cloudflare "Just a moment..." challenge first using the app's
@@ -576,6 +577,7 @@ abstract class AnimeNexus :
                 userAgent = headers["User-Agent"],
                 turnstileToken = verification.turnstileToken,
                 fingerprint = verification.fingerprint,
+                attestationJson = verification.attestationJson,
             )
         }
         if (!sessionReady) {

@@ -51,6 +51,7 @@ internal object InlineTurnstileHelper {
         val cleared: Boolean,
         val turnstileToken: String? = null,
         val fingerprint: String? = null,
+        val attestationJson: String? = null,
     )
 
     private const val TAG = "AnimeNexusTurnstile"
@@ -77,6 +78,7 @@ internal object InlineTurnstileHelper {
         val showing = AtomicBoolean(false)
         val capturedToken = AtomicReference<String?>(null)
         val capturedFingerprint = AtomicReference<String?>(null)
+        val capturedAttestation = AtomicReference<String?>(null)
         val mainFrameChallenge = AtomicBoolean(false)
         val widgetFoundAt = arrayOf(0L)
         val startedAt = System.currentTimeMillis()
@@ -105,9 +107,10 @@ internal object InlineTurnstileHelper {
         }
 
         fun checkCompletion(): Boolean {
+            val hasAttestation = !capturedAttestation.get().isNullOrBlank()
             val hasToken = !capturedToken.get().isNullOrBlank()
             val hasClearance = hasClearanceUpdate()
-            val ready = if (requireTurnstileToken) hasToken else (hasClearance || hasToken)
+            val ready = if (requireTurnstileToken) hasAttestation else (hasAttestation || hasClearance || hasToken)
             if (ready) {
                 syncCookies(watchUrl, targetUrl.host, cookieJar)
                 return true
@@ -261,6 +264,21 @@ internal object InlineTurnstileHelper {
                     object {
                         @Suppress("unused")
                         @JavascriptInterface
+                        fun onAttestation(responseJson: String, fingerprint: String?) {
+                            Log.d(TAG, "onAttestation(len=${responseJson.length}, fpLen=${fingerprint?.length ?: 0}): ${responseJson.take(200)}")
+                            if (responseJson.isNotBlank() && (responseJson.contains("refId") || responseJson.contains("\"ref\""))) {
+                                capturedAttestation.set(responseJson)
+                                if (!fingerprint.isNullOrBlank()) {
+                                    capturedFingerprint.set(fingerprint)
+                                }
+                                mainHandler.post {
+                                    if (checkCompletion()) finish(true)
+                                }
+                            }
+                        }
+
+                        @Suppress("unused")
+                        @JavascriptInterface
                         fun onToken(token: String, fingerprint: String?) {
                             Log.d(TAG, "onToken(len=${token.length}, fpLen=${fingerprint?.length ?: 0})")
                             if (token.isNotBlank()) {
@@ -368,6 +386,7 @@ internal object InlineTurnstileHelper {
             cleared = solved.get(),
             turnstileToken = capturedToken.get(),
             fingerprint = capturedFingerprint.get(),
+            attestationJson = capturedAttestation.get(),
         )
     }
 
@@ -448,21 +467,31 @@ internal object InlineTurnstileHelper {
             window.__anxHooked = true;
             var origFetch = window.fetch;
             window.fetch = function(input, init) {
+                var url = '';
+                var body = null;
                 try {
-                    var url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+                    url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
                     if (url.indexOf('/api/auth/ws-token') !== -1 && init && typeof init.body === 'string') {
-                        var body = JSON.parse(init.body);
+                        body = JSON.parse(init.body);
                         if (body.fingerprint) {
                             try { AnimeNexusTurnstile.onFingerprint(body.fingerprint); } catch (e) {}
                         }
                         if (body.turnstileToken) {
                             try { AnimeNexusTurnstile.onToken(body.turnstileToken, body.fingerprint || ''); } catch (e) {}
-                            // Prevent the page from consuming this one-time Turnstile token before OkHttp uses it.
-                            return Promise.resolve(new Response('{}', { status: 499, headers: { 'Content-Type': 'application/json' } }));
                         }
                     }
                 } catch (e) {}
-                return origFetch.apply(this, arguments);
+                var p = origFetch.apply(this, arguments);
+                if (url.indexOf('/api/auth/ws-token') !== -1 && body && body.turnstileToken) {
+                    p.then(function(res) {
+                        try {
+                            res.clone().text().then(function(txt) {
+                                try { AnimeNexusTurnstile.onAttestation(txt, body.fingerprint || ''); } catch (e) {}
+                            });
+                        } catch (e) {}
+                    }).catch(function() {});
+                }
+                return p;
             };
         })();
     """.trimIndent()

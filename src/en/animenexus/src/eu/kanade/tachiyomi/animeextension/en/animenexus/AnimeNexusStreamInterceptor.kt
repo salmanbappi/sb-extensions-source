@@ -65,6 +65,7 @@ internal class AnimeNexusStreamInterceptor(
         userAgent: String?,
         turnstileToken: String? = null,
         fingerprint: String? = null,
+        attestationJson: String? = null,
     ): Boolean {
         activeVideoId = videoId
         val existing = sessions[videoId]
@@ -76,56 +77,68 @@ internal class AnimeNexusStreamInterceptor(
             ?: existing?.fingerprint
             ?: generateFingerprint()
 
-        val wsTokenBody = buildString {
-            append("""{"videoId":""")
-            append(quoteJson(videoId))
-            append(""","fingerprint":""")
-            append(quoteJson(fp))
-            append(""","purpose":"init"""")
-            if (!turnstileToken.isNullOrBlank()) {
-                append(""","turnstileToken":""")
-                append(quoteJson(turnstileToken))
-            }
-            append('}')
-        }
-
-        val req = Request.Builder()
-            .url("$baseUrl/api/auth/ws-token")
-            .headers(
-                baseHeaders().newBuilder()
-                    .set("Origin", baseUrl)
-                    .set("Referer", watchUrl)
-                    .set("Content-Type", "application/json")
-                    .build(),
-            )
-            .post(wsTokenBody.toRequestBody(JSON_MEDIA_TYPE))
-            .build()
-
         var refId: String? = null
         var proofSecret: String? = null
 
-        val attOk = upstreamClient.newCall(req).execute().use { res ->
-            val rawBody = res.body.string()
-            if (!res.isSuccessful) {
-                Log.w(TAG, "ws-token failed HTTP ${res.code}: ${rawBody.take(300)}")
-                return@use false
-            }
-            val obj = runCatching { json.parseToJsonElement(rawBody).jsonObject }.getOrNull()
-                ?: return@use false
-            refId = obj["refId"]?.jsonPrimitive?.content
-                ?: obj["ref"]?.jsonPrimitive?.content
-            proofSecret = obj["proofKey"]?.jsonPrimitive?.content
-                ?: obj["wireProofKey"]?.jsonPrimitive?.content
-                ?: obj["secret"]?.jsonPrimitive?.content
-                ?: obj["key"]?.jsonPrimitive?.content
-            if (refId.isNullOrBlank()) {
-                Log.w(TAG, "ws-token missing refId: ${rawBody.take(300)}")
-                return@use false
-            }
-            true
+        if (!attestationJson.isNullOrBlank()) {
+            val obj = runCatching { json.parseToJsonElement(attestationJson).jsonObject }.getOrNull()
+            refId = obj?.get("refId")?.jsonPrimitive?.content
+                ?: obj?.get("ref")?.jsonPrimitive?.content
+            proofSecret = obj?.get("proofKey")?.jsonPrimitive?.content
+                ?: obj?.get("wireProofKey")?.jsonPrimitive?.content
+                ?: obj?.get("secret")?.jsonPrimitive?.content
+                ?: obj?.get("key")?.jsonPrimitive?.content
         }
 
-        if (!attOk) return false
+        if (refId.isNullOrBlank()) {
+            val wsTokenBody = buildString {
+                append("""{"videoId":""")
+                append(quoteJson(videoId))
+                append(""","fingerprint":""")
+                append(quoteJson(fp))
+                append(""","purpose":"init"""")
+                if (!turnstileToken.isNullOrBlank()) {
+                    append(""","turnstileToken":""")
+                    append(quoteJson(turnstileToken))
+                }
+                append('}')
+            }
+
+            val req = Request.Builder()
+                .url("$baseUrl/api/auth/ws-token")
+                .headers(
+                    baseHeaders().newBuilder()
+                        .set("Origin", baseUrl)
+                        .set("Referer", watchUrl)
+                        .set("Content-Type", "application/json")
+                        .build(),
+                )
+                .post(wsTokenBody.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+
+            val attOk = upstreamClient.newCall(req).execute().use { res ->
+                val rawBody = res.body.string()
+                if (!res.isSuccessful) {
+                    Log.w(TAG, "ws-token failed HTTP ${res.code}: ${rawBody.take(300)}")
+                    return@use false
+                }
+                val obj = runCatching { json.parseToJsonElement(rawBody).jsonObject }.getOrNull()
+                    ?: return@use false
+                refId = obj["refId"]?.jsonPrimitive?.content
+                    ?: obj["ref"]?.jsonPrimitive?.content
+                proofSecret = obj["proofKey"]?.jsonPrimitive?.content
+                    ?: obj["wireProofKey"]?.jsonPrimitive?.content
+                    ?: obj["secret"]?.jsonPrimitive?.content
+                    ?: obj["key"]?.jsonPrimitive?.content
+                if (refId.isNullOrBlank()) {
+                    Log.w(TAG, "ws-token missing refId: ${rawBody.take(300)}")
+                    return@use false
+                }
+                true
+            }
+
+            if (!attOk) return false
+        }
 
         existing?.close()
         val session = SocketSession(
