@@ -19,10 +19,13 @@ import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import java.io.ByteArrayInputStream
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -255,6 +258,17 @@ internal object InlineTurnstileHelper {
                 )
 
                 webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                    ): WebResourceResponse? {
+                        val host = request?.url?.host?.lowercase().orEmpty()
+                        if (host.isNotEmpty() && !isAllowedHost(host)) {
+                            return WebResourceResponse("text/plain", "utf-8", 204, "No Content", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                        }
+                        return null
+                    }
+
                     override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                         view?.evaluateJavascript(HOOK_SCRIPT, null)
                     }
@@ -401,6 +415,14 @@ internal object InlineTurnstileHelper {
         })();
     """.trimIndent()
 
+    private fun isAllowedHost(host: String): Boolean =
+        host == "anime.nexus" ||
+            host.endsWith(".anime.nexus") ||
+            host == "challenges.cloudflare.com" ||
+            host.endsWith(".cloudflare.com") ||
+            host == "cdn.nexus" ||
+            host.endsWith(".cdn.nexus")
+
     private val WIDGET_RECT_SCRIPT = """
         (function() {
             try {
@@ -413,16 +435,33 @@ internal object InlineTurnstileHelper {
                     AnimeNexusTurnstile.onToken(inp.value, sessionStorage.getItem('current_fingerprint') || '');
                 } catch (e) {}
             }
-            var el = (inp && inp.parentElement)
-                || document.querySelector('.turnstile-container')
+            var el = document.querySelector('.turnstile-container')
+                || (inp && inp.parentElement)
                 || document.querySelector('iframe[src*="challenges.cloudflare.com"]');
             if (!el) return null;
-            el.scrollIntoView({ block: 'center', inline: 'center' });
+            // Pin the Turnstile container above any floating ads/overlays on the page.
+            if (!el.dataset.anxPinned) {
+                el.dataset.anxPinned = '1';
+                el.style.setProperty('position', 'fixed', 'important');
+                el.style.setProperty('top', '50%', 'important');
+                el.style.setProperty('left', '50%', 'important');
+                el.style.setProperty('transform', 'translate(-50%, -50%)', 'important');
+                el.style.setProperty('z-index', '2147483647', 'important');
+                el.style.setProperty('margin', '0', 'important');
+                el.style.setProperty('background', 'transparent', 'important');
+            }
+            // Hide non-Cloudflare iframes that can overlap the challenge widget.
+            document.querySelectorAll('iframe').forEach(function(f) {
+                var src = f.getAttribute('src') || '';
+                if (!el.contains(f) && src.indexOf('challenges.cloudflare.com') === -1) {
+                    f.style.setProperty('display', 'none', 'important');
+                }
+            });
             var r = el.getBoundingClientRect();
             if (r.width < 20 || r.height < 20) return null;
             var dpr = window.devicePixelRatio || 1;
             var w = Math.min(r.width, 320);
-            var h = Math.min(r.height, 120);
+            var h = Math.min(r.height, 160);
             var left = Math.round(r.left * dpr);
             var top = Math.round(r.top * dpr);
             var right = Math.round((r.left + w) * dpr);
