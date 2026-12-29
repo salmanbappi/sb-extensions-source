@@ -680,20 +680,13 @@ abstract class AnimeNexus :
                 matchingAudio.forEach { audio ->
                     val title = "${audio.label} - ${variant.label}"
                     if (seen.add(title)) {
-                        val pairUrl = streamInterceptor.registerPair(
-                            key = "$title-${variant.url.hashCode()}",
-                            audioLabel = audio.label,
-                            audioUrl = audio.url,
-                            videoUrl = variant.url,
-                            resolution = variant.res,
-                            bandwidth = variant.bandwidth,
-                        )
                         videos.add(
                             Video(
-                                videoUrl = pairUrl,
+                                videoUrl = variant.url,
                                 videoTitle = title,
                                 headers = streamHeaders,
                                 subtitleTracks = subtitleTracks,
+                                audioTracks = listOf(Track(audio.url, audio.label)),
                             ),
                         )
                     }

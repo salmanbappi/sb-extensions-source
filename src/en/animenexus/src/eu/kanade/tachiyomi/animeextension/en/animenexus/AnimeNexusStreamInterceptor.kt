@@ -197,7 +197,9 @@ internal class AnimeNexusStreamInterceptor(
                     Log.w(TAG, "fetchMasterPlaylist HTTP ${res.code}")
                     null
                 } else {
-                    res.body.string()
+                    val body = res.body.string()
+                    Log.d(TAG, "masterPlaylist head: ${body.take(800)}")
+                    body
                 }
             }
         }.onFailure { e ->
@@ -434,6 +436,7 @@ internal class AnimeNexusStreamInterceptor(
         private val refId: String?,
         private val proofSecret: String?,
     ) {
+        private val initTokenCache = ConcurrentHashMap<String, String>()
         private val ackCounter = AtomicInteger(1)
         private val pendingAcks = ConcurrentHashMap<Int, CountDownLatch>()
         private val ackResults = ConcurrentHashMap<Int, String>()
@@ -612,8 +615,14 @@ internal class AnimeNexusStreamInterceptor(
         }
 
         fun requestManifestToken(manifestPath: String): String? {
+            val isInit = manifestPath.contains("_init-") && manifestPath.endsWith(".mp4")
+            if (isInit) {
+                initTokenCache[manifestPath]?.let { return it }
+            }
             val body = """{"requestType":"manifest","manifestUrl":${quoteJson(manifestPath)},"videoId":${quoteJson(videoId)}}"""
-            return emitGetToken(body)
+            return emitGetToken(body)?.also { token ->
+                if (isInit) initTokenCache[manifestPath] = token
+            }
         }
 
         fun requestSegmentToken(
