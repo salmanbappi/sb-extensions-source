@@ -27,8 +27,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.Response
 import uy.kohesive.injekt.injectLazy
+import java.util.concurrent.TimeUnit
 
 @Source
 abstract class AnimeNexus :
@@ -50,11 +52,16 @@ abstract class AnimeNexus :
     }
 
     // Stream API returns 403 when the inline Turnstile widget on anime.nexus hasn't been solved yet.
-    // Skip the app's CloudflareInterceptor on this call so it doesn't stall 30s loading the JSON API URL.
+    // Use a fresh client sharing cookies so the app's (possibly R8-obfuscated) CloudflareInterceptor
+    // never intercepts this call and stalls 30s loading the JSON API URL.
     private val streamClient by lazy {
-        client.newBuilder().apply {
-            interceptors().removeAll { it.javaClass.simpleName == "CloudflareInterceptor" }
-        }.build()
+        OkHttpClient.Builder()
+            .cookieJar(client.cookieJar)
+            .connectionPool(client.connectionPool)
+            .dns(client.dns)
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .build()
     }
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
