@@ -271,8 +271,7 @@ internal class AnimeNexusStreamInterceptor(
         .body(message.toResponseBody(TEXT_MEDIA_TYPE))
         .build()
 
-    private fun generateFingerprint(): String =
-        "fp_${UUID.randomUUID().toString().replace("-", "")}"
+    private fun generateFingerprint(): String = "fp_${UUID.randomUUID().toString().replace("-", "")}"
 
     companion object {
         private const val TAG = "AnimeNexusStream"
@@ -346,8 +345,7 @@ internal class AnimeNexusStreamInterceptor(
         @Volatile
         private var lastMasterToken: String? = null
 
-        fun isReady(): Boolean =
-            connected && !authFailed && sessionId.isNotBlank() && challenge.isNotBlank() && encryptedSecret.isNotBlank()
+        fun isReady(): Boolean = connected && !authFailed && sessionId.isNotBlank() && challenge.isNotBlank() && encryptedSecret.isNotBlank()
 
         fun connectAndAuth(): Boolean {
             val wsUrl = SOCKET_BASE.toHttpUrl().newBuilder()
