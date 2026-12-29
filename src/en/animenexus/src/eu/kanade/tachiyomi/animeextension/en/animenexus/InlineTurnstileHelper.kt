@@ -25,12 +25,12 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
-import java.io.ByteArrayInputStream
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import java.io.ByteArrayInputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -415,13 +415,12 @@ internal object InlineTurnstileHelper {
         })();
     """.trimIndent()
 
-    private fun isAllowedHost(host: String): Boolean =
-        host == "anime.nexus" ||
-            host.endsWith(".anime.nexus") ||
-            host == "challenges.cloudflare.com" ||
-            host.endsWith(".cloudflare.com") ||
-            host == "cdn.nexus" ||
-            host.endsWith(".cdn.nexus")
+    private fun isAllowedHost(host: String): Boolean = host == "anime.nexus" ||
+        host.endsWith(".anime.nexus") ||
+        host == "challenges.cloudflare.com" ||
+        host.endsWith(".cloudflare.com") ||
+        host == "cdn.nexus" ||
+        host.endsWith(".cdn.nexus")
 
     private val WIDGET_RECT_SCRIPT = """
         (function() {
