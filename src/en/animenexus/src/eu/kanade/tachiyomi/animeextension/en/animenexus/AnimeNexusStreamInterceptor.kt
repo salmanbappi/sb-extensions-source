@@ -50,6 +50,7 @@ internal class AnimeNexusStreamInterceptor(
     private val upstreamClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .cookieJar(cookieJar)
+            .protocols(listOf(Protocol.HTTP_1_1))
             .connectionPool(ConnectionPool(20, 2, TimeUnit.MINUTES))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
@@ -232,7 +233,7 @@ internal class AnimeNexusStreamInterceptor(
         val m3u8 = buildString {
             appendLine("#EXTM3U")
             appendLine("#EXT-X-VERSION:6")
-            appendLine("""#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="$audioLabel",DEFAULT=YES,AUTOSELECT=YES,URI="$audioUrl"""")
+            appendLine("""#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="$audioLabel",DEFAULT=YES,CHANNELS="2",AUTOSELECT=YES,URI="$audioUrl",CODECS="opus"""")
             append("#EXT-X-STREAM-INF:BANDWIDTH=${bandwidth.coerceAtLeast(100_000L)}")
             if (!resolution.isNullOrBlank()) append(",RESOLUTION=$resolution")
             appendLine(""",AUDIO="aud"""")
