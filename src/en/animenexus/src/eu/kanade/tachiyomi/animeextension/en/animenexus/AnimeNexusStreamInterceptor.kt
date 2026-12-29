@@ -53,6 +53,15 @@ internal class AnimeNexusStreamInterceptor(
             .build()
     }
 
+    private val wsClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .cookieJar(CookieJar.NO_COOKIES)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
     private val sessions = ConcurrentHashMap<String, SocketSession>()
 
     @Volatile
@@ -143,12 +152,13 @@ internal class AnimeNexusStreamInterceptor(
         }
 
         existing?.close()
+        val socketCookieHeader = buildSocketCookieHeader(baseUrl)
         val session = SocketSession(
-            client = upstreamClient,
+            client = wsClient,
             json = json,
             origin = baseUrl,
-            referer = watchUrl,
             userAgent = userAgent,
+            cookieHeader = socketCookieHeader,
             videoId = videoId,
             m3u8Url = hlsUrl,
             fingerprint = fp,
@@ -291,11 +301,31 @@ internal class AnimeNexusStreamInterceptor(
         .body(message.toResponseBody(TEXT_MEDIA_TYPE))
         .build()
 
+    private fun buildSocketCookieHeader(baseUrl: String): String {
+        val cm = android.webkit.CookieManager.getInstance()
+        val host = baseUrl.toHttpUrl().host
+        val byName = LinkedHashMap<String, String>()
+        listOf("https://prd-socket.$host/", "https://$host/").forEach { url ->
+            cm.getCookie(url)
+                ?.split(';')
+                ?.map { it.trim() }
+                ?.filter { '=' in it }
+                ?.forEach { pair ->
+                    val name = pair.substringBefore('=').trim()
+                    if (name in SOCKET_COOKIE_NAMES) byName[name] = pair
+                }
+        }
+        val header = byName.values.joinToString("; ")
+        Log.d(TAG, "Socket Cookie header: ${header.length} bytes, names=${byName.keys}")
+        return header
+    }
+
     private fun generateFingerprint(): String = "fp_${UUID.randomUUID().toString().replace("-", "")}"
 
     companion object {
         private const val TAG = "AnimeNexusStream"
         private const val SOCKET_BASE = "https://prd-socket.anime.nexus/api/socket/"
+        private val SOCKET_COOKIE_NAMES = setOf("cf_clearance", "anime_nexus_session", "application_viewable", "sid")
         private val JSON_MEDIA_TYPE = "application/json".toMediaType()
         private val TEXT_MEDIA_TYPE = "text/plain".toMediaType()
         private val VIDEO_ID_REGEX = Regex("""/api/anime/video/([^/]+)/stream/""")
@@ -328,8 +358,8 @@ internal class AnimeNexusStreamInterceptor(
         private val client: OkHttpClient,
         private val json: Json,
         private val origin: String,
-        private val referer: String,
         private val userAgent: String?,
+        private val cookieHeader: String,
         val videoId: String,
         private val m3u8Url: String,
         val fingerprint: String,
@@ -381,6 +411,7 @@ internal class AnimeNexusStreamInterceptor(
                 .header("Origin", origin)
                 .apply {
                     if (!userAgent.isNullOrBlank()) header("User-Agent", userAgent)
+                    if (cookieHeader.isNotBlank()) header("Cookie", cookieHeader)
                 }
                 .build()
 
