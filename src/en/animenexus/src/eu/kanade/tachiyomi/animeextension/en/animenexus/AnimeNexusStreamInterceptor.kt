@@ -210,11 +210,7 @@ internal class AnimeNexusStreamInterceptor(
                     Log.w(TAG, "fetchMasterPlaylist HTTP ${res.code}")
                     null
                 } else {
-                    val body = res.body.string()
-                    val streamInfo = body.lineSequence().filter { it.startsWith("#EXT-X-STREAM-INF") }.joinToString(" | ")
-                    Log.d(TAG, "masterPlaylist head: ${body.take(800)}")
-                    if (streamInfo.isNotEmpty()) Log.d(TAG, "masterPlaylist streams: $streamInfo")
-                    body
+                    res.body.string()
                 }
             }
         }.onFailure { e ->
@@ -265,7 +261,6 @@ internal class AnimeNexusStreamInterceptor(
         val request = chain.request()
         val url = request.url
         val path = url.encodedPath
-        val startMs = System.currentTimeMillis()
 
         if (url.host == "api.anime.nexus" && path.startsWith("/anx-pair/") && path.endsWith(".m3u8")) {
             val key = path.removePrefix("/anx-pair/").removeSuffix(".m3u8")
@@ -299,40 +294,24 @@ internal class AnimeNexusStreamInterceptor(
                     val segIdx = segMatch.groupValues[2].toIntOrNull() ?: 0
                     val track = segMatch.groupValues[3].toIntOrNull() ?: 0
                     session.markActiveTrack(track)
-                    val (signedReq, tokenMs, cached) = buildSegmentRequest(request, session, variant, segIdx, track)
-                    val cdnStartMs = System.currentTimeMillis()
-                    var res = upstreamClient.newCall(signedReq).execute()
-                    var retried = false
+                    val res = upstreamClient.newCall(buildSegmentRequest(request, session, variant, segIdx, track)).execute()
                     if (res.code == 403) {
                         res.close()
                         session.invalidateSegmentToken(variant, segIdx, track)
-                        retried = true
                         Log.w(TAG, "CDN 403 for segment $path, retrying with fresh token")
-                        val (retryReq, _, _) = buildSegmentRequest(request, session, variant, segIdx, track, forceRefresh = true)
-                        res = upstreamClient.newCall(retryReq).execute()
+                        upstreamClient.newCall(buildSegmentRequest(request, session, variant, segIdx, track, forceRefresh = true)).execute()
+                    } else {
+                        res
                     }
-                    val cdnMs = System.currentTimeMillis() - cdnStartMs
-                    val totalMs = System.currentTimeMillis() - startMs
-                    if (totalMs > 400 || retried || !res.isSuccessful || segIdx <= 5) {
-                        Log.d(
-                            TAG,
-                            "seg v=$variant i=$segIdx t=$track code=${res.code} tok=${tokenMs}ms(${if (cached) "hit" else "miss"}) cdn=${cdnMs}ms tot=${totalMs}ms len=${res.body.contentLength()}",
-                        )
-                    }
-                    res
                 } else {
-                    val tokStart = System.currentTimeMillis()
-                    val manifestReq = buildManifestRequest(request, session)
-                    val tokMs = System.currentTimeMillis() - tokStart
-                    val cdnStart = System.currentTimeMillis()
-                    var res = upstreamClient.newCall(manifestReq).execute()
+                    val res = upstreamClient.newCall(buildManifestRequest(request, session)).execute()
                     if (res.code == 403) {
                         res.close()
                         Log.w(TAG, "CDN 403 for manifest $path, retrying with fresh token")
-                        res = upstreamClient.newCall(buildManifestRequest(request, session)).execute()
+                        upstreamClient.newCall(buildManifestRequest(request, session)).execute()
+                    } else {
+                        res
                     }
-                    Log.d(TAG, "man ${path.substringAfterLast('/')} code=${res.code} tok=${tokMs}ms cdn=${System.currentTimeMillis() - cdnStart}ms")
-                    res
                 }
             }
         } catch (e: SocketTimeoutException) {
@@ -386,13 +365,10 @@ internal class AnimeNexusStreamInterceptor(
         segIdx: Int,
         track: Int,
         forceRefresh: Boolean = false,
-    ): Triple<Request, Long, Boolean> {
+    ): Request {
         val pathname = request.url.encodedPath
-        val wasCached = !forceRefresh && session.hasCachedSegmentToken(variant, segIdx, track)
-        val tokStart = System.currentTimeMillis()
         val token = session.requestSegmentToken(variant, segIdx, track, pathname, forceRefresh = forceRefresh)
             ?: throw IOException("Failed to acquire segment token")
-        val tokenMs = System.currentTimeMillis() - tokStart
 
         // Prefetch upcoming segment tokens in the background so MPV doesn't stall on Socket.IO.
         val pct = prefetchPercent().coerceIn(0, 100)
@@ -409,7 +385,7 @@ internal class AnimeNexusStreamInterceptor(
             .build()
 
         val headers = commonCdnHeaders(session)
-        return Triple(request.newBuilder().url(signedUrl).headers(headers).build(), tokenMs, wasCached)
+        return request.newBuilder().url(signedUrl).headers(headers).build()
     }
 
     private fun scheduleSegmentPrefetch(
