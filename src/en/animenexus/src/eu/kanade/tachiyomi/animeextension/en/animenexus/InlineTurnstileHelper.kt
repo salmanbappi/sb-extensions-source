@@ -308,20 +308,18 @@ internal object InlineTurnstileHelper {
     }
 
     @SuppressLint("PrivateApi", "DiscouragedPrivateApi")
-    private fun findResumedActivity(): Activity? {
-        return runCatching {
-            val threadClass = Class.forName("android.app.ActivityThread")
-            val thread = threadClass.getMethod("currentActivityThread").invoke(null)
-            val activities = threadClass.getDeclaredField("mActivities")
-                .apply { isAccessible = true }
-                .get(thread) as Map<*, *>
-            activities.values.firstNotNullOfOrNull { record ->
-                val cls = record!!.javaClass
-                val paused = cls.getDeclaredField("paused").apply { isAccessible = true }.getBoolean(record)
-                if (paused) null else cls.getDeclaredField("activity").apply { isAccessible = true }.get(record) as? Activity
-            }
-        }.getOrNull()?.takeIf { !it.isFinishing && !it.isDestroyed }
-    }
+    private fun findResumedActivity(): Activity? = runCatching {
+        val threadClass = Class.forName("android.app.ActivityThread")
+        val thread = threadClass.getMethod("currentActivityThread").invoke(null)
+        val activities = threadClass.getDeclaredField("mActivities")
+            .apply { isAccessible = true }
+            .get(thread) as Map<*, *>
+        activities.values.firstNotNullOfOrNull { record ->
+            val cls = record!!.javaClass
+            val paused = cls.getDeclaredField("paused").apply { isAccessible = true }.getBoolean(record)
+            if (paused) null else cls.getDeclaredField("activity").apply { isAccessible = true }.get(record) as? Activity
+        }
+    }.getOrNull()?.takeIf { !it.isFinishing && !it.isDestroyed }
 
     private val WIDGET_RECT_SCRIPT = """
         (function() {
