@@ -587,26 +587,185 @@ abstract class AnimeNexus :
             .set("Referer", "$baseUrl/")
             .set("Origin", baseUrl)
             .build()
-        return listOf(
-            Video(
-                videoUrl = hlsUrl,
-                videoTitle = "AnimeNexus - Auto",
-                headers = streamHeaders,
+
+        val masterPlaylist = streamInterceptor.fetchMasterPlaylist(hlsUrl)
+        val expanded = if (!masterPlaylist.isNullOrBlank()) {
+            parseMasterVariants(
+                masterUrl = hlsUrl,
+                playlistText = masterPlaylist,
+                streamHeaders = streamHeaders,
                 subtitleTracks = subtitleTracks,
-            ),
-        )
+            )
+        } else {
+            emptyList()
+        }
+
+        return expanded.ifEmpty {
+            listOf(
+                Video(
+                    videoUrl = hlsUrl,
+                    videoTitle = "AnimeNexus - Auto",
+                    headers = streamHeaders,
+                    subtitleTracks = subtitleTracks,
+                ),
+            )
+        }
+    }
+
+    private fun parseMasterVariants(
+        masterUrl: String,
+        playlistText: String,
+        streamHeaders: Headers,
+        subtitleTracks: List<Track>,
+    ): List<Video> {
+        val baseHttpUrl = masterUrl.toHttpUrl()
+        val lines = playlistText.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+
+        data class AudioTrackInfo(val groupId: String, val label: String, val url: String)
+        data class VideoVariantInfo(val label: String, val height: Int, val bandwidth: Long, val audioGroupId: String?, val url: String)
+
+        val audioTracks = mutableListOf<AudioTrackInfo>()
+        val videoVariants = mutableListOf<VideoVariantInfo>()
+
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i]
+            when {
+                line.startsWith("#EXT-X-MEDIA:") && line.contains("TYPE=AUDIO") -> {
+                    val uri = ATTR_URI_REGEX.find(line)?.groupValues?.get(1)
+                    if (!uri.isNullOrBlank()) {
+                        val groupId = ATTR_GROUP_ID_REGEX.find(line)?.groupValues?.get(1).orEmpty()
+                        val name = ATTR_NAME_REGEX.find(line)?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
+                        val lang = ATTR_LANG_REGEX.find(line)?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
+                        val label = normalizeAudioLabel(name ?: lang ?: "Default")
+                        val resolvedUrl = baseHttpUrl.resolve(uri)?.toString() ?: uri
+                        audioTracks.add(AudioTrackInfo(groupId, label, resolvedUrl))
+                    }
+                }
+
+                line.startsWith("#EXT-X-STREAM-INF:") -> {
+                    val nextLine = lines.getOrNull(i + 1)
+                    if (nextLine != null && !nextLine.startsWith("#")) {
+                        val res = ATTR_RES_REGEX.find(line)?.groupValues?.get(1)
+                        val height = res?.substringAfter('x')?.toIntOrNull() ?: 0
+                        val bw = ATTR_BW_REGEX.find(line)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+                        val audioGroup = ATTR_AUDIO_REGEX.find(line)?.groupValues?.get(1)
+                        val qualityLabel = standardQuality(height, res)
+                        val resolvedUrl = baseHttpUrl.resolve(nextLine)?.toString() ?: nextLine
+                        videoVariants.add(VideoVariantInfo(qualityLabel, height, bw, audioGroup, resolvedUrl))
+                        i++
+                    }
+                }
+            }
+            i++
+        }
+
+        if (videoVariants.isEmpty()) return emptyList()
+
+        // Dedupe variants by resolution label keeping highest bandwidth.
+        val uniqueVariants = videoVariants
+            .groupBy { it.label }
+            .values
+            .map { group -> group.maxByOrNull { it.bandwidth }!! }
+
+        val videos = mutableListOf<Video>()
+        val seen = mutableSetOf<String>()
+
+        if (audioTracks.isNotEmpty()) {
+            audioTracks.forEach { audio ->
+                uniqueVariants.forEach { variant ->
+                    val title = "${audio.label} - ${variant.label}"
+                    val dedupeKey = "$title|${variant.url}|${audio.url}"
+                    if (seen.add(dedupeKey)) {
+                        videos.add(
+                            Video(
+                                videoUrl = variant.url,
+                                videoTitle = title,
+                                headers = streamHeaders,
+                                subtitleTracks = subtitleTracks,
+                                audioTracks = listOf(Track(audio.url, audio.label)),
+                            ),
+                        )
+                    }
+                }
+            }
+        } else {
+            uniqueVariants.forEach { variant ->
+                val title = variant.label
+                val dedupeKey = "$title|${variant.url}"
+                if (seen.add(dedupeKey)) {
+                    videos.add(
+                        Video(
+                            videoUrl = variant.url,
+                            videoTitle = title,
+                            headers = streamHeaders,
+                            subtitleTracks = subtitleTracks,
+                        ),
+                    )
+                }
+            }
+        }
+
+        return videos
+    }
+
+    private fun normalizeAudioLabel(raw: String): String = when {
+        raw.equals("jpn", ignoreCase = true) || raw.equals("ja", ignoreCase = true) || raw.contains("japanese", ignoreCase = true) -> "Japanese"
+        raw.equals("eng", ignoreCase = true) || raw.equals("en", ignoreCase = true) || raw.contains("english", ignoreCase = true) -> "English"
+        raw.equals("hin", ignoreCase = true) || raw.equals("hi", ignoreCase = true) || raw.contains("hindi", ignoreCase = true) -> "Hindi"
+        else -> raw.replaceFirstChar { it.uppercase() }
+    }
+
+    private fun standardQuality(height: Int, rawRes: String?): String = when {
+        height >= 2000 -> "2160p"
+        height >= 1400 -> "1440p"
+        height >= 1000 -> "1080p"
+        height >= 700 -> "720p"
+        height >= 450 -> "480p"
+        height >= 340 -> "360p"
+        height >= 200 -> "240p"
+        height > 0 -> "${height}p"
+        !rawRes.isNullOrBlank() -> rawRes
+        else -> "Auto"
     }
 
     override fun List<Video>.sortVideos(): List<Video> {
-        val preferred = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT) ?: PREF_QUALITY_DEFAULT
+        val preferredQuality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT) ?: PREF_QUALITY_DEFAULT
+        val preferredAudio = preferences.getString(PREF_AUDIO_KEY, PREF_AUDIO_DEFAULT) ?: PREF_AUDIO_DEFAULT
+
+        fun audioRank(title: String): Int {
+            val lang = title.substringBefore(" - ")
+            if (preferredAudio != "auto" && lang.equals(preferredAudio, ignoreCase = true)) return -1
+            return when {
+                lang.equals("Japanese", ignoreCase = true) -> 0
+                lang.equals("English", ignoreCase = true) -> 1
+                lang.equals("Hindi", ignoreCase = true) -> 2
+                else -> 3
+            }
+        }
+
+        fun qualityValue(title: String): Int =
+            Regex("""(\d{3,4})p""").find(title)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+
         return sortedWith(
-            compareByDescending { it.videoTitle.contains(preferred, ignoreCase = true) },
+            compareBy<Video> { audioRank(it.videoTitle) }
+                .thenBy { it.videoTitle.substringBefore(" - ") }
+                .thenByDescending { it.videoTitle.contains(preferredQuality, ignoreCase = true) }
+                .thenByDescending { qualityValue(it.videoTitle) },
         )
     }
 
     // ============================== Preferences ===========================
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
+        screen.addListPreference(
+            key = PREF_AUDIO_KEY,
+            title = "Preferred audio",
+            entries = listOf("Japanese", "English", "Auto"),
+            entryValues = listOf("Japanese", "English", "auto"),
+            default = PREF_AUDIO_DEFAULT,
+            summary = "%s",
+        )
         screen.addListPreference(
             key = PREF_QUALITY_KEY,
             title = "Preferred quality",
@@ -653,10 +812,20 @@ abstract class AnimeNexus :
 
     companion object {
         private val VIDEO_ID_REGEX = Regex("""/api/anime/video/([^/]+)/stream/""")
+        private val ATTR_URI_REGEX = Regex("""URI="([^"]+)"""")
+        private val ATTR_GROUP_ID_REGEX = Regex("""GROUP-ID="([^"]+)"""")
+        private val ATTR_NAME_REGEX = Regex("""NAME="([^"]+)"""")
+        private val ATTR_LANG_REGEX = Regex("""LANGUAGE="([^"]+)"""")
+        private val ATTR_RES_REGEX = Regex("""RESOLUTION=(\d+x\d+)""")
+        private val ATTR_BW_REGEX = Regex("""BANDWIDTH=(\d+)""")
+        private val ATTR_AUDIO_REGEX = Regex("""AUDIO="([^"]+)"""")
 
         private const val PAGE_SIZE = 20
         private const val EPISODES_PER_PAGE = 50
         private const val MAX_EPISODE_PAGES = 40
+
+        private const val PREF_AUDIO_KEY = "pref_audio"
+        private const val PREF_AUDIO_DEFAULT = "Japanese"
 
         private const val PREF_QUALITY_KEY = "pref_quality"
         private const val PREF_QUALITY_DEFAULT = "1080"

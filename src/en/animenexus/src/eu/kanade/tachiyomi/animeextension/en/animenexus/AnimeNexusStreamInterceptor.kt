@@ -177,6 +177,30 @@ internal class AnimeNexusStreamInterceptor(
         sessions.remove(videoId)?.close()
     }
 
+    /**
+     * Fetches the authenticated master HLS playlist text so [AnimeNexus] can expand
+     * every `(audioTrack × quality)` entry cleanly in the Qualities sheet.
+     */
+    fun fetchMasterPlaylist(hlsUrl: String): String? {
+        val session = activeVideoId?.let { sessions[it] }
+            ?: sessions.values.firstOrNull { it.isReady() }
+            ?: return null
+        val req = Request.Builder().url(hlsUrl).build()
+        val signedReq = buildMasterRequest(req, session)
+        return runCatching {
+            upstreamClient.newCall(signedReq).execute().use { res ->
+                if (!res.isSuccessful) {
+                    Log.w(TAG, "fetchMasterPlaylist HTTP ${res.code}")
+                    null
+                } else {
+                    res.body.string()
+                }
+            }
+        }.onFailure { e ->
+            Log.w(TAG, "fetchMasterPlaylist failed: ${e.message}")
+        }.getOrNull()
+    }
+
     override fun handles(url: HttpUrl): Boolean {
         val host = url.host
         val path = url.encodedPath
@@ -423,7 +447,9 @@ internal class AnimeNexusStreamInterceptor(
                     }
 
                     override fun onMessage(webSocket: WebSocket, text: String) {
-                        Log.d(TAG, "ws<< ${text.take(300)}")
+                        if (!text.startsWith("43/video,") && text != "2") {
+                            Log.d(TAG, "ws<< ${text.take(300)}")
+                        }
                         handleMessage(webSocket, text)
                     }
 
