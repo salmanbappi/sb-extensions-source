@@ -207,7 +207,7 @@ internal class AnimeNexusStreamInterceptor(
                 if (segMatch != null) {
                     val variant = segMatch.groupValues[1]
                     val segIdx = segMatch.groupValues[2].toIntOrNull() ?: 0
-                    val track = segMatch.groupValues[3]
+                    val track = segMatch.groupValues[3].toIntOrNull() ?: 0
                     buildSegmentRequest(request, session, variant, segIdx, track)
                 } else {
                     buildManifestRequest(request, session)
@@ -263,7 +263,7 @@ internal class AnimeNexusStreamInterceptor(
         session: SocketSession,
         variant: String,
         segIdx: Int,
-        track: String,
+        track: Int,
     ): Request {
         val pathname = request.url.encodedPath
         val token = session.requestSegmentToken(variant, segIdx, track, pathname)
@@ -545,10 +545,10 @@ internal class AnimeNexusStreamInterceptor(
         fun requestSegmentToken(
             variant: String,
             segIdx: Int,
-            track: String,
+            track: Int,
             segmentPath: String,
         ): String? {
-            val body = """{"requestType":"segment","variant":${quoteJson(variant)},"segIdx":$segIdx,"track":${quoteJson(track)},"videoId":${quoteJson(videoId)},"segmentUrl":${quoteJson(segmentPath)}}"""
+            val body = """{"requestType":"segment","variant":${quoteJson(variant)},"segIdx":$segIdx,"track":$track,"videoId":${quoteJson(videoId)},"segmentUrl":${quoteJson(segmentPath)}}"""
             return emitGetToken(body)
         }
 
