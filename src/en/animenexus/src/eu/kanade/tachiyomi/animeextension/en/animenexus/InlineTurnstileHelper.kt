@@ -52,6 +52,7 @@ internal object InlineTurnstileHelper {
         val turnstileToken: String? = null,
         val fingerprint: String? = null,
         val attestationJson: String? = null,
+        val webViewUserAgent: String? = null,
     )
 
     private const val TAG = "AnimeNexusTurnstile"
@@ -79,6 +80,7 @@ internal object InlineTurnstileHelper {
         val capturedToken = AtomicReference<String?>(null)
         val capturedFingerprint = AtomicReference<String?>(null)
         val capturedAttestation = AtomicReference<String?>(null)
+        val capturedUserAgent = AtomicReference<String?>(null)
         val mainFrameChallenge = AtomicBoolean(false)
         val widgetFoundAt = arrayOf(0L)
         val startedAt = System.currentTimeMillis()
@@ -248,6 +250,7 @@ internal object InlineTurnstileHelper {
                     loadWithOverviewMode = true
                     cacheMode = WebSettings.LOAD_DEFAULT
                 }
+                capturedUserAgent.set(settings.userAgentString)
                 Log.d(TAG, "WebView UA=${settings.userAgentString} | extUA=$userAgent")
                 val cm = CookieManager.getInstance()
                 cm.setAcceptCookie(true)
@@ -387,6 +390,7 @@ internal object InlineTurnstileHelper {
             turnstileToken = capturedToken.get(),
             fingerprint = capturedFingerprint.get(),
             attestationJson = capturedAttestation.get(),
+            webViewUserAgent = capturedUserAgent.get(),
         )
     }
 
@@ -408,7 +412,7 @@ internal object InlineTurnstileHelper {
     private fun syncCookies(watchUrl: String, host: String, cookieJar: CookieJar) {
         val cm = CookieManager.getInstance()
         cm.flush()
-        val rawCookies = listOf(watchUrl, "https://$host/", "https://api.$host/")
+        val rawCookies = listOf(watchUrl, "https://$host/", "https://api.$host/", "https://prd-socket.$host/")
             .mapNotNull { cm.getCookie(it) }
             .flatMap { it.split(';') }
             .map { it.trim() }
@@ -419,6 +423,7 @@ internal object InlineTurnstileHelper {
             watchUrl.toHttpUrlOrNull(),
             "https://$host/".toHttpUrlOrNull(),
             "https://api.$host/".toHttpUrlOrNull(),
+            "https://prd-socket.$host/".toHttpUrlOrNull(),
         )
         urls.forEach { target ->
             val parsed = rawCookies.mapNotNull { Cookie.parse(target, it) }

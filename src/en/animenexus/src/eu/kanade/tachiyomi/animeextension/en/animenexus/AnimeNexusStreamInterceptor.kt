@@ -397,7 +397,10 @@ internal class AnimeNexusStreamInterceptor(
                     }
 
                     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                        Log.w(TAG, "Socket failure: ${t.message}")
+                        val server = response?.header("server")
+                        val cfMit = response?.header("cf-mitigated")
+                        val body = runCatching { response?.body?.string()?.take(200) }.getOrNull()
+                        Log.w(TAG, "Socket failure: ${t.message} (HTTP ${response?.code}, server=$server, cf=$cfMit, body=$body)")
                         connected = false
                         authFailed = true
                         readyLatch.countDown()
