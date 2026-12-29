@@ -55,16 +55,9 @@ abstract class AnimePahe :
     override fun headersBuilder() = super.headersBuilder()
         .set("Referer", "$baseUrl/")
 
-    private val interceptor = CloudflareInterceptor(network.client) { cfBypassUserAgent }
-    override val client = network.client.newBuilder()
-        .addInterceptor(interceptor)
-        .build()
+    override val client = network.client
 
-    private val extractorClient by lazy {
-        client.newBuilder().apply {
-            interceptors().removeAll { it is CloudflareInterceptor }
-        }.build()
-    }
+    private val extractorClient by lazy { client }
 
     override val supportsLatest = false
 

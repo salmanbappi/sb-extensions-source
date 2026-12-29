@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "AnimePahe"
-    versionCode = 89
+    versionCode = 90
     contentWarning = ContentWarning.MIXED
     libVersion = "16"
 
