@@ -407,6 +407,8 @@ internal object InlineTurnstileHelper {
                         }
                         if (body.turnstileToken) {
                             try { AnimeNexusTurnstile.onToken(body.turnstileToken, body.fingerprint || ''); } catch (e) {}
+                            // Prevent the page from consuming this one-time Turnstile token before OkHttp uses it.
+                            return Promise.resolve(new Response('{}', { status: 499, headers: { 'Content-Type': 'application/json' } }));
                         }
                     }
                 } catch (e) {}

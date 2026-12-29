@@ -105,11 +105,12 @@ internal class AnimeNexusStreamInterceptor(
         var proofSecret: String? = null
 
         val attOk = upstreamClient.newCall(req).execute().use { res ->
+            val rawBody = res.body.string()
             if (!res.isSuccessful) {
-                Log.w(TAG, "ws-token failed HTTP ${res.code}")
+                Log.w(TAG, "ws-token failed HTTP ${res.code}: ${rawBody.take(300)}")
                 return@use false
             }
-            val obj = runCatching { json.parseToJsonElement(res.body.string()).jsonObject }.getOrNull()
+            val obj = runCatching { json.parseToJsonElement(rawBody).jsonObject }.getOrNull()
                 ?: return@use false
             refId = obj["refId"]?.jsonPrimitive?.content
                 ?: obj["ref"]?.jsonPrimitive?.content
@@ -117,7 +118,11 @@ internal class AnimeNexusStreamInterceptor(
                 ?: obj["wireProofKey"]?.jsonPrimitive?.content
                 ?: obj["secret"]?.jsonPrimitive?.content
                 ?: obj["key"]?.jsonPrimitive?.content
-            !refId.isNullOrBlank()
+            if (refId.isNullOrBlank()) {
+                Log.w(TAG, "ws-token missing refId: ${rawBody.take(300)}")
+                return@use false
+            }
+            true
         }
 
         if (!attOk) return false
