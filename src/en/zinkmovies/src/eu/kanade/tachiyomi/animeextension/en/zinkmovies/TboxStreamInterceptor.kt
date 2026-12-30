@@ -89,7 +89,7 @@ class TboxStreamInterceptor(
         }
 
         val source = try {
-            clientProvider().readZipEntry(zipUrl, info.entry, upstreamHeaders)
+            clientProvider().readZipEntry(zipUrl, info.entry, upstreamHeaders).buffer()
         } catch (e: Exception) {
             return error(request, 502, "Bad Gateway")
         }
