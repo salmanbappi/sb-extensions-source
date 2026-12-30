@@ -36,9 +36,11 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
 import uy.kohesive.injekt.injectLazy
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Locale
 import kotlin.time.Duration.Companion.seconds
@@ -53,6 +55,14 @@ abstract class ZinkMovies :
     private val preferences by getPreferencesLazy()
     private val json: Json by injectLazy()
 
+    @Volatile
+    private var gofileGuestToken: String? = null
+    @Volatile
+    private var gofileTokenFailedAt: Long = 0L
+    @Volatile
+    private var gofileContentsBlockedAt: Long = 0L
+    private val gofileTokenLock = Any()
+
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 4, period = 1.seconds)
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
@@ -60,13 +70,13 @@ abstract class ZinkMovies :
 
     // ============================== Popular ===============================
     override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
-        val url = if (page > 1) "$baseUrl/trending/page/$page/" else "$baseUrl/trending/"
+        val url = if (page > 1) "$baseUrl/category/trending-movies/page/$page/" else "$baseUrl/category/trending-movies/"
         client.newCall(GET(url, headers)).execute().use { parseAnimeListPage(it, page) }
     }
 
     // ============================== Latest ================================
     override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
-        val url = if (page > 1) "$baseUrl/movies/page/$page/" else "$baseUrl/movies/"
+        val url = if (page > 1) "$baseUrl/page/$page/" else "$baseUrl/"
         client.newCall(GET(url, headers)).execute().use { parseAnimeListPage(it, page) }
     }
 
@@ -74,7 +84,7 @@ abstract class ZinkMovies :
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
         if (query.isNotBlank()) {
             val encodedQuery = URLEncoder.encode(query, "UTF-8")
-            val url = "$baseUrl/page/$page/?s=$encodedQuery"
+            val url = if (page > 1) "$baseUrl/page/$page/?s=$encodedQuery" else "$baseUrl/?s=$encodedQuery"
             return@withContext client.newCall(GET(url, headers)).execute().use { parseAnimeListPage(it, page) }
         }
 
@@ -91,8 +101,12 @@ abstract class ZinkMovies :
             }
         }
 
-        val targetPath = categoryPath.ifBlank { "movies" }
-        val url = if (page > 1) "$baseUrl/$targetPath/page/$page/" else "$baseUrl/$targetPath/"
+        val url = when {
+            categoryPath.isBlank() && page > 1 -> "$baseUrl/page/$page/"
+            categoryPath.isBlank() -> "$baseUrl/"
+            page > 1 -> "$baseUrl/$categoryPath/page/$page/"
+            else -> "$baseUrl/$categoryPath/"
+        }
         client.newCall(GET(url, headers)).execute().use { parseAnimeListPage(it, page) }
     }
 
@@ -103,6 +117,41 @@ abstract class ZinkMovies :
 
     private fun parseAnimeListPage(response: Response, page: Int): AnimesPage {
         val doc = response.asJsoup()
+
+        // Current theme: poster cards inside .movies-grid
+        val cards = doc.select(".movies-grid a[href]")
+            .filter { it.selectFirst(".poster-card") != null }
+            .mapNotNull { linkEl ->
+                val card = linkEl.selectFirst(".poster-card") ?: return@mapNotNull null
+                val href = linkEl.attr("href").trim()
+                if (href.isBlank() || href.startsWith("javascript") || href == "$baseUrl/" || href.contains("#")) {
+                    return@mapNotNull null
+                }
+
+                val imgEl = card.selectFirst(".poster-image img, img")
+                val imgUrl = imgEl?.attr("data-lazy-src")?.takeIf { it.isNotBlank() }
+                    ?: imgEl?.attr("data-src")?.takeIf { it.isNotBlank() }
+                    ?: imgEl?.attr("abs:src")?.takeIf { it.isNotBlank() }
+                    ?: imgEl?.attr("src")
+
+                val rawTitle = card.selectFirst(".poster-title")?.text()?.takeIf { it.isNotBlank() }
+                    ?: imgEl?.attr("alt")?.takeIf { it.isNotBlank() }
+                    ?: linkEl.attr("title").takeIf { it.isNotBlank() }
+                    ?: linkEl.text()
+
+                SAnime.create().apply {
+                    title = cleanAnimeTitle(rawTitle)
+                    setUrlWithoutDomain(href)
+                    thumbnail_url = imgUrl
+                    fetch_type = FetchType.Episodes
+                }
+            }
+
+        if (cards.isNotEmpty() || doc.selectFirst(".movies-grid") != null) {
+            return AnimesPage(cards, hasNextPage(doc, page))
+        }
+
+        // Legacy theme fallback
         val animeList = doc.select("article.item, div.items article, article[id^=post-]").mapNotNull { element ->
             val linkEl = element.selectFirst("div.poster a, .data h3 a, h3 a, a") ?: return@mapNotNull null
             val href = linkEl.attr("href")
@@ -122,14 +171,28 @@ abstract class ZinkMovies :
             }
         }
 
-        val hasNext = doc.select(".horizontal-pagination a.next-page, .pagination a.next-page, a.next-page, a.page-numbers:contains(${page + 1})").isNotEmpty()
-        return AnimesPage(animeList, hasNext)
+        return AnimesPage(animeList, hasNextPage(doc, page))
+    }
+
+    private fun hasNextPage(doc: Document, page: Int): Boolean {
+        if (doc.selectFirst("a.page-btn.next-btn, nav.pagination a.next-btn, .pagination a.next-btn") != null) {
+            return true
+        }
+        if (doc.select("a.page-num").any { it.text().trim() == "${page + 1}" }) {
+            return true
+        }
+        return doc.select(".horizontal-pagination a.next-page, .pagination a.next-page, a.next-page, .page-numbers a:contains(${page + 1})").isNotEmpty()
     }
 
     private fun cleanAnimeTitle(title: String): String = title
         .replace(Regex("""\s*\{[^}]*\}"""), "")
+        .replace(Regex("""(?i)\s*\[[^\]]*\].*$"""), "")
+        .replace(Regex("""(?i)\s*\((?:S\d+|Complete|Ep\s*\d+|Episode\s*\d+)[^)]*\).*$"""), "")
+        .replace(Regex("""(?i)\s*(?:HQ[- ]?HDTC|HQ[- ]?HDTS).*$"""), "")
         .replace(Regex("""\s*(Dual Audio|Multi Audio|Hindi Dubbed|Hindi Movie|CR WEB-DL|WEB-DL|BluRay|HDTC|ESubs|MSubs|NF|Hollywood|Bollywood).*""", RegexOption.IGNORE_CASE), "")
         .replace(Regex("""(?i)\s*ZinkMovies(\.org|\.mobi)?"""), "")
+        .replace(Regex("""(?i)^\s*Download\s+"""), "")
+        .replace(Regex("""[\s\-–|]+$"""), "")
         .trim()
         .ifEmpty { title.trim() }
 
@@ -149,30 +212,65 @@ abstract class ZinkMovies :
         }
 
         val updatedAnime = if (fetchDetails) parseAnimeDetails(doc, anime) else anime
-        val updatedEpisodes = if (fetchEpisodes) parseEpisodeList(doc, anime) else episodes
+        val updatedEpisodes = if (fetchEpisodes) withContext(Dispatchers.IO) { parseEpisodeList(doc, anime) } else episodes
         return SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
     private fun parseAnimeDetails(doc: Document, anime: SAnime): SAnime {
-        val rawTitle = doc.selectFirst(".sheader h1, .data h1, .post-title h1, h1:not(.text-logo), .entry-title")?.text() ?: anime.title
-        val posterEl = doc.selectFirst("div.poster img, .sheader .poster img, img[itemprop=image]")
-        val posterUrl = posterEl?.attr("data-lazy-src")?.ifEmpty { posterEl.attr("abs:src").ifEmpty { posterEl.attr("src") } }
+        val root = doc.selectFirst("article.post-content") ?: doc
+        val rawTitle = root.selectFirst(
+            "h1.post-title, .post-header h1, .sheader h1, .data h1, .post-title h1, h1:not(.text-logo), .entry-title",
+        )?.text() ?: anime.title
+        val posterEl = root.selectFirst(
+            "img[alt=Poster], img[alt=poster], img.md-scraped-img, .sheader .poster img, div.poster img, img[itemprop=image]",
+        )
+        val posterUrl = posterEl?.attr("data-lazy-src")?.takeIf { it.isNotBlank() }
+            ?: posterEl?.attr("data-src")?.takeIf { it.isNotBlank() }
+            ?: posterEl?.attr("abs:src")?.takeIf { it.isNotBlank() }
+            ?: posterEl?.attr("src")
 
-        val synopsis = doc.selectFirst("div.wp-content, div[itemprop=description], #info .wp-content")?.text()
-            ?.substringBefore("Multi Audio")
-            ?.substringBefore("Dual Audio")
-            ?.substringBefore("Download")
-            ?.trim() ?: ""
+        val infoLines = root.select("strong").map { it.text().trim() }
+        fun infoValue(label: String): String? = infoLines.firstOrNull { it.contains(label, ignoreCase = true) }
 
-        val ratingText = doc.selectFirst(".starstruck-rating span.dt_rating_vgs, span[itemprop=ratingValue]")?.text()
-        val score = ratingText?.toDoubleOrNull()
-        val releaseDate = doc.selectFirst("span.date, span[itemprop=dateCreated]")?.text() ?: ""
-        val country = doc.selectFirst("span.country")?.text() ?: ""
+        val score = infoValue("IMDb Rating")?.let {
+            Regex("""([0-9]+(?:\.[0-9]+)?)\s*/\s*10""").find(it)?.groupValues?.get(1)?.toDoubleOrNull()
+        }
+        val genreInfo = infoValue("Genre")
+            ?.let { Regex("""(?i)Genre\s*:?-?\s*(.+)$""").find(it)?.groupValues?.get(1)?.trim() }
+            .orEmpty()
+        val country = infoValue("Country")
+            ?.let { Regex("""(?i)Country\s*:?-?\s*(.+)$""").find(it)?.groupValues?.get(1)?.trim() }
+            .orEmpty()
+        val releaseDate = root.selectFirst("span.post-date, .post-date, span.date, span[itemprop=dateCreated]")
+            ?.text()
+            ?.trim()
+            .orEmpty()
+
+        val storylineHeading = root.select("h1, h2, h3, h4, h5").firstOrNull {
+            it.text().contains("Storyline", ignoreCase = true)
+        }
+        var storylineEl: Element? = storylineHeading?.nextElementSibling()
+        while (storylineEl != null && (storylineEl.tagName() == "hr" || storylineEl.text().isBlank())) {
+            storylineEl = storylineEl.nextElementSibling()
+        }
+        val synopsis = (storylineEl?.text() ?: root.selectFirst("div.wp-content, div[itemprop=description], #info .wp-content")?.text())
+            .orEmpty()
+            .substringBefore("Multi Audio")
+            .substringBefore("Dual Audio")
+            .substringBefore("Download")
+            .trim()
+
+        val genreText = root.select("div.post-categories a.category-tag, div.post-categories a, div.sgeneros a, .genres a")
+            .map { it.text().trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString()
+            .ifBlank { genreInfo }
 
         return SAnime.create().apply {
             title = cleanAnimeTitle(rawTitle)
             thumbnail_url = posterUrl ?: anime.thumbnail_url
-            genre = doc.select("div.sgeneros a, .genres a").joinToString { it.text() }
+            genre = genreText
             status = SAnime.COMPLETED
 
             description = buildString {
@@ -181,15 +279,62 @@ abstract class ZinkMovies :
                     append("${"★".repeat(full)}${"☆".repeat(5 - full)} ${"%.2f".format(score)}\n\n")
                 }
                 if (synopsis.isNotBlank()) append("$synopsis\n\n")
-                if (releaseDate.isNotBlank()) append("Released: $releaseDate\n")
+                if (releaseDate.isNotBlank()) append("Updated: $releaseDate\n")
                 if (country.isNotBlank()) append("Country: $country\n")
             }.trim()
         }
     }
 
     // ============================== Episodes ==============================
-    private fun parseEpisodeList(doc: Document, anime: SAnime): List<SEpisode> {
-        // 1. Check for LinkStore batch buttons (TV Series)
+    private suspend fun parseEpisodeList(doc: Document, anime: SAnime): List<SEpisode> {
+        val pageTitle = doc.selectFirst(
+            "h1.post-title, .post-header h1, .sheader h1, .data h1, h1:not(.text-logo), .entry-title",
+        )?.text() ?: doc.title()
+        val seasonNum = Regex("""(?i)Season\s*0*(\d+)""").find(pageTitle)?.groupValues?.get(1)?.toIntOrNull()
+            ?: Regex("""(?i)\(S0*(\d+)\b""").find(pageTitle)?.groupValues?.get(1)?.toIntOrNull()
+            ?: 1
+
+        // 0. Current theme: file-dl gateway buttons
+        val fileDlButtons = doc.select("a.file-dl-btn[href], a[href*=/file-dl/]")
+            .mapNotNull { btn ->
+                val href = btn.attr("abs:href").ifEmpty { btn.attr("href") }
+                if (href.isBlank()) null else btn.text().trim() to href
+            }
+            .distinctBy { it.second }
+
+        if (fileDlButtons.isNotEmpty()) {
+            val episodeMode = fileDlButtons.any { it.first.contains("Single Episode", ignoreCase = true) } ||
+                (pageTitle.contains("Season", ignoreCase = true) && !pageTitle.contains("Full Movie", ignoreCase = true))
+
+            if (episodeMode) {
+                val episodeNumbers = fileDlButtons.parallelCatchingFlatMap { (_, href) ->
+                    val lsDoc = client.newCall(GET(href, headers)).execute().use { it.asJsoup() }
+                    lsDoc.select(".ep-download-box").mapNotNull { box ->
+                        Regex("""(?i)Episode\s*0*(\d+)""").find(box.text())?.groupValues?.get(1)?.toIntOrNull()
+                    }
+                }.toSortedSet()
+
+                if (episodeNumbers.isNotEmpty()) {
+                    return episodeNumbers.map { epNum ->
+                        SEpisode.create().apply {
+                            name = "Episode $epNum"
+                            setUrlWithoutDomain("${anime.url}#season=$seasonNum&ep=$epNum")
+                            episode_number = epNum.toFloat()
+                        }
+                    }
+                }
+            }
+
+            return listOf(
+                SEpisode.create().apply {
+                    name = "Full Movie"
+                    setUrlWithoutDomain("${anime.url}#movie")
+                    episode_number = 1f
+                },
+            )
+        }
+
+        // 1. Legacy LinkStore batch buttons (TV Series)
         val linkStoreButtons = doc.select("a[href*=linkstore.zinkcloud.net], a[href*=linkstore.]")
 
         if (linkStoreButtons.isNotEmpty()) {
@@ -278,6 +423,47 @@ abstract class ZinkMovies :
         val doc = withContext(Dispatchers.IO) {
             client.newCall(GET(baseAnimePath, headers)).execute().use { it.asJsoup() }
         }
+
+        val serverMap = mutableMapOf<String, MutableList<Pair<String, String>>>()
+        fun addServerEntry(quality: String, serverName: String, url: String) {
+            if (serverName in excludedServers) return
+            synchronized(serverMap) {
+                val list = serverMap.getOrPut(serverName) { mutableListOf() }
+                if (list.none { it.first == quality && it.second == url }) {
+                    list.add(Pair(quality, url))
+                }
+            }
+        }
+
+        // New theme: file-dl gateway buttons, each page exposing HubCloud/GDFlix links
+        val fileDlButtons = doc.select("a.file-dl-btn[href], a[href*=/file-dl/]")
+            .mapNotNull { btn ->
+                val href = btn.attr("abs:href").ifEmpty { btn.attr("href") }
+                if (href.isBlank()) null else btn.text().trim() to href
+            }
+            .distinctBy { it.second }
+
+        if (fileDlButtons.isNotEmpty()) {
+            fileDlButtons.parallelCatchingFlatMap { (label, href) ->
+                val quality = extractQuality(label)
+                val page = client.newCall(GET(href, headers)).execute().use { it.asJsoup() }
+                val scopes = if (isMovie) {
+                    listOfNotNull(page.selectFirst(".server-buttons"))
+                } else {
+                    page.select(".ep-download-box").filter { box ->
+                        Regex("""(?i)Episode\s*0*(\d+)""").find(box.text())?.groupValues?.get(1)?.toIntOrNull() == targetEp
+                    }
+                }
+                scopes.flatMap { scope ->
+                    scope.select("a[href]").mapNotNull { a ->
+                        val url = a.attr("abs:href").ifEmpty { a.attr("href") }
+                        val server = serverNameOf(a.text(), url) ?: return@mapNotNull null
+                        Triple(quality, server, url)
+                    }
+                }
+            }.forEach { (quality, server, url) -> addServerEntry(quality, server, url) }
+        }
+
         val qualityFiles = mutableListOf<Pair<String, String>>()
 
         if (isMovie) {
@@ -360,21 +546,8 @@ abstract class ZinkMovies :
             }
         }
 
-        // Map: ServerName -> List of "Quality|StreamOrPageUrl"
-        val serverMap = mutableMapOf<String, MutableList<Pair<String, String>>>()
-
         qualityFiles.parallelCatchingFlatMap { (quality, fileUrl) ->
-            val resolvedServers = resolveServersForFile(fileUrl)
-            synchronized(serverMap) {
-                resolvedServers.forEach { (serverName, url) ->
-                    if (serverName !in excludedServers) {
-                        val list = serverMap.getOrPut(serverName) { mutableListOf() }
-                        if (list.none { it.first == quality && it.second == url }) {
-                            list.add(Pair(quality, url))
-                        }
-                    }
-                }
-            }
+            resolveServersForFile(fileUrl).forEach { (serverName, url) -> addServerEntry(quality, serverName, url) }
             emptyList<Unit>()
         }
 
@@ -584,6 +757,10 @@ abstract class ZinkMovies :
                     resolveHubCloud(serverUrl, quality)
                 }
 
+                serverName == "GDFlix" || serverUrl.contains("gdflix") || serverUrl.contains("gdlink") || serverUrl.contains("only-apis") -> {
+                    resolveGdflix(serverUrl, quality)
+                }
+
                 serverName == "Fast Cloud" -> {
                     val finalUrl = if (serverUrl.contains("/cflare/")) {
                         getRedirectUrl(serverUrl, "$baseUrl/")
@@ -645,7 +822,7 @@ abstract class ZinkMovies :
                     when {
                         label.contains("fsl") || label.contains("download file") -> {
                             val directLink = if (href.contains("r2.cloudflarestorage.com")) href else getRedirectUrl(href, downloadHref)
-                            if (directLink.isNotBlank()) {
+                            if (directLink.isNotBlank() && isStreamReachable(directLink, downloadHref)) {
                                 list.add(
                                     Video(
                                         videoUrl = directLink,
@@ -690,22 +867,191 @@ abstract class ZinkMovies :
                             }
                         }
 
+                        label.contains("gofile") -> {
+                            list.addAll(resolveGofile(href, qualityLabel))
+                        }
+
                         label.contains("pixeldrain") || label.contains("pixel") -> {
                             val pxlMatch = Regex("""var\s+pxl\s*=\s*"([^"]+)"""").find(doc2.html())
                             val realLink = pxlMatch?.groupValues?.get(1) ?: href
                             val fileId = realLink.substringAfterLast("/u/").substringAfterLast("/file/").substringBefore("?")
                             if (fileId.isNotBlank()) {
-                                list.add(
-                                    Video(
-                                        videoUrl = "https://pixeldrain.com/api/file/$fileId?download",
-                                        videoTitle = "$qualityLabel - HubCloud [Pixeldrain]",
-                                        headers = headers,
-                                        resolution = parseResolution(qualityLabel),
-                                    ),
-                                )
+                                val pixeldrainUrl = "https://pixeldrain.com/api/file/$fileId?download"
+                                if (isStreamReachable(pixeldrainUrl, downloadHref)) {
+                                    list.add(
+                                        Video(
+                                            videoUrl = pixeldrainUrl,
+                                            videoTitle = "$qualityLabel - HubCloud [Pixeldrain]",
+                                            headers = headers,
+                                            resolution = parseResolution(qualityLabel),
+                                        ),
+                                    )
+                                }
                             }
                         }
                     }
+                }
+            }
+        } catch (e: Exception) {
+            // ignore
+        }
+        return list
+    }
+
+    private fun resolveGofile(gofileUrl: String, baseQuality: String): List<Video> {
+        val code = gofileUrl.substringAfter("/d/", "").substringBefore("/").substringBefore("?").substringBefore("#")
+        if (code.isBlank()) return emptyList()
+        if (System.currentTimeMillis() - gofileContentsBlockedAt < 120_000L) return emptyList()
+        val token = gofileToken() ?: return emptyList()
+        val contentUrl = "https://api.gofile.io/contents/$code?contentFilter=&page=1&pageSize=1000&sortField=name&sortDirection=1"
+        val reqHeaders = Headers.Builder()
+            .add("User-Agent", GOFILE_UA)
+            .add("Accept", "application/json, text/plain, */*")
+            .add("Authorization", "Bearer $token")
+            .add("X-Website-Token", gofileWebsiteToken(token))
+            .add("X-BL", GOFILE_LANG)
+            .add("Referer", "https://gofile.io/")
+            .add("Origin", "https://gofile.io")
+            .build()
+
+        val (statusCode, body) = try {
+            client.newCall(GET(contentUrl, reqHeaders)).execute().use { it.code to it.body.string() }
+        } catch (e: Exception) {
+            gofileContentsBlockedAt = System.currentTimeMillis()
+            return emptyList()
+        }
+        if (statusCode !in 200..299) {
+            if (statusCode == 429) gofileContentsBlockedAt = System.currentTimeMillis()
+            if (statusCode == 401) gofileGuestToken = null
+            return emptyList()
+        }
+
+        val root = try {
+            json.parseToJsonElement(body).jsonObject
+        } catch (e: Exception) {
+            return emptyList()
+        }
+        val status = root["status"]?.jsonPrimitive?.content
+        if (status != "ok") {
+            if (status == "error-rateLimit") gofileContentsBlockedAt = System.currentTimeMillis()
+            if (status?.contains("token", ignoreCase = true) == true) gofileGuestToken = null
+            return emptyList()
+        }
+
+        val data = root["data"]?.jsonObject ?: return emptyList()
+        val links = mutableListOf<String>()
+        val children = data["children"]?.jsonObject
+        if (children != null) {
+            children.values.forEach { child ->
+                val childObj = child.jsonObject
+                if (childObj["type"]?.jsonPrimitive?.content == "file") {
+                    childObj["link"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }?.let { links.add(it) }
+                }
+            }
+        } else {
+            data["link"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }?.let { links.add(it) }
+        }
+
+        return links.mapNotNull { link ->
+            if (!isStreamReachable(link, "https://gofile.io/", cookie = "accountToken=$token")) return@mapNotNull null
+            Video(
+                videoUrl = link,
+                videoTitle = "$baseQuality - HubCloud [Gofile]",
+                headers = headers.newBuilder()
+                    .set("Referer", "https://gofile.io/")
+                    .set("User-Agent", GOFILE_UA)
+                    .set("Cookie", "accountToken=$token")
+                    .build(),
+                resolution = parseResolution(baseQuality),
+            )
+        }
+    }
+
+    private fun gofileToken(): String? {
+        gofileGuestToken?.let { return it }
+        if (System.currentTimeMillis() - gofileTokenFailedAt < 30_000L) return null
+        return synchronized(gofileTokenLock) {
+            gofileGuestToken
+                ?: createGofileAccount()?.also { gofileGuestToken = it }
+                ?: run {
+                    gofileTokenFailedAt = System.currentTimeMillis()
+                    null
+                }
+        }
+    }
+
+    private fun createGofileAccount(): String? = try {
+        val request = Request.Builder()
+            .url("https://api.gofile.io/accounts")
+            .post("{}".toRequestBody("application/json".toMediaType()))
+            .header("User-Agent", GOFILE_UA)
+            .header("Accept", "application/json, text/plain, */*")
+            .header("Referer", "https://gofile.io/")
+            .header("Origin", "https://gofile.io")
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (response.code !in 200..299) {
+                null
+            } else {
+                json.parseToJsonElement(response.body.string()).jsonObject["data"]
+                    ?.jsonObject?.get("token")?.jsonPrimitive?.content
+            }
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun gofileWebsiteToken(token: String): String {
+        val bucket = System.currentTimeMillis() / 1000L / 14400L
+        val payload = "$GOFILE_UA::$GOFILE_LANG::$token::$bucket::$GOFILE_SALT"
+        val digest = MessageDigest.getInstance("SHA-256").digest(payload.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { (it.toInt() and 0xFF).toString(16).padStart(2, '0') }
+    }
+
+    private fun isStreamReachable(url: String, referer: String, cookie: String? = null): Boolean = try {
+        val headerBuilder = headers.newBuilder()
+            .set("Referer", referer)
+            .set("User-Agent", GOFILE_UA)
+        if (cookie != null) headerBuilder.set("Cookie", cookie)
+        val request = GET(url, headerBuilder.build()).newBuilder().header("Range", "bytes=0-1023").build()
+        client.newCall(request).execute().use { response ->
+            val contentType = response.header("Content-Type").orEmpty().lowercase()
+            response.code in 200..299 && !contentType.startsWith("text/html")
+        }
+    } catch (e: Exception) {
+        false
+    }
+
+    private fun resolveGdflix(gdflixUrl: String, baseQuality: String): List<Video> {
+        val list = mutableListOf<Video>()
+        try {
+            val resp = client.newCall(GET(gdflixUrl, headers)).execute()
+            val finalUrl = resp.request.url.toString()
+            val html = resp.body.string()
+            resp.close()
+
+            val doc = Jsoup.parse(html, finalUrl)
+            val cflareHref = doc.selectFirst("a[href*=/cflare/]")?.attr("abs:href").orEmpty()
+            if (cflareHref.isNotBlank()) {
+                val cfResp = client.newCall(GET(cflareHref, headers.newBuilder().set("Referer", finalUrl).build())).execute()
+                val cfUrl = cfResp.request.url.toString()
+                val cfHtml = cfResp.body.string()
+                cfResp.close()
+
+                val cfDoc = Jsoup.parse(cfHtml, cfUrl)
+                val directLink = cfDoc.selectFirst(
+                    "a:contains(Cloud Resume Download), a[href*=cloud-dl], a[href*=.workers.dev]",
+                )?.attr("abs:href").orEmpty()
+
+                if (directLink.isNotBlank()) {
+                    list.add(
+                        Video(
+                            videoUrl = directLink,
+                            videoTitle = "$baseQuality - GDFlix (ZIP)",
+                            headers = headers,
+                            resolution = parseResolution(baseQuality),
+                        ),
+                    )
                 }
             }
         } catch (e: Exception) {
@@ -745,6 +1091,22 @@ abstract class ZinkMovies :
         else -> 0
     }
 
+    private fun extractQuality(text: String): String =
+        Regex("""(?i)(2160p|4k|1080p|720p|480p|360p)""").find(text)?.groupValues?.get(1)?.uppercase() ?: "HD"
+
+    private fun serverNameOf(text: String, url: String): String? {
+        val lowerText = text.lowercase()
+        val lowerUrl = url.lowercase()
+        return when {
+            lowerText.contains("hubcloud") || lowerUrl.contains("hubcloud") || lowerUrl.contains("gamerxyt") -> "HubCloud"
+            lowerText.contains("gdflix") ||
+                lowerUrl.contains("gdflix") ||
+                lowerUrl.contains("only-apis") ||
+                lowerUrl.contains("gdlink") -> "GDFlix"
+            else -> null
+        }
+    }
+
     // ============================ Preferences & Sorting ===================
     override fun List<Video>.sortVideos(): List<Video> {
         val prefQuality = preferences.getString(PREF_QUALITY_KEY, PREF_QUALITY_DEFAULT) ?: PREF_QUALITY_DEFAULT
@@ -761,8 +1123,8 @@ abstract class ZinkMovies :
             title = "Preferred Server",
             default = PREF_SERVER_DEFAULT,
             summary = "%s",
-            entries = listOf("Fast Cloud", "HubCloud", "GDFlix", "FilePress"),
-            entryValues = listOf("Fast Cloud", "HubCloud", "GDFlix", "FilePress"),
+            entries = listOf("HubCloud", "GDFlix", "Fast Cloud", "FilePress"),
+            entryValues = listOf("HubCloud", "GDFlix", "Fast Cloud", "FilePress"),
         )
         screen.addListPreference(
             key = PREF_QUALITY_KEY,
@@ -776,18 +1138,21 @@ abstract class ZinkMovies :
             key = PREF_EXCLUDE_SERVERS_KEY,
             title = "Exclude Servers",
             summary = "Select server folders to hide",
-            entries = listOf("Fast Cloud", "HubCloud", "GDFlix", "FilePress"),
-            entryValues = listOf("Fast Cloud", "HubCloud", "GDFlix", "FilePress"),
+            entries = listOf("HubCloud", "GDFlix", "Fast Cloud", "FilePress"),
+            entryValues = listOf("HubCloud", "GDFlix", "Fast Cloud", "FilePress"),
             default = emptySet(),
         )
     }
 
     companion object {
         private const val PREF_SERVER_KEY = "pref_server"
-        private const val PREF_SERVER_DEFAULT = "Fast Cloud"
+        private const val PREF_SERVER_DEFAULT = "HubCloud"
         private const val PREF_QUALITY_KEY = "pref_quality"
         private const val PREF_QUALITY_DEFAULT = "1080"
         private const val PREF_EXCLUDE_SERVERS_KEY = "pref_exclude_servers"
+        private const val GOFILE_UA = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
+        private const val GOFILE_LANG = "en-US"
+        private const val GOFILE_SALT = "12af056dacea0b"
         private val DATE_FORMAT = SimpleDateFormat("yyyy-MM-dd", Locale.US)
     }
 }

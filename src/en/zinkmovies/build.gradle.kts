@@ -6,14 +6,14 @@ plugins {
 
 yuzono {
     name = "ZinkMovies"
-    versionCode = 11
+    versionCode = 13
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "en"
         baseUrl {
-            custom("https://new2.zinkmovies.mobi")
+            custom("https://new4.zinkmovies.casa")
         }
     }
 }
