@@ -57,8 +57,10 @@ abstract class ZinkMovies :
 
     @Volatile
     private var gofileGuestToken: String? = null
+
     @Volatile
     private var gofileTokenFailedAt: Long = 0L
+
     @Volatile
     private var gofileContentsBlockedAt: Long = 0L
     private val gofileTokenLock = Any()
@@ -1091,18 +1093,19 @@ abstract class ZinkMovies :
         else -> 0
     }
 
-    private fun extractQuality(text: String): String =
-        Regex("""(?i)(2160p|4k|1080p|720p|480p|360p)""").find(text)?.groupValues?.get(1)?.uppercase() ?: "HD"
+    private fun extractQuality(text: String): String = Regex("""(?i)(2160p|4k|1080p|720p|480p|360p)""").find(text)?.groupValues?.get(1)?.uppercase() ?: "HD"
 
     private fun serverNameOf(text: String, url: String): String? {
         val lowerText = text.lowercase()
         val lowerUrl = url.lowercase()
         return when {
             lowerText.contains("hubcloud") || lowerUrl.contains("hubcloud") || lowerUrl.contains("gamerxyt") -> "HubCloud"
+
             lowerText.contains("gdflix") ||
                 lowerUrl.contains("gdflix") ||
                 lowerUrl.contains("only-apis") ||
                 lowerUrl.contains("gdlink") -> "GDFlix"
+
             else -> null
         }
     }
