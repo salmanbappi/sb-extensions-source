@@ -1,7 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.en.zinkmovies
 
-import androidx.preference.PreferenceScreen
 import android.util.Base64
+import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -1165,10 +1165,9 @@ abstract class ZinkMovies :
         }
     }
 
-    private fun qualityMatches(name: String, quality: String): Boolean =
-        name.contains(quality, ignoreCase = true) ||
-            (quality == "4K" && name.contains("2160p", ignoreCase = true)) ||
-            (quality == "2160P" && name.contains("4k", ignoreCase = true))
+    private fun qualityMatches(name: String, quality: String): Boolean = name.contains(quality, ignoreCase = true) ||
+        (quality == "4K" && name.contains("2160p", ignoreCase = true)) ||
+        (quality == "2160P" && name.contains("4k", ignoreCase = true))
 
     private fun hitMatchesEpisode(name: String, season: Int, ep: Int): Boolean {
         val se = Regex("""(?i)S0*(\d+)\s*E0*(\d+)""").find(name)

@@ -39,8 +39,7 @@ class TboxStreamInterceptor(
             .set("Accept-Encoding", "identity")
             .build()
 
-    override fun handles(url: HttpUrl): Boolean =
-        url.host.equals(HOST, ignoreCase = true) && url.encodedPath == PATH
+    override fun handles(url: HttpUrl): Boolean = url.host.equals(HOST, ignoreCase = true) && url.encodedPath == PATH
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
@@ -113,15 +112,14 @@ class TboxStreamInterceptor(
             .build()
     }
 
-    private fun responseHeaders(start: Long, endExclusive: Long, total: Long, length: Long, partial: Boolean): Headers =
-        Headers.Builder()
-            .add("Content-Type", VIDEO_TYPE.toString())
-            .add("Accept-Ranges", "bytes")
-            .add("Content-Length", length.toString())
-            .apply {
-                if (partial) add("Content-Range", "bytes $start-${endExclusive - 1}/$total")
-            }
-            .build()
+    private fun responseHeaders(start: Long, endExclusive: Long, total: Long, length: Long, partial: Boolean): Headers = Headers.Builder()
+        .add("Content-Type", VIDEO_TYPE.toString())
+        .add("Accept-Ranges", "bytes")
+        .add("Content-Length", length.toString())
+        .apply {
+            if (partial) add("Content-Range", "bytes $start-${endExclusive - 1}/$total")
+        }
+        .build()
 
     private fun zipInfo(zipUrl: String): ZipInfo? {
         cache[zipUrl]?.let { return it }
@@ -187,14 +185,12 @@ class TboxStreamInterceptor(
         return start to endInclusive + 1
     }
 
-    private fun readUInt16(b: ByteArray, off: Int): Int =
-        (b[off].toInt() and 0xFF) or ((b[off + 1].toInt() and 0xFF) shl 8)
+    private fun readUInt16(b: ByteArray, off: Int): Int = (b[off].toInt() and 0xFF) or ((b[off + 1].toInt() and 0xFF) shl 8)
 
-    private fun readUInt32(b: ByteArray, off: Int): Long =
-        (b[off].toLong() and 0xFF) or
-            ((b[off + 1].toLong() and 0xFF) shl 8) or
-            ((b[off + 2].toLong() and 0xFF) shl 16) or
-            ((b[off + 3].toLong() and 0xFF) shl 24)
+    private fun readUInt32(b: ByteArray, off: Int): Long = (b[off].toLong() and 0xFF) or
+        ((b[off + 1].toLong() and 0xFF) shl 8) or
+        ((b[off + 2].toLong() and 0xFF) shl 16) or
+        ((b[off + 3].toLong() and 0xFF) shl 24)
 
     private fun readUInt64(b: ByteArray, off: Int): Long {
         var value = 0L
