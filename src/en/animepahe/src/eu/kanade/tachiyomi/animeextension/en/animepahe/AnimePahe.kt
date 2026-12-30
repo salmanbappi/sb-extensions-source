@@ -187,11 +187,24 @@ abstract class AnimePahe :
             response = client.newCall(request).await()
         }
 
-        if (response.code == 429 || response.headers["Content-Type"]?.contains("text/html") == true) {
+        if (response.code == 429) {
             val code = response.code
             val contentType = response.headers["Content-Type"].orEmpty()
             response.close()
             throw IOException("You have been rate limited (HTTP $code, $contentType). Wait a few seconds and refresh")
+        }
+
+        if (response.headers["Content-Type"]?.contains("text/html") == true) {
+            val code = response.code
+            val contentType = response.headers["Content-Type"].orEmpty()
+            val cfMitigated = response.headers["cf-mitigated"]
+            response.close()
+            val message = if (code in listOf(403, 503) || cfMitigated.equals("challenge", ignoreCase = true)) {
+                "Cloudflare challenge blocked the request (HTTP $code, $contentType). Open in WebView and refresh."
+            } else {
+                "Unexpected HTML response (HTTP $code, $contentType). Wait a few seconds and refresh."
+            }
+            throw IOException(message)
         }
 
         return popularAnimeParse(response)
@@ -292,9 +305,24 @@ abstract class AnimePahe :
             response = client.newCall(request).await()
         }
 
-        if (response.code == 429 || response.headers["Content-Type"]?.contains("text/html") == true) {
+        if (response.code == 429) {
+            val code = response.code
+            val contentType = response.headers["Content-Type"].orEmpty()
             response.close()
-            throw IOException("You are being rate limited. Wait a few seconds and try again.")
+            throw IOException("You are being rate limited (HTTP $code, $contentType). Wait a few seconds and try again.")
+        }
+
+        if (response.headers["Content-Type"]?.contains("text/html") == true) {
+            val code = response.code
+            val contentType = response.headers["Content-Type"].orEmpty()
+            val cfMitigated = response.headers["cf-mitigated"]
+            response.close()
+            val message = if (code in listOf(403, 503) || cfMitigated.equals("challenge", ignoreCase = true)) {
+                "Cloudflare challenge blocked the request (HTTP $code, $contentType). Open in WebView and try again."
+            } else {
+                "Unexpected HTML response (HTTP $code, $contentType). Wait a few seconds and try again."
+            }
+            throw IOException(message)
         }
 
         return searchAnimeParse(response)
