@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.animeextension.en.zinkmovies
 
 import androidx.preference.PreferenceScreen
+import android.util.Base64
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilter
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -16,6 +17,7 @@ import extensions.utils.asJsoup
 import keiyoushi.annotation.Source
 import keiyoushi.source.AniSource
 import keiyoushi.source.model.SAnimeUpdate
+import keiyoushi.source.stream.StreamInterceptor
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.getPreferencesLazy
@@ -24,6 +26,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.FormBody
@@ -64,6 +67,11 @@ abstract class ZinkMovies :
     @Volatile
     private var gofileContentsBlockedAt: Long = 0L
     private val gofileTokenLock = Any()
+
+    private data class SearchHit(val name: String, val url: String)
+
+    private val tboxStreamInterceptor: StreamInterceptor = TboxStreamInterceptor({ client }, { headers })
+    override val streamInterceptors: List<StreamInterceptor> = listOf(tboxStreamInterceptor)
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 4, period = 1.seconds)
 
@@ -269,7 +277,7 @@ abstract class ZinkMovies :
             .joinToString()
             .ifBlank { genreInfo }
 
-        return SAnime.create().apply {
+        return anime.apply {
             title = cleanAnimeTitle(rawTitle)
             thumbnail_url = posterUrl ?: anime.thumbnail_url
             genre = genreText
@@ -327,6 +335,80 @@ abstract class ZinkMovies :
                 }
             }
 
+            return listOf(
+                SEpisode.create().apply {
+                    name = "Full Movie"
+                    setUrlWithoutDomain("${anime.url}#movie")
+                    episode_number = 1f
+                },
+            )
+        }
+
+        // Older template: quality buttons resolve through HubCloud's search API
+        val searchRecoverButtons = doc.select("a[href*=search-recover.php]")
+            .mapNotNull { btn ->
+                val href = btn.attr("abs:href").ifEmpty { btn.attr("href") }
+                if (href.isBlank()) null else btn.text().trim() to href
+            }
+            .distinctBy { it.second }
+
+        if (searchRecoverButtons.isNotEmpty()) {
+            val episodeMode = searchRecoverButtons.any { it.first.contains("Single Epis", ignoreCase = true) } ||
+                (pageTitle.contains("Season", ignoreCase = true) && !pageTitle.contains("Full Movie", ignoreCase = true))
+            if (episodeMode) {
+                val episodeButtons = searchRecoverButtons
+                    .filter { it.first.contains("Single Epis", ignoreCase = true) }
+                    .ifEmpty { searchRecoverButtons.filter { !it.first.contains("Zip", ignoreCase = true) } }
+                    .distinctBy { searchRecoverKey(it.second) }
+                val hits = episodeButtons.parallelCatchingFlatMap { (_, href) ->
+                    resolveSearchRecoverHits(href, allPages = true)
+                }
+                val episodes = parseSearchRecoverEpisodes(
+                    hits,
+                    seasonNum,
+                    seasonRangeFromTitle(pageTitle),
+                    anime,
+                )
+                if (episodes.isNotEmpty()) return episodes
+            }
+
+            return listOf(
+                SEpisode.create().apply {
+                    name = "Full Movie"
+                    setUrlWithoutDomain("${anime.url}#movie")
+                    episode_number = 1f
+                },
+            )
+        }
+
+        // mdrive archive template (e.g. Signal): EP labels inside archive pages
+        val mdriveButtons = doc.select("a[href*=mdrive.lol/archive/]")
+            .mapNotNull { btn ->
+                val href = btn.attr("abs:href").ifEmpty { btn.attr("href") }
+                if (href.isBlank()) null else btn.text().trim() to href
+            }
+            .distinctBy { it.second }
+
+        if (mdriveButtons.isNotEmpty()) {
+            val episodeMode = mdriveButtons.any { it.first.contains("Single Epis", ignoreCase = true) } ||
+                (pageTitle.contains("Season", ignoreCase = true) && !pageTitle.contains("Full Movie", ignoreCase = true))
+            if (episodeMode) {
+                val pairs = mutableSetOf<Pair<Int, Int>>()
+                mdriveButtons
+                    .filter { !it.first.contains("Zip", ignoreCase = true) }
+                    .parallelCatchingFlatMap { (_, href) ->
+                        val archive = client.newCall(GET(href, headers)).execute().use { it.asJsoup() }
+                        val archiveTitle = archive.selectFirst("h1.entry-title, h1")?.text() ?: archive.title()
+                        val archiveSeason = Regex("""(?i)Season\s*0*(\d+)""").find(archiveTitle)
+                            ?.groupValues?.get(1)?.toIntOrNull() ?: seasonNum
+                        archive.select("h5").mapNotNull { h ->
+                            val ep = Regex("""(?i)^\s*EP\s*0*(\d+)""").find(h.text())
+                                ?.groupValues?.get(1)?.toIntOrNull()
+                            if (ep == null) null else archiveSeason to ep
+                        }
+                    }.forEach { pairs.add(it) }
+                if (pairs.isNotEmpty()) return episodesFromPairs(pairs, anime)
+            }
             return listOf(
                 SEpisode.create().apply {
                     name = "Full Movie"
@@ -463,6 +545,69 @@ abstract class ZinkMovies :
                         Triple(quality, server, url)
                     }
                 }
+            }.forEach { (quality, server, url) -> addServerEntry(quality, server, url) }
+        }
+
+        val searchRecoverButtons = doc.select("a[href*=search-recover.php]")
+            .mapNotNull { btn ->
+                val href = btn.attr("abs:href").ifEmpty { btn.attr("href") }
+                if (href.isBlank()) null else btn.text().trim() to href
+            }
+            .distinctBy { it.second }
+
+        if (searchRecoverButtons.isNotEmpty()) {
+            if (isMovie) {
+                searchRecoverButtons.parallelCatchingFlatMap { (label, href) ->
+                    val quality = extractQuality(label)
+                    val hit = resolveSearchRecoverHits(href, allPages = false)
+                        .firstOrNull { qualityMatches(it.name, quality) }
+                    if (hit != null) listOf(Triple(quality, "HubCloud", hit.url)) else emptyList()
+                }.forEach { (quality, server, url) -> addServerEntry(quality, server, url) }
+            } else {
+                searchRecoverButtons
+                    .filter { it.first.contains("Single Epis", ignoreCase = true) }
+                    .distinctBy { it.first.substringBefore("Single", "").trim().lowercase() + "|" + searchRecoverKey(it.second) }
+                    .parallelCatchingFlatMap { (label, href) ->
+                        val quality = extractQuality(label)
+                        val hit = resolveSearchRecoverHits(href, allPages = true)
+                            .firstOrNull { qualityMatches(it.name, quality) && hitMatchesEpisode(it.name, targetSeason, targetEp) }
+                        if (hit != null) listOf(Triple(quality, "HubCloud", hit.url)) else emptyList()
+                    }.forEach { (quality, server, url) -> addServerEntry(quality, server, url) }
+            }
+        }
+
+        val mdriveButtons = doc.select("a[href*=mdrive.lol/archive/]")
+            .mapNotNull { btn ->
+                val href = btn.attr("abs:href").ifEmpty { btn.attr("href") }
+                if (href.isBlank()) null else btn.text().trim() to href
+            }
+            .filter { it.first.contains("Single Epis", ignoreCase = true) }
+            .distinctBy { it.second }
+
+        if (!isMovie && mdriveButtons.isNotEmpty()) {
+            mdriveButtons.parallelCatchingFlatMap { (_, href) ->
+                val archive = client.newCall(GET(href, headers)).execute().use { it.asJsoup() }
+                val archiveTitle = archive.selectFirst("h1.entry-title, h1")?.text() ?: archive.title()
+                val archiveSeason = Regex("""(?i)Season\s*0*(\d+)""").find(archiveTitle)
+                    ?.groupValues?.get(1)?.toIntOrNull() ?: targetSeason
+                if (archiveSeason != targetSeason) return@parallelCatchingFlatMap emptyList()
+                val head = archive.select("h5").firstOrNull { h ->
+                    Regex("""(?i)^\s*EP\s*0*(\d+)""").find(h.text())?.groupValues?.get(1)?.toIntOrNull() == targetEp
+                } ?: return@parallelCatchingFlatMap emptyList()
+                val quality = extractQuality(head.text())
+                val entries = mutableListOf<Triple<String, String, String>>()
+                var sibling: Element? = head.nextElementSibling()
+                while (true) {
+                    val current = sibling ?: break
+                    if (Regex("""(?i)^\s*EP\s*0*(\d+)""").containsMatchIn(current.text())) break
+                    current.select("a[href]").forEach { anchor ->
+                        val url = anchor.attr("abs:href").ifEmpty { anchor.attr("href") }
+                        val server = serverNameOf(anchor.text(), url) ?: return@forEach
+                        entries.add(Triple(quality, server, url))
+                    }
+                    sibling = current.nextElementSibling()
+                }
+                entries
             }.forEach { (quality, server, url) -> addServerEntry(quality, server, url) }
         }
 
@@ -817,6 +962,8 @@ abstract class ZinkMovies :
                 }
                 val qualityLabel = cardHeaderQuality ?: baseQuality
 
+                var tboxHref: String? = null
+                var tboxQuality: String? = null
                 doc2.select("a.btn, a[class*=btn]").forEach { btn ->
                     val href = btn.attr("abs:href").ifEmpty { btn.attr("href") }
                     val label = btn.text().lowercase()
@@ -873,6 +1020,13 @@ abstract class ZinkMovies :
                             list.addAll(resolveGofile(href, qualityLabel))
                         }
 
+                        label.contains("tbox") -> {
+                            if (tboxHref == null) {
+                                tboxHref = href
+                                tboxQuality = qualityLabel
+                            }
+                        }
+
                         label.contains("pixeldrain") || label.contains("pixel") -> {
                             val pxlMatch = Regex("""var\s+pxl\s*=\s*"([^"]+)"""").find(doc2.html())
                             val realLink = pxlMatch?.groupValues?.get(1) ?: href
@@ -893,11 +1047,191 @@ abstract class ZinkMovies :
                         }
                     }
                 }
+
+                if (list.isEmpty() && tboxHref != null) {
+                    val quality = tboxQuality ?: qualityLabel
+                    val zipUrl = resolveTboxZip(tboxHref!!, downloadHref)
+                    if (zipUrl.isNotBlank()) {
+                        list.add(
+                            Video(
+                                videoUrl = "https://${TboxStreamInterceptor.HOST}${TboxStreamInterceptor.PATH}?url=${URLEncoder.encode(zipUrl, "UTF-8")}",
+                                videoTitle = "$quality - HubCloud [TBOX]",
+                                headers = headers,
+                                resolution = parseResolution(quality),
+                            ),
+                        )
+                    }
+                }
             }
         } catch (e: Exception) {
             // ignore
         }
         return list
+    }
+
+    private fun resolveSearchRecoverHits(searchUrl: String, allPages: Boolean): List<SearchHit> {
+        val httpUrl = searchUrl.toHttpUrlOrNull() ?: return emptyList()
+        val rawQuery = httpUrl.queryParameter("q").orEmpty()
+        if (rawQuery.isBlank()) return emptyList()
+        val decoded = try {
+            String(Base64.decode(rawQuery, Base64.DEFAULT), Charsets.UTF_8)
+        } catch (e: Exception) {
+            rawQuery
+        }
+        val query = decoded.replace(Regex("""(?i)^\s*Download\s+"""), "").trim()
+        val apiUrl = httpUrl.newBuilder()
+            .setQueryParameter("api", "search")
+            .setQueryParameter("q", query)
+            .setQueryParameter("page", "1")
+            .build()
+        val hits = mutableListOf<SearchHit>()
+        var page = 1
+        while (page <= 10) {
+            val pageUrl = apiUrl.newBuilder().setQueryParameter("page", page.toString()).build()
+            val body = try {
+                val request = Request.Builder()
+                    .url(pageUrl)
+                    .headers(
+                        headers.newBuilder()
+                            .set("Accept", "application/json")
+                            .set("Referer", searchUrl)
+                            .build(),
+                    )
+                    .build()
+                client.newCall(request).execute().use { response ->
+                    if (response.code !in 200..299) "" else response.body.string()
+                }
+            } catch (e: Exception) {
+                return hits
+            }
+            if (body.isBlank()) return hits
+            val root = try {
+                json.parseToJsonElement(body).jsonObject
+            } catch (e: Exception) {
+                return hits
+            }
+            val pageHits = root["hits"]?.jsonArray ?: return hits
+            pageHits.forEach { hit ->
+                val obj = hit.jsonObject
+                val url = obj["url"]?.jsonPrimitive?.content.orEmpty()
+                if (url.isNotBlank()) {
+                    hits.add(SearchHit(obj["file_name"]?.jsonPrimitive?.content.orEmpty(), url))
+                }
+            }
+            if (!allPages) return hits
+            val found = root["found"]?.jsonPrimitive?.content?.toIntOrNull() ?: hits.size
+            if (pageHits.isEmpty() || hits.size >= found || page >= 10) return hits
+            page++
+        }
+        return hits
+    }
+
+    private fun parseSearchRecoverEpisodes(
+        hits: List<SearchHit>,
+        fallbackSeason: Int,
+        allowedSeasons: Set<Int>?,
+        anime: SAnime,
+    ): List<SEpisode> {
+        val pairs = mutableSetOf<Pair<Int, Int>>()
+        for (hit in hits) {
+            if (hit.name.endsWith(".zip", ignoreCase = true)) continue
+            val se = Regex("""(?i)S0*(\d+)\s*E0*(\d+)""").find(hit.name)
+            if (se != null) {
+                val season = se.groupValues[1].toInt()
+                if (allowedSeasons == null || season in allowedSeasons) {
+                    pairs.add(season to se.groupValues[2].toInt())
+                }
+                continue
+            }
+            val ep = Regex("""(?i)Episode\s*0*(\d+)""").find(hit.name)?.groupValues?.get(1)?.toIntOrNull()
+                ?: Regex("""(?i)\bE0*(\d+)\b""").find(hit.name)?.groupValues?.get(1)?.toIntOrNull()
+                ?: continue
+            if (allowedSeasons == null || fallbackSeason in allowedSeasons) {
+                pairs.add(fallbackSeason to ep)
+            }
+        }
+        return episodesFromPairs(pairs, anime)
+    }
+
+    private fun episodesFromPairs(pairs: Collection<Pair<Int, Int>>, anime: SAnime): List<SEpisode> {
+        val sorted = pairs.sortedWith(compareBy<Pair<Int, Int>> { it.first }.thenBy { it.second })
+        val multiSeason = sorted.map { it.first }.distinct().size > 1
+        return sorted.map { (season, ep) ->
+            SEpisode.create().apply {
+                name = if (multiSeason) "Season $season - Episode $ep" else "Episode $ep"
+                setUrlWithoutDomain("${anime.url}#season=$season&ep=$ep")
+                episode_number = if (multiSeason) (season * 100 + ep).toFloat() else ep.toFloat()
+            }
+        }
+    }
+
+    private fun qualityMatches(name: String, quality: String): Boolean =
+        name.contains(quality, ignoreCase = true) ||
+            (quality == "4K" && name.contains("2160p", ignoreCase = true)) ||
+            (quality == "2160P" && name.contains("4k", ignoreCase = true))
+
+    private fun hitMatchesEpisode(name: String, season: Int, ep: Int): Boolean {
+        val se = Regex("""(?i)S0*(\d+)\s*E0*(\d+)""").find(name)
+        if (se != null) {
+            return se.groupValues[1].toInt() == season && se.groupValues[2].toInt() == ep
+        }
+        val e = Regex("""(?i)\bE0*(\d+)\b""").find(name) ?: return false
+        return e.groupValues[1].toInt() == ep
+    }
+
+    private fun seasonRangeFromTitle(title: String): Set<Int>? {
+        val range = Regex("""(?i)Season\s*0*(\d+)\s*[-–—]\s*(?:Season\s*)?0*(\d+)""").find(title)
+        if (range != null) {
+            val first = range.groupValues[1].toInt()
+            val last = range.groupValues[2].toInt()
+            if (first <= last) return (first..last).toSet()
+        }
+        val single = Regex("""(?i)Season\s*0*(\d+)""").find(title)
+        if (single != null) return setOf(single.groupValues[1].toInt())
+        return null
+    }
+
+    private fun searchRecoverKey(searchUrl: String): String {
+        val httpUrl = searchUrl.toHttpUrlOrNull() ?: return searchUrl
+        val raw = httpUrl.queryParameter("q").orEmpty()
+        val decoded = try {
+            String(Base64.decode(raw, Base64.DEFAULT), Charsets.UTF_8)
+        } catch (e: Exception) {
+            raw
+        }
+        return httpUrl.host + "|" + decoded.replace(Regex("""(?i)^\s*Download\s+"""), "").trim().lowercase()
+    }
+
+    private fun resolveTboxZip(tboxUrl: String, referer: String): String {
+        if (tboxUrl.contains("workers.dev")) return tboxUrl
+        try {
+            var deadline = System.currentTimeMillis() + 30_000L
+            var etaSeen = false
+            while (System.currentTimeMillis() < deadline) {
+                val response = client.newCall(GET(tboxUrl, headers.newBuilder().set("Referer", referer).build())).execute()
+                val html = response.body.string()
+                response.close()
+                val link = Regex(""""state":"ready","link":"([^"]+)"""")
+                    .find(html)?.groupValues?.get(1)
+                if (link != null) {
+                    return link.replace("\\/", "/").replace("\\u0026", "&")
+                }
+                val state = Regex(""""state":"([^"]+)"""").find(html)?.groupValues?.get(1).orEmpty()
+                if (state.contains("fail", ignoreCase = true) || state.contains("error", ignoreCase = true)) {
+                    return ""
+                }
+                if (!etaSeen) {
+                    val eta = Regex(""""eta":(\d+)""").find(html)?.groupValues?.get(1)?.toLongOrNull() ?: 30L
+                    val waitSeconds = maxOf(30L, minOf(eta + 20L, 90L))
+                    deadline = System.currentTimeMillis() + waitSeconds * 1000L
+                    etaSeen = true
+                }
+                Thread.sleep(1500)
+            }
+            return ""
+        } catch (e: Exception) {
+            return ""
+        }
     }
 
     private fun resolveGofile(gofileUrl: String, baseQuality: String): List<Video> {
