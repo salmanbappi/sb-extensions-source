@@ -77,8 +77,6 @@ internal class AnimeNexusStreamInterceptor(
         }
     }
 
-    private val refererUrl = "$baseUrl/"
-
     private val pairPlaylists = ConcurrentHashMap<String, String>()
 
     private val sessions = ConcurrentHashMap<String, SocketSession>()
@@ -290,17 +288,18 @@ internal class AnimeNexusStreamInterceptor(
             if (isMaster) {
                 upstreamClient.newCall(buildMasterRequest(request, session)).execute()
             } else {
-                val packed = parseSegmentPacked(path)
-                if (packed != -1L) {
-                    val variant = (packed ushr 32).toInt()
-                    val segIdx = ((packed ushr 8) and 0xFFFFFFL).toInt()
-                    val track = (packed and 0xFFL).toInt()
-                    val res = upstreamClient.newCall(buildSegmentRequest(request, session, variant, segIdx, track, packed)).execute()
+                val segMatch = SEGMENT_REGEX.find(path)
+                if (segMatch != null) {
+                    val variant = segMatch.groupValues[1]
+                    val segIdx = segMatch.groupValues[2].toIntOrNull() ?: 0
+                    val track = segMatch.groupValues[3].toIntOrNull() ?: 0
+                    session.markActiveTrack(track)
+                    val res = upstreamClient.newCall(buildSegmentRequest(request, session, variant, segIdx, track)).execute()
                     if (res.code == 403) {
                         res.close()
-                        session.invalidateSegmentToken(packed)
+                        session.invalidateSegmentToken(variant, segIdx, track)
                         Log.w(TAG, "CDN 403 for segment $path, retrying with fresh token")
-                        upstreamClient.newCall(buildSegmentRequest(request, session, variant, segIdx, track, packed, forceRefresh = true)).execute()
+                        upstreamClient.newCall(buildSegmentRequest(request, session, variant, segIdx, track, forceRefresh = true)).execute()
                     } else {
                         res
                     }
@@ -335,7 +334,7 @@ internal class AnimeNexusStreamInterceptor(
         val headers = baseHeaders().newBuilder()
             .set("Accept", "*/*")
             .set("Origin", baseUrl)
-            .set("Referer", refererUrl)
+            .set("Referer", "$baseUrl/")
             .set("X-Challenge", session.challenge)
             .set("X-Encrypted-Secret", session.encryptedSecret)
             .set("X-Session-ID", session.sessionId)
@@ -362,14 +361,13 @@ internal class AnimeNexusStreamInterceptor(
     private fun buildSegmentRequest(
         request: Request,
         session: SocketSession,
-        variant: Int,
+        variant: String,
         segIdx: Int,
         track: Int,
-        key: Long,
         forceRefresh: Boolean = false,
     ): Request {
         val pathname = request.url.encodedPath
-        val token = session.requestSegmentToken(variant, segIdx, track, key, pathname, forceRefresh = forceRefresh)
+        val token = session.requestSegmentToken(variant, segIdx, track, pathname, forceRefresh = forceRefresh)
             ?: throw IOException("Failed to acquire segment token")
 
         // Prefetch upcoming segment tokens in the background so MPV doesn't stall on Socket.IO.
@@ -392,40 +390,40 @@ internal class AnimeNexusStreamInterceptor(
 
     private fun scheduleSegmentPrefetch(
         session: SocketSession,
-        variant: Int,
+        variant: String,
         currentIdx: Int,
         track: Int,
         samplePathname: String,
         lookAhead: Int,
     ) {
-        val dashPos = samplePathname.lastIndexOf('-')
-        if (dashPos <= 0 || !samplePathname.endsWith(".m4s")) return
-        val idxStart = samplePathname.lastIndexOf('_', dashPos - 1) + 1
-        if (idxStart <= 0 || idxStart >= dashPos) return
-        val prefixLen = idxStart
-        val suffixStart = dashPos
+        val idxStr = String.format("%04d", currentIdx)
+        val suffix = "_${variant}_$idxStr-$track.m4s"
+        if (!samplePathname.endsWith(suffix)) return
+        val prefix = samplePathname.removeSuffix(suffix)
 
-        val sb = StringBuilder(samplePathname.length)
         for (offset in 1..lookAhead) {
             val nextIdx = currentIdx + offset
-            val nextKey = packSegmentKey(variant, nextIdx, track)
-            if (!session.tryReservePrefetch(nextKey)) continue
-            sb.setLength(0)
-            sb.append(samplePathname, 0, prefixLen)
-            appendPadded4(sb, nextIdx)
-            sb.append(samplePathname, suffixStart, samplePathname.length)
-            val nextPath = sb.toString()
+            if (!session.tryReservePrefetch(variant, nextIdx, track)) continue
+            val nextPath = "${prefix}_${variant}_${String.format("%04d", nextIdx)}-$track.m4s"
             prefetchExecutor.execute {
                 try {
-                    session.requestSegmentToken(variant, nextIdx, track, nextKey, nextPath, reserved = true)
+                    session.requestSegmentToken(variant, nextIdx, track, nextPath, reserved = true)
                 } finally {
-                    session.releasePrefetchReservation(nextKey)
+                    session.releasePrefetchReservation(variant, nextIdx, track)
                 }
             }
         }
     }
 
-    private fun commonCdnHeaders(session: SocketSession): Headers = session.getOrBuildCdnHeaders(baseHeaders, baseUrl, refererUrl)
+    private fun commonCdnHeaders(session: SocketSession): Headers = baseHeaders().newBuilder()
+        .set("Accept", "*/*")
+        .set("Origin", baseUrl)
+        .set("Referer", "$baseUrl/")
+        .set("X-Video-UUID", session.videoId)
+        .set("X-Client-Fingerprint", session.fingerprint)
+        .set("X-Fingerprint", session.fingerprint)
+        .set("X-Session-ID", session.sessionId)
+        .build()
 
     private fun errorResponse(request: Request, code: Int, message: String): Response = Response.Builder()
         .request(request)
@@ -462,73 +460,8 @@ internal class AnimeNexusStreamInterceptor(
         private val SOCKET_COOKIE_NAMES = setOf("cf_clearance", "anime_nexus_session", "application_viewable", "sid", "nx-anonymous-viewer")
         private val JSON_MEDIA_TYPE = "application/json".toMediaType()
         private val TEXT_MEDIA_TYPE = "text/plain".toMediaType()
-
-        private fun packSegmentKey(variant: Int, segIdx: Int, track: Int): Long = (variant.toLong() shl 32) or ((segIdx.toLong() and 0xFFFFFFL) shl 8) or (track.toLong() and 0xFFL)
-
-        private fun parseSegmentPacked(path: String): Long {
-            val len = path.length
-            if (len < 10 || !path.endsWith(".m4s")) return -1L
-            val endTrack = len - 4
-            val dash = path.lastIndexOf('-', endTrack - 1)
-            if (dash <= 0) return -1L
-            val track = parseUintRange(path, dash + 1, endTrack)
-            if (track !in 0..255) return -1L
-            val underscoreIdx = path.lastIndexOf('_', dash - 1)
-            if (underscoreIdx <= 0) return -1L
-            val segIdx = parseUintRange(path, underscoreIdx + 1, dash)
-            if (segIdx !in 0..0xFFFFFF) return -1L
-            val underscoreVar = path.lastIndexOf('_', underscoreIdx - 1)
-            if (underscoreVar < 0) return -1L
-            val variant = parseUintRange(path, underscoreVar + 1, underscoreIdx)
-            if (variant < 0) return -1L
-            return packSegmentKey(variant, segIdx, track)
-        }
-
-        private fun parseUintRange(s: String, start: Int, end: Int): Int {
-            if (start >= end) return -1
-            var value = 0
-            for (i in start until end) {
-                val d = s[i] - '0'
-                if (d !in 0..9) return -1
-                value = value * 10 + d
-                if (value < 0) return -1
-            }
-            return value
-        }
-
-        private fun appendPadded4(sb: StringBuilder, value: Int) {
-            when {
-                value < 10 -> sb.append("000")
-                value < 100 -> sb.append("00")
-                value < 1000 -> sb.append('0')
-            }
-            sb.append(value)
-        }
-
-        private fun extractJsonStringField(jsonText: String, field: String): String? {
-            val needle = "\"$field\""
-            var pos = jsonText.indexOf(needle)
-            if (pos < 0) return null
-            pos += needle.length
-            val len = jsonText.length
-            while (pos < len && jsonText[pos] != ':') pos++
-            if (pos >= len) return null
-            pos++
-            while (pos < len && jsonText[pos].isWhitespace()) pos++
-            if (pos >= len || jsonText[pos] != '"') return null
-            val start = pos + 1
-            var end = start
-            while (end < len) {
-                val ch = jsonText[end]
-                if (ch == '\\') {
-                    end += 2
-                    continue
-                }
-                if (ch == '"') return jsonText.substring(start, end)
-                end++
-            }
-            return null
-        }
+        private val VIDEO_ID_REGEX = Regex("""/api/anime/video/([^/]+)/stream/""")
+        private val SEGMENT_REGEX = Regex("""_(\d+)_(\d+)-(\d+)\.m4s$""")
 
         private fun quoteJson(value: String): String = buildString {
             append('"')
@@ -567,19 +500,13 @@ internal class AnimeNexusStreamInterceptor(
     ) {
         private data class CachedToken(val token: String, val expiresAtMs: Long)
 
-        private val segmentTokenCache = ConcurrentHashMap<Long, CachedToken>()
-        private val inFlightSegmentTokens = ConcurrentHashMap.newKeySet<Long>()
-        private val cacheInsertCounter = AtomicInteger(0)
+        private val segmentTokenCache = ConcurrentHashMap<String, CachedToken>()
+        private val inFlightSegmentTokens = ConcurrentHashMap.newKeySet<String>()
+        private val activeTracks = ConcurrentHashMap.newKeySet<Int>()
         private val ackCounter = AtomicInteger(1)
         private val pendingAcks = ConcurrentHashMap<Int, CountDownLatch>()
         private val ackResults = ConcurrentHashMap<Int, String>()
         private val readyLatch = CountDownLatch(2) // connected + authenticated
-
-        @Volatile
-        private var cachedCdnHeaders: Headers? = null
-
-        @Volatile
-        private var cachedCdnBaseRef: Headers? = null
 
         @Volatile
         private var ws: WebSocket? = null
@@ -723,12 +650,11 @@ internal class AnimeNexusStreamInterceptor(
                 }
 
                 text.startsWith("43/video,") -> {
-                    val start = "43/video,".length
-                    val bracketIdx = text.indexOf('[', start)
-                    if (bracketIdx > start) {
-                        val ackId = parseUintRange(text, start, bracketIdx)
-                        if (ackId <= 0) return
-                        ackResults[ackId] = text.substring(bracketIdx)
+                    val rest = text.removePrefix("43/video,")
+                    val bracketIdx = rest.indexOf('[')
+                    if (bracketIdx > 0) {
+                        val ackId = rest.substring(0, bracketIdx).toIntOrNull() ?: return
+                        ackResults[ackId] = rest.substring(bracketIdx)
                         pendingAcks.remove(ackId)?.countDown()
                     }
                 }
@@ -759,50 +685,39 @@ internal class AnimeNexusStreamInterceptor(
             return emitGetToken(body)
         }
 
-        fun getOrBuildCdnHeaders(baseHeaders: () -> Headers, originUrl: String, referer: String): Headers {
-            val currentBase = baseHeaders()
-            val cached = cachedCdnHeaders
-            if (cached != null && currentBase === cachedCdnBaseRef) {
-                return cached
-            }
-            return currentBase.newBuilder()
-                .set("Accept", "*/*")
-                .set("Origin", originUrl)
-                .set("Referer", referer)
-                .set("X-Video-UUID", videoId)
-                .set("X-Client-Fingerprint", fingerprint)
-                .set("X-Fingerprint", fingerprint)
-                .set("X-Session-ID", sessionId)
-                .build()
-                .also {
-                    cachedCdnBaseRef = currentBase
-                    cachedCdnHeaders = it
-                }
+        fun invalidateSegmentToken(variant: String, segIdx: Int, track: Int) {
+            segmentTokenCache.remove("${variant}_${segIdx}_$track")
         }
 
-        fun invalidateSegmentToken(key: Long) {
-            segmentTokenCache.remove(key)
+        fun markActiveTrack(track: Int) {
+            activeTracks.add(track)
         }
 
-        fun tryReservePrefetch(key: Long): Boolean {
+        fun hasCachedSegmentToken(variant: String, segIdx: Int, track: Int): Boolean {
+            val cached = segmentTokenCache["${variant}_${segIdx}_$track"] ?: return false
+            return System.currentTimeMillis() < cached.expiresAtMs
+        }
+
+        fun tryReservePrefetch(variant: String, segIdx: Int, track: Int): Boolean {
+            val key = "${variant}_${segIdx}_$track"
             val cached = segmentTokenCache[key]
             if (cached != null && System.currentTimeMillis() < cached.expiresAtMs) return false
             return inFlightSegmentTokens.add(key)
         }
 
-        fun releasePrefetchReservation(key: Long) {
-            inFlightSegmentTokens.remove(key)
+        fun releasePrefetchReservation(variant: String, segIdx: Int, track: Int) {
+            inFlightSegmentTokens.remove("${variant}_${segIdx}_$track")
         }
 
         fun requestSegmentToken(
-            variant: Int,
+            variant: String,
             segIdx: Int,
             track: Int,
-            key: Long,
             segmentPath: String,
             forceRefresh: Boolean = false,
             reserved: Boolean = false,
         ): String? {
+            val key = "${variant}_${segIdx}_$track"
             if (!forceRefresh) {
                 segmentTokenCache[key]?.let { cached ->
                     if (System.currentTimeMillis() < cached.expiresAtMs) {
@@ -824,41 +739,20 @@ internal class AnimeNexusStreamInterceptor(
                 }
             }
             return try {
-                val body = buildString(128 + segmentPath.length) {
-                    append("""{"requestType":"segment","variant":"""").append(variant)
-                    append("""","segIdx":""").append(segIdx)
-                    append(""","track":""").append(track)
-                    append(""","videoId":""").append(quoteJson(videoId))
-                    append(""","segmentUrl":""").append(quoteJson(segmentPath))
-                    append('}')
-                }
+                val body = """{"requestType":"segment","variant":${quoteJson(variant)},"segIdx":$segIdx,"track":$track,"videoId":${quoteJson(videoId)},"segmentUrl":${quoteJson(segmentPath)}}"""
                 emitGetToken(body)?.also { token ->
                     // Extract unix expiry from `<ts>_<hash>` prefix when available (5s safety margin).
-                    val expEnd = token.indexOf('_')
-                    val expSec = if (expEnd > 0) token.substring(0, expEnd).toLongOrNull() else null
-                    val now = System.currentTimeMillis()
+                    val expSec = token.substringBefore('_').toLongOrNull()
                     val expiresAtMs = if (expSec != null && expSec > 1_000_000_000L) {
                         (expSec - 5L) * 1000L
                     } else {
-                        now + 30_000L
+                        System.currentTimeMillis() + 30_000L
                     }
                     segmentTokenCache[key] = CachedToken(token, expiresAtMs)
-                    if (cacheInsertCounter.incrementAndGet() and 31 == 0) {
-                        pruneExpiredTokens(now)
-                    }
                 }
             } finally {
                 if (ownsReservation && !reserved) {
                     inFlightSegmentTokens.remove(key)
-                }
-            }
-        }
-
-        private fun pruneExpiredTokens(nowMs: Long) {
-            val it = segmentTokenCache.entries.iterator()
-            while (it.hasNext()) {
-                if (it.next().value.expiresAtMs <= nowMs) {
-                    it.remove()
                 }
             }
         }
@@ -877,24 +771,24 @@ internal class AnimeNexusStreamInterceptor(
             latch.await(10, TimeUnit.SECONDS)
             pendingAcks.remove(ackId)
             val raw = ackResults.remove(ackId) ?: return null
-            extractJsonStringField(raw, "error")?.let { err ->
+            val obj = extractJsonObject(raw) ?: return null
+            obj["error"]?.jsonPrimitive?.content?.let { err ->
                 Log.w(TAG, "getToken error: $err")
                 return null
             }
-            return extractJsonStringField(raw, "token")?.takeIf { it.isNotBlank() }
+            return obj["token"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
         }
 
         fun close() {
             connected = false
             runCatching { ws?.close(1000, "done") }
             ws = null
-            cachedCdnHeaders = null
-            cachedCdnBaseRef = null
             pendingAcks.values.forEach { it.countDown() }
             pendingAcks.clear()
             ackResults.clear()
             segmentTokenCache.clear()
             inFlightSegmentTokens.clear()
+            activeTracks.clear()
         }
     }
 }
