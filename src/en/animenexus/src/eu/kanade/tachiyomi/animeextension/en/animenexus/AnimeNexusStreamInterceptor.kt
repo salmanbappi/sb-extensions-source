@@ -463,8 +463,7 @@ internal class AnimeNexusStreamInterceptor(
         private val JSON_MEDIA_TYPE = "application/json".toMediaType()
         private val TEXT_MEDIA_TYPE = "text/plain".toMediaType()
 
-        private fun packSegmentKey(variant: Int, segIdx: Int, track: Int): Long =
-            (variant.toLong() shl 32) or ((segIdx.toLong() and 0xFFFFFFL) shl 8) or (track.toLong() and 0xFFL)
+        private fun packSegmentKey(variant: Int, segIdx: Int, track: Int): Long = (variant.toLong() shl 32) or ((segIdx.toLong() and 0xFFFFFFL) shl 8) or (track.toLong() and 0xFFL)
 
         private fun parseSegmentPacked(path: String): Long {
             val len = path.length
