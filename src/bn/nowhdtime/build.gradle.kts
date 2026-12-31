@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Nowhdtime"
-    versionCode = 13
+    versionCode = 14
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -17,9 +17,4 @@ yuzono {
         }
         id = 673928172938476251L
     }
-}
-
-dependencies {
-    implementation(project(":lib:vidsrcextractor"))
-    implementation(project(":lib:doodextractor"))
 }
