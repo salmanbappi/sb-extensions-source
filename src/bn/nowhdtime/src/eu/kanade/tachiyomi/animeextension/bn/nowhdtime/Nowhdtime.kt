@@ -454,19 +454,17 @@ abstract class Nowhdtime :
         episode: Int?,
         episodeId: Int?,
         excludeProvider: String?,
-    ): String {
-        return "$baseUrl/api/content/$contentId/native-source".toHttpUrl().newBuilder().apply {
-            if (type == "series" && episodeId != null) {
-                addQueryParameter("episode_id", episodeId.toString())
-            } else if (type == "series" && season != null && episode != null) {
-                addQueryParameter("season", season.toString())
-                addQueryParameter("episode", episode.toString())
-            }
-            if (!excludeProvider.isNullOrBlank()) {
-                addQueryParameter("exclude_provider", excludeProvider)
-            }
-        }.build().toString()
-    }
+    ): String = "$baseUrl/api/content/$contentId/native-source".toHttpUrl().newBuilder().apply {
+        if (type == "series" && episodeId != null) {
+            addQueryParameter("episode_id", episodeId.toString())
+        } else if (type == "series" && season != null && episode != null) {
+            addQueryParameter("season", season.toString())
+            addQueryParameter("episode", episode.toString())
+        }
+        if (!excludeProvider.isNullOrBlank()) {
+            addQueryParameter("exclude_provider", excludeProvider)
+        }
+    }.build().toString()
 
     private fun extractProviderName(body: String): String? {
         val root = runCatching { json.parseToJsonElement(body) as? JsonObject }.getOrNull() ?: return null
@@ -520,6 +518,7 @@ abstract class Nowhdtime :
     private fun collectTracks(element: JsonElement, out: MutableList<Track>) {
         when (element) {
             is JsonArray -> element.forEach { collectTracks(it, out) }
+
             is JsonObject -> {
                 val url = element.findString("url", "src", "file", "subtitle_url")
                 val lang = element.findString("label", "language", "lang", "name") ?: "Subtitle"
@@ -532,6 +531,7 @@ abstract class Nowhdtime :
                     element[key]?.let { collectTracks(it, out) }
                 }
             }
+
             else -> {}
         }
     }
@@ -559,20 +559,18 @@ abstract class Nowhdtime :
         return JsonArray(emptyList())
     }
 
-    private fun fetchStreamJson(url: String, apiHeaders: Headers): FetchResult {
-        return try {
-            client.newCall(GET(url, apiHeaders)).execute().use { response ->
-                when {
-                    response.isSuccessful -> FetchResult.Ok(response.body.string())
-                    response.code == 401 -> FetchResult.Unauthorized
-                    response.code == 403 -> FetchResult.Forbidden
-                    response.code == 404 -> FetchResult.NotFound
-                    else -> FetchResult.Error
-                }
+    private fun fetchStreamJson(url: String, apiHeaders: Headers): FetchResult = try {
+        client.newCall(GET(url, apiHeaders)).execute().use { response ->
+            when {
+                response.isSuccessful -> FetchResult.Ok(response.body.string())
+                response.code == 401 -> FetchResult.Unauthorized
+                response.code == 403 -> FetchResult.Forbidden
+                response.code == 404 -> FetchResult.NotFound
+                else -> FetchResult.Error
             }
-        } catch (_: Exception) {
-            FetchResult.Error
         }
+    } catch (_: Exception) {
+        FetchResult.Error
     }
 
     private fun extractVideosFromJson(
@@ -723,10 +721,8 @@ abstract class Nowhdtime :
         return null
     }
 
-    private fun extractContentId(url: String): String? {
-        return watchIdRegex.find(url)?.groupValues?.get(1)
-            ?: url.substringAfter("id=").substringBefore("&").takeIf { it.all(Char::isDigit) && it.isNotEmpty() }
-    }
+    private fun extractContentId(url: String): String? = watchIdRegex.find(url)?.groupValues?.get(1)
+        ?: url.substringAfter("id=").substringBefore("&").takeIf { it.all(Char::isDigit) && it.isNotEmpty() }
 
     private fun formatScore(score: Double?): String? {
         if (score == null || score <= 0.0) return null
