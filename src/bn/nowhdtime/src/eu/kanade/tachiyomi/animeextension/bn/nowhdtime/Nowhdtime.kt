@@ -307,8 +307,8 @@ abstract class Nowhdtime :
                 extractTracksFromJson(result.body, tracks)
                 extractVideosFromJson(result.body, contentId, server, tracks, videos)
 
-                // On Native server, also try one backup provider using exclude_provider
-                if (server.equals(SERVER_NATIVE, ignoreCase = true)) {
+                // On Native server, only request a backup provider when servers[] didn't already return multiple options
+                if (server.equals(SERVER_NATIVE, ignoreCase = true) && videos.size <= 1) {
                     val primaryProvider = extractProviderName(result.body)
                     if (!primaryProvider.isNullOrBlank()) {
                         val backupUrl = buildNativeSourceUrl(contentId, type, season, episode, epId, excludeProvider = primaryProvider)
@@ -332,7 +332,7 @@ abstract class Nowhdtime :
             FetchResult.NotFound, FetchResult.Error -> {}
         }
 
-        videos.distinctBy { it.videoTitle + "|" + it.videoUrl }
+        videos.distinctBy { "${it.videoTitle}|${it.videoUrl.substringBefore('?')}" }
     }
 
     private fun fetchServerResult(
@@ -643,34 +643,39 @@ abstract class Nowhdtime :
                 val objHeaders = buildStreamHeaders(element, streamHeaders)
                 val objProvider = element.findString("provider")
                 val objQuality = element.findString("quality", "resolution", "label", "name") ?: qualityHint
-                val urlKeys = listOf("hls_url", "stream_url", "video_url", "url", "src", "file", "manifest_url")
-                urlKeys.forEach { key ->
-                    val candidate = (element[key] as? JsonPrimitive)?.contentOrNull ?: return@forEach
-                    if (isPlayableUrl(candidate)) {
-                        val res = parseResolution(objQuality, candidate)
-                        val title = buildString {
-                            append(sourceLabel)
-                            if (!objProvider.isNullOrBlank()) {
-                                append(" (")
-                                append(objProvider)
-                                append(")")
+                val serversArray = element["servers"] as? JsonArray
+                val hasServersArray = serversArray != null && serversArray.isNotEmpty()
+
+                if (!hasServersArray) {
+                    val urlKeys = listOf("hls_url", "stream_url", "video_url", "url", "src", "file", "manifest_url")
+                    urlKeys.forEach { key ->
+                        val candidate = (element[key] as? JsonPrimitive)?.contentOrNull ?: return@forEach
+                        if (isPlayableUrl(candidate)) {
+                            val res = parseResolution(objQuality, candidate)
+                            val title = buildString {
+                                append(sourceLabel)
+                                if (!objProvider.isNullOrBlank()) {
+                                    append(" (")
+                                    append(objProvider)
+                                    append(")")
+                                }
+                                if (!objQuality.isNullOrBlank()) {
+                                    append(" - ")
+                                    append(objQuality)
+                                } else if (res != null) {
+                                    append(" - ${res}p")
+                                }
                             }
-                            if (!objQuality.isNullOrBlank()) {
-                                append(" - ")
-                                append(objQuality)
-                            } else if (res != null) {
-                                append(" - ${res}p")
-                            }
+                            out.add(
+                                Video(
+                                    videoUrl = candidate,
+                                    videoTitle = title,
+                                    headers = objHeaders,
+                                    resolution = res,
+                                    subtitleTracks = tracks,
+                                ),
+                            )
                         }
-                        out.add(
-                            Video(
-                                videoUrl = candidate,
-                                videoTitle = title,
-                                headers = objHeaders,
-                                resolution = res,
-                                subtitleTracks = tracks,
-                            ),
-                        )
                     }
                 }
 
@@ -759,7 +764,7 @@ abstract class Nowhdtime :
                 if (castNames.isNotEmpty()) add("Cast: ${castNames.joinToString(", ")}")
             }
             if (showExtra && !seo.trailerUrl.isNullOrBlank()) {
-                add("Trailer: ${seo.trailerUrl}")
+                add("Trailer: [Watch Trailer](${seo.trailerUrl})")
             }
         }
         val body = bodyParts.joinToString("\n\n")
