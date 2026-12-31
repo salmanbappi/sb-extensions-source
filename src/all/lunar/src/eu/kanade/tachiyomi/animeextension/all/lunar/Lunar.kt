@@ -848,6 +848,16 @@ abstract class Lunar :
                 ).execute().use { it.parseAs<VermillionSourcesResponse>(json) }
 
                 val sourceData = resp.data ?: continue
+                val referer = sourceData.headers.entries
+                    .firstOrNull { it.key.equals("Referer", ignoreCase = true) }
+                    ?.value?.trim().orEmpty()
+                val explicitOrigin = sourceData.headers.entries
+                    .firstOrNull { it.key.equals("Origin", ignoreCase = true) }
+                    ?.value?.trim().orEmpty()
+                val derivedOrigin = explicitOrigin.ifBlank {
+                    referer.toHttpUrlOrNull()?.let { "${it.scheme}://${it.host}" }.orEmpty()
+                }
+
                 val streamHeaders = headers.newBuilder()
                     .removeAll("Origin")
                     .removeAll("Referer")
@@ -855,20 +865,21 @@ abstract class Lunar :
                         sourceData.headers.forEach { (k, v) ->
                             if (v.isNotBlank()) set(k, v)
                         }
+                        if (derivedOrigin.isNotBlank()) {
+                            set("Origin", derivedOrigin)
+                        }
                     }.build()
 
                 val subtitles = sourceData.subtitles.mapNotNull { sub ->
                     val rawSubUrl = sub.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                     val label = sub.label?.takeIf { it.isNotBlank() } ?: sub.lang ?: "English"
-                    val (finalSubUrl, _) = if (rawSubUrl.contains("lunarx.")) {
+                    val (finalSubUrl, _) = if (isLunarHost(rawSubUrl)) {
                         rawSubUrl to false
                     } else {
-                        wrapInUwuProxy(host, rawSubUrl, sourceData.headers["Referer"] ?: sourceData.headers["referer"] ?: "")
+                        wrapInUwuProxy(host, rawSubUrl, referer)
                     }
                     Track(finalSubUrl, label)
                 }
-
-                val referer = sourceData.headers["Referer"] ?: sourceData.headers["referer"] ?: ""
 
                 for (src in sourceData.sources) {
                     val rawUrl = src.url?.takeIf { it.isNotBlank() } ?: continue
@@ -906,8 +917,16 @@ abstract class Lunar :
         return videos.sortVideos()
     }
 
+    private fun isLunarHost(url: String): Boolean {
+        val host = url.toHttpUrlOrNull()?.host ?: return false
+        val clusterHost = CLUSTER_BASE.toHttpUrlOrNull()?.host
+        return (clusterHost != null && host == clusterHost) || host == "lunarx.cz" || host.endsWith(".lunarx.cz")
+    }
+
     private fun wrapInUwuProxy(host: String, url: String, referer: String): Pair<String, Boolean> {
-        if (url.contains("/uwu/")) return url to true
+        if (url.contains("/uwu/")) {
+            return url to isLunarHost(url)
+        }
         val rewritten = url.replace(LOSTPROJECT_REGEX, "://mjmff.mysubsplay.com/")
         val forcedRef = UWU_FORCE_DOMAINS.firstOrNull { (domain, _) -> rewritten.contains(domain) }?.second
         val shouldProxy = forcedRef != null || host in UWU_PROXY_HOSTS
