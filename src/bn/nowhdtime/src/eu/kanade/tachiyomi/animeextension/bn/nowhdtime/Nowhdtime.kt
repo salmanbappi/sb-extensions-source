@@ -674,7 +674,7 @@ abstract class Nowhdtime :
                     }
                 }
 
-                listOf("data", "stream", "streams", "sources", "qualities", "playlist", "result").forEach { key ->
+                listOf("data", "stream", "streams", "servers", "sources", "qualities", "playlist", "result").forEach { key ->
                     element[key]?.let { child ->
                         collectPlayableUrls(child, sourceLabel, objQuality, objHeaders, tracks, out)
                     }
