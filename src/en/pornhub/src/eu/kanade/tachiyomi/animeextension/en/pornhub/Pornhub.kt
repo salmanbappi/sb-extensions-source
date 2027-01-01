@@ -433,11 +433,15 @@ abstract class Pornhub :
 
             val remoteVideos = extractRemoteMediaVideos(flashvars, response)
             val directVideos = extractDirectVideos(document)
-            val mp4Videos = (remoteVideos + directVideos).distinctBy { it.videoUrl }
+            val mp4Videos = (remoteVideos + directVideos)
+                .distinctBy { it.videoUrl }
+                .distinctBy { videoResolution(it) ?: it.videoTitle }
 
-            val hlsVideos = if (formatPref == "mp4_only") emptyList() else extractHlsVideos(flashvars)
-            val expandedHlsVideos = if (formatPref == "mp4_only") emptyList() else extractExpandedHlsVideos(flashvars)
-            val allHlsVideos = (expandedHlsVideos + hlsVideos).distinctBy { it.videoUrl }
+            val allHlsVideos = if (formatPref == "mp4_only") {
+                emptyList()
+            } else {
+                resolveHlsVideos(flashvars)
+            }
 
             val selectedVideos = when (formatPref) {
                 "mp4_only" -> {
@@ -445,7 +449,7 @@ abstract class Pornhub :
                         mp4Videos
                     } else {
                         // Fallback to HLS if no MP4 stream is found
-                        allHlsVideos.ifEmpty { extractExpandedHlsVideos(flashvars) + extractHlsVideos(flashvars) }
+                        resolveHlsVideos(flashvars)
                     }
                 }
 
@@ -461,6 +465,18 @@ abstract class Pornhub :
                         .thenByDescending { videoResolution(it) ?: 0 },
                 )
         }
+    }
+
+    private fun resolveHlsVideos(flashvars: Flashvars?): List<Video> {
+        val expandedHlsVideos = extractExpandedHlsVideos(flashvars)
+        val rawHlsVideos = if (expandedHlsVideos.isNotEmpty()) {
+            expandedHlsVideos
+        } else {
+            extractHlsVideos(flashvars)
+        }
+        return rawHlsVideos
+            .distinctBy { it.videoUrl }
+            .distinctBy { videoResolution(it) ?: it.videoTitle }
     }
 
     private fun extractRemoteMediaVideos(flashvars: Flashvars?, pageResponse: Response): List<Video> {
