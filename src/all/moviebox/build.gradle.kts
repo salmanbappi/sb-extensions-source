@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Moviebox"
-    versionCode = 1177
+    versionCode = 1178
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 

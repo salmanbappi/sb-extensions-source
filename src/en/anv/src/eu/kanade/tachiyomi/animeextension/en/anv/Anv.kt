@@ -46,16 +46,34 @@ abstract class Anv :
 
     override fun getFilterList(): AnimeFilterList = AnvFilters.getFilterList()
 
-    private suspend fun catalogPost(operation: String, variables: CatalogVariables): CatalogResponse {
-        val body = json.encodeToString(CatalogRequest(operation, variables))
-            .toRequestBody(jsonMediaType)
-        val reqHeaders = headersBuilder()
-            .set("Accept", "application/json")
-            .set("Content-Type", "application/json")
+    private suspend fun catalogRequest(operation: String, variables: CatalogVariables): CatalogResponse {
+        val variablesJson = json.encodeToString(variables)
+        val getUrl = "$baseUrl/api/catalog".toHttpUrl().newBuilder()
+            .addQueryParameter("operation", operation)
+            .addQueryParameter("variables", variablesJson)
             .build()
-        val response = client.newCall(POST("$baseUrl/api/catalog", reqHeaders, body))
-            .awaitSuccess()
-        return json.decodeFromString(response.body.string())
+            .toString()
+
+        val reqHeadersBuilder = headersBuilder()
+            .set("Accept", "application/json")
+            .set("Sec-Fetch-Site", "same-origin")
+            .set("Sec-Fetch-Mode", "cors")
+            .set("Sec-Fetch-Dest", "empty")
+
+        val request = if (getUrl.length <= MAX_GET_URL_LENGTH) {
+            GET(getUrl, reqHeadersBuilder.build())
+        } else {
+            val body = json.encodeToString(CatalogRequest(operation, variables))
+                .toRequestBody(jsonMediaType)
+            POST(
+                "$baseUrl/api/catalog",
+                reqHeadersBuilder.set("Content-Type", "application/json").build(),
+                body,
+            )
+        }
+
+        val responseBody = client.newCall(request).awaitSuccess().use { it.body.string() }
+        return json.decodeFromString(responseBody)
     }
 
     private fun AnvMedia.toSAnime(): SAnime = SAnime.create().apply {
@@ -66,7 +84,7 @@ abstract class Anv :
 
     // ============================== Popular ===============================
     override suspend fun getPopularAnime(page: Int): AnimesPage {
-        val res = catalogPost(
+        val res = catalogRequest(
             operation = "PopularAnime",
             variables = CatalogVariables(page = page, perPage = PER_PAGE),
         )
@@ -77,8 +95,16 @@ abstract class Anv :
     // ============================== Latest ================================
     override suspend fun getLatestUpdates(page: Int): AnimesPage {
         if (page > 1) return AnimesPage(emptyList(), false)
-        val response = client.newCall(GET("$baseUrl/api/recent-episodes", headers)).awaitSuccess()
-        val res = json.decodeFromString<RecentEpisodesResponse>(response.body.string())
+        val reqHeaders = headersBuilder()
+            .set("Accept", "application/json")
+            .set("Sec-Fetch-Site", "same-origin")
+            .set("Sec-Fetch-Mode", "cors")
+            .set("Sec-Fetch-Dest", "empty")
+            .build()
+        val responseBody = client.newCall(GET("$baseUrl/api/recent-episodes", reqHeaders))
+            .awaitSuccess()
+            .use { it.body.string() }
+        val res = json.decodeFromString<RecentEpisodesResponse>(responseBody)
         val seen = HashSet<String>()
         val list = res.schedules.mapNotNull { it.media }
             .filter { it.slug.isNotBlank() && seen.add(it.slug) }
@@ -94,27 +120,20 @@ abstract class Anv :
     ): AnimesPage {
         val trimmed = query.trim()
         val fv = AnvFilters.extract(filters)
-        val res = if (trimmed.isNotEmpty() && !fv.hasAnyFilter() && fv.sort == null) {
-            catalogPost(
-                operation = "SearchAnime",
-                variables = CatalogVariables(search = trimmed, page = page, perPage = PER_PAGE),
-            )
-        } else {
-            catalogPost(
-                operation = "BrowseAnime",
-                variables = CatalogVariables(
-                    page = page,
-                    perPage = PER_PAGE,
-                    search = trimmed.ifEmpty { null },
-                    sort = listOf(fv.sort ?: "POPULARITY_DESC"),
-                    genre = fv.genre,
-                    season = fv.season,
-                    seasonYear = fv.year,
-                    format = fv.format,
-                    status = fv.status,
-                ),
-            )
-        }
+        val res = catalogRequest(
+            operation = "BrowseAnime",
+            variables = CatalogVariables(
+                page = page,
+                perPage = PER_PAGE,
+                search = trimmed.ifEmpty { null },
+                sort = listOf(fv.sort ?: "POPULARITY_DESC"),
+                genre = fv.genre,
+                season = fv.season,
+                seasonYear = fv.year,
+                format = fv.format,
+                status = fv.status,
+            ),
+        )
         val list = res.data?.Page?.media.orEmpty().map { it.toSAnime() }
         return AnimesPage(list, list.size >= PER_PAGE)
     }
@@ -127,7 +146,7 @@ abstract class Anv :
         fetchEpisodes: Boolean,
     ): SAnimeUpdate {
         val slug = anime.url.substringAfterLast("/").substringBefore("?")
-        val res = catalogPost(
+        val res = catalogRequest(
             operation = "AnimeDetail",
             variables = CatalogVariables(slug = slug),
         )
@@ -211,8 +230,10 @@ abstract class Anv :
         val body = json.encodeToString(EpisodeApiRequest(anilistId, malId, epNum))
             .toRequestBody(jsonMediaType)
 
-        val response = client.newCall(POST("$baseUrl/api/episode", epHeaders, body)).awaitSuccess()
-        val apiRes = json.decodeFromString<EpisodeApiResponse>(response.body.string())
+        val responseBody = client.newCall(POST("$baseUrl/api/episode", epHeaders, body))
+            .awaitSuccess()
+            .use { it.body.string() }
+        val apiRes = json.decodeFromString<EpisodeApiResponse>(responseBody)
         if (apiRes.status != "ready") {
             throw Exception("anv.to episode unavailable (status=${apiRes.status})")
         }
@@ -423,6 +444,7 @@ abstract class Anv :
 
     companion object {
         private const val PER_PAGE = 24
+        private const val MAX_GET_URL_LENGTH = 2048
         private val QUALITY_NUMBER_REGEX = Regex("""(\d+)p""")
 
         private const val PREF_AUDIO_LANG_KEY = "pref_audio_language"

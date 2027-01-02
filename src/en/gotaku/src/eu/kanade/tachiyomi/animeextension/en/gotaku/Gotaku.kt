@@ -17,7 +17,8 @@ import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
-import eu.kanade.tachiyomi.network.awaitSuccess
+import eu.kanade.tachiyomi.network.HttpException
+import eu.kanade.tachiyomi.network.await
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
@@ -36,6 +37,7 @@ import keiyoushi.utils.parseAs
 import keiyoushi.utils.tryParse
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -55,6 +57,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 @Source
 abstract class Gotaku :
@@ -94,7 +98,27 @@ abstract class Gotaku :
     private val hideNsfw: Boolean
         get() = preferences.getBoolean(PREF_HIDE_NSFW_KEY, PREF_HIDE_NSFW_DEFAULT)
 
-    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(5) { it.host == baseUrl.toHttpUrl().host }
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(2, 1.seconds, 500.milliseconds) { it.host == baseUrl.toHttpUrl().host }
+
+    private suspend fun executeWith429Retry(
+        request: Request,
+        maxRetries: Int = 2,
+    ): Response {
+        var attempt = 0
+        while (true) {
+            val response = client.newCall(request).await()
+            if (response.code != 429 || attempt >= maxRetries) {
+                return response
+            }
+            val retryAfterMs = response.header("Retry-After")?.toLongOrNull()
+                ?.times(1000L)
+                ?.coerceIn(1_000L, 10_000L)
+                ?: (2_000L * (attempt + 1))
+            response.close()
+            attempt++
+            delay(retryAfterMs)
+        }
+    }
 
     private val gotakuStream = GotakuStreamInterceptor({ headers }, { baseUrl })
 
@@ -206,7 +230,7 @@ abstract class Gotaku :
 
         var statusCode = -1
         val responseBytes = try {
-            val response = client.get(finalUrl, apiHeaders(referer), ensureSuccess = false)
+            val response = executeWith429Retry(GET(finalUrl, apiHeaders(referer)))
             statusCode = response.code
             response.readBodyBounded(MAX_API_BODY_BYTES)
         } catch (e: Exception) {
@@ -336,7 +360,13 @@ abstract class Gotaku :
         return GET(url, apiHeaders(referer))
     }
 
-    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = fetchTitlesSkippingNsfw(page) { searchRequest(it, query, filters) }
+    override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
+        val normalizedQuery = query.trim().take(MAX_SEARCH_QUERY_LENGTH).trim()
+        if (normalizedQuery.length == 1) {
+            return AnimesPage(emptyList(), false)
+        }
+        return fetchTitlesSkippingNsfw(page) { searchRequest(it, normalizedQuery, filters) }
+    }
 
     private suspend fun fetchTitlesSkippingNsfw(
         page: Int,
@@ -349,8 +379,12 @@ abstract class Gotaku :
         val totalPages = if (hideNsfw) 20 else 1 // cap; or calculate from total
 
         while (currentPage - page < totalPages) {
-            val response = client.newCall(requestFn(currentPage)).awaitSuccess()
-            val dto = response.parseAs<TitlesResponseDto>()
+            val dto = executeWith429Retry(requestFn(currentPage)).use { response ->
+                if (!response.isSuccessful) {
+                    throw HttpException(response.code)
+                }
+                response.parseAs<TitlesResponseDto>()
+            }
 
             if (!hideNsfw) {
                 return AnimesPage(dto.data.map { it.toSAnime(preferRomajiTitles) }, dto.meta?.hasMore ?: false)
@@ -404,9 +438,10 @@ abstract class Gotaku :
     private suspend fun fetchDetails(slug: String): DetailsDataDto? {
         detailCache.get(slug)?.let { return it }
         return try {
-            client.get("$apiUrl/titles/$slug", apiHeaders("$baseUrl/title/$slug"))
-                .parseAs<DetailsResponseDto>().data
-                .also { detailCache.put(slug, it) }
+            executeWith429Retry(GET("$apiUrl/titles/$slug", apiHeaders("$baseUrl/title/$slug"))).use { response ->
+                if (!response.isSuccessful) return null
+                response.parseAs<DetailsResponseDto>().data
+            }.also { detailCache.put(slug, it) }
         } catch (_: Exception) {
             null
         }
@@ -1139,6 +1174,7 @@ abstract class Gotaku :
         )
 
         private const val MAX_API_BODY_BYTES = 8 * 1024 * 1024
+        private const val MAX_SEARCH_QUERY_LENGTH = 100
 
         private const val HTTP_UPGRADE_REQUIRED = 426
 

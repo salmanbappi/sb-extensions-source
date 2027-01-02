@@ -25,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
@@ -36,9 +37,12 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import uy.kohesive.injekt.injectLazy
+import java.io.IOException
 
 @Source
 abstract class Hianimes :
@@ -294,7 +298,7 @@ abstract class Hianimes :
         val page = client.newCall(GET(embedUrl, headers)).execute().use { it.body.string() }
         val encrypted = ZOKO_PAYLOAD.find(page)?.groupValues?.get(1) ?: return@withContext emptyList()
         val decrypted = runCatching { decodeZokoPayload(encrypted) }.getOrNull() ?: return@withContext emptyList()
-        val source = json.parseToJsonElement(decrypted).jsonObject.string("src")
+        val source = runCatching { json.parseToJsonElement(decrypted).jsonObject.string("src") }.getOrNull().orEmpty()
         if (!source.startsWith("https://") && !source.startsWith("http://")) return@withContext emptyList()
         // Strip Origin: hls.dramahot.top returns 404 {"error":"upstream"} for Origin: zokoanime.video
         // and 403 for Origin: hianimes.se, while Referer-only returns 200. Route through M3U8 proxy
@@ -359,24 +363,61 @@ abstract class Hianimes :
         }.joinToString("")
     }
 
-    private suspend fun getAnime(animeUrl: String): JsonObject = getJson("$apiUrl${animeUrl.substringBefore("#")}").jsonObject["anime"]!!.jsonObject
-
-    private suspend fun postJson(url: String, body: JsonObject) = withContext(Dispatchers.IO) {
-        json.parseToJsonElement(
-            client.newCall(POST(url, headers, body.toString().toRequestBody(JSON_MEDIA_TYPE))).execute().use { it.body.string() },
-        )
+    private fun normalizeAnimePath(animeUrl: String): String {
+        val raw = animeUrl.substringBefore("#").trim()
+        val path = if (raw.startsWith("http://") || raw.startsWith("https://")) {
+            raw.toHttpUrlOrNull()?.encodedPath ?: raw
+        } else {
+            raw
+        }.trim()
+        val withoutApi = path.removePrefix("/api").trimStart('/')
+        val slug = withoutApi.removePrefix("anime/").trim('/')
+        if (slug.isBlank() || slug == "0") return ""
+        return "/anime/$slug"
     }
 
-    private suspend fun getJson(url: String) = withContext(Dispatchers.IO) {
-        json.parseToJsonElement(
-            client.newCall(GET(url, headers)).execute().use { it.body.string() },
-        ).jsonObject
+    private suspend fun getAnime(animeUrl: String): JsonObject {
+        val path = normalizeAnimePath(animeUrl)
+        if (path.isBlank()) {
+            throw IllegalArgumentException("Invalid anime URL: $animeUrl")
+        }
+        val root = getJson("$apiUrl$path")
+        return root.objectOrNull("anime")
+            ?: throw IOException(root.string("message").ifBlank { "Anime not found" })
+    }
+
+    private suspend fun postJson(url: String, body: JsonObject): JsonElement = withContext(Dispatchers.IO) {
+        client.newCall(POST(url, headers, body.toString().toRequestBody(JSON_MEDIA_TYPE))).execute().use(::parseJsonBody)
+    }
+
+    private suspend fun getJson(url: String): JsonObject = withContext(Dispatchers.IO) {
+        client.newCall(GET(url, headers)).execute().use { response ->
+            parseJsonBody(response) as? JsonObject
+                ?: throw IOException("Expected JSON object from ${response.request.url}")
+        }
+    }
+
+    private fun parseJsonBody(response: Response): JsonElement {
+        val body = response.body.string()
+        if (!response.isSuccessful) {
+            val message = runCatching {
+                json.parseToJsonElement(body).jsonObject.string("message")
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+            throw IOException(message ?: "HTTP ${response.code} for ${response.request.url}")
+        }
+        val contentType = response.header("Content-Type").orEmpty()
+        val trimmed = body.trimStart()
+        if (contentType.contains("text/html", ignoreCase = true) || trimmed.startsWith("<")) {
+            throw IOException("Unexpected HTML response (HTTP ${response.code}) for ${response.request.url}")
+        }
+        return json.parseToJsonElement(body)
     }
 
     private fun parseAnime(anime: JsonObject): SAnime? {
         val slug = anime.string("slug")
             .ifBlank { anime.array("slugs").firstOrNull()?.jsonPrimitive?.contentOrNull.orEmpty() }
-        if (slug.isBlank()) return null
+            .trim()
+        if (slug.isBlank() || slug == "0") return null
         return SAnime.create().apply {
             title = anime.string("title")
             thumbnail_url = anime.string("image")

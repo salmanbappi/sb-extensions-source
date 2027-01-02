@@ -18,6 +18,7 @@ import eu.kanade.tachiyomi.lib.filemoonextractor.FilemoonExtractor
 import eu.kanade.tachiyomi.lib.mp4uploadextractor.Mp4uploadExtractor
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.lib.streamwishextractor.StreamWishExtractor
+import eu.kanade.tachiyomi.lib.universalextractor.UniversalExtractor
 import eu.kanade.tachiyomi.lib.vidaraextractor.VidaraExtractor
 import eu.kanade.tachiyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.lib.vidmolyextractor.VidMolyExtractor
@@ -34,14 +35,15 @@ import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.addSwitchPreference
 import keiyoushi.utils.delegate
 import keiyoushi.utils.getPreferencesLazy
+import keiyoushi.utils.parseAs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
@@ -61,6 +63,7 @@ abstract class Animotvslash :
     // The host behind Animo answers 429 to bursts, and the player server rate limits too.
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(3) {
         it.host == baseUrl.toHttpUrl().host ||
+            it.host == "animotvslash.ru" ||
             it.host == "player.animotv.ru" ||
             (it.host.endsWith(".animotvslash.ru") && it.host != "stream.animotvslash.ru")
     }
@@ -91,6 +94,7 @@ abstract class Animotvslash :
     private val showThumbnails by preferences.delegate(PREF_SHOW_THUMBNAILS_KEY, true)
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
+    private val universalExtractor by lazy { UniversalExtractor(client) }
     private val streamWishExtractor by lazy { StreamWishExtractor(client, headers) }
     private val filemoonExtractor by lazy { FilemoonExtractor(client) }
     private val byseExtractor by lazy { ByseExtractor(client, playlistUtils) }
@@ -107,14 +111,14 @@ abstract class Animotvslash :
     // ============================== Popular ==============================
 
     override suspend fun getPopularAnime(page: Int): AnimesPage = withContext(Dispatchers.IO) {
-        val url = if (page == 1) "$baseUrl/anime/?order=popular" else "$baseUrl/anime/?page=$page&order=popular"
+        val url = if (page == 1) "$baseUrl/popular/" else "$baseUrl/popular/page/$page/"
         client.newCall(GET(url, headers)).execute().use(::parseAnimeListPage)
     }
 
     // ============================== Latest ==============================
 
     override suspend fun getLatestUpdates(page: Int): AnimesPage = withContext(Dispatchers.IO) {
-        val url = if (page == 1) "$baseUrl/anime/?order=update" else "$baseUrl/anime/?page=$page&order=update"
+        val url = if (page == 1) "$baseUrl/latest-movies/" else "$baseUrl/latest-movies/page/$page/"
         client.newCall(GET(url, headers)).execute().use(::parseAnimeListPage)
     }
 
@@ -122,41 +126,45 @@ abstract class Animotvslash :
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage = withContext(Dispatchers.IO) {
         val urlBuilder = if (query.isNotBlank()) {
-            "$baseUrl/".toHttpUrl().newBuilder().apply {
-                addQueryParameter("s", query)
-                if (page > 1) addQueryParameter("page", page.toString())
-            }
+            val searchBase = if (page == 1) "$baseUrl/" else "$baseUrl/page/$page/"
+            searchBase.toHttpUrl().newBuilder()
+                .addQueryParameter("s", query.trim())
         } else {
-            "$baseUrl/anime/".toHttpUrl().newBuilder().apply {
-                if (page > 1) addQueryParameter("page", page.toString())
-            }
-        }
+            val advBase = if (page == 1) "$baseUrl/advanced-search/" else "$baseUrl/advanced-search/page/$page/"
+            advBase.toHttpUrl().newBuilder().apply {
+                filters.forEach { filter ->
+                    when (filter) {
+                        is Filters.OrderFilter -> addQueryParameter("order", filter.toUriPart())
 
-        filters.forEach { filter ->
-            when (filter) {
-                is Filters.TypeFilter -> {
-                    if (!filter.isDefault()) urlBuilder.addQueryParameter("type", filter.toUriPart())
-                }
+                        is Filters.TypeFilter -> {
+                            if (!filter.isDefault()) addQueryParameter("type[]", filter.toUriPart())
+                        }
 
-                is Filters.StatusFilter -> {
-                    if (!filter.isDefault()) urlBuilder.addQueryParameter("status", filter.toUriPart())
-                }
+                        is Filters.StatusFilter -> {
+                            if (!filter.isDefault()) addQueryParameter("status[]", filter.toUriPart())
+                        }
 
-                is Filters.OrderFilter -> {
-                    if (!filter.isDefault()) urlBuilder.addQueryParameter("order", filter.toUriPart())
-                }
+                        is Filters.QualityFilter -> {
+                            if (!filter.isDefault()) addQueryParameter("quality[]", filter.toUriPart())
+                        }
 
-                is Filters.YearFilter -> {
-                    if (!filter.isDefault()) urlBuilder.addQueryParameter("year", filter.toUriPart())
-                }
+                        is Filters.YearFilter -> {
+                            if (!filter.isDefault()) addQueryParameter("years[]", filter.toUriPart())
+                        }
 
-                is Filters.GenreFilter -> {
-                    filter.selectedGenres().forEach { genre ->
-                        urlBuilder.addQueryParameter("genre[]", genre)
+                        is Filters.CountryFilter -> {
+                            if (!filter.isDefault()) addQueryParameter("country[]", filter.toUriPart())
+                        }
+
+                        is Filters.GenreFilter -> {
+                            filter.selectedGenres().forEach { genre ->
+                                addQueryParameter("genre[]", genre)
+                            }
+                        }
+
+                        else -> {}
                     }
                 }
-
-                else -> {}
             }
         }
 
@@ -165,33 +173,53 @@ abstract class Animotvslash :
 
     override fun getFilterList() = AnimeFilterList(
         AnimeFilter.Header("Filters apply only when search is blank"),
+        Filters.OrderFilter(),
         Filters.TypeFilter(),
         Filters.StatusFilter(),
-        Filters.OrderFilter(),
+        Filters.QualityFilter(),
         Filters.YearFilter(),
+        Filters.CountryFilter(),
         Filters.GenreFilter(),
     )
 
     private fun parseAnimeListPage(response: Response): AnimesPage {
+        if (response.code == 404) return AnimesPage(emptyList(), false)
         val doc = response.asJsoup()
-        val animeList = doc.select("article.bs, div.bsx, div.animposx").mapNotNull { element ->
-            val link = element.selectFirst("a[itemprop=url], a.tip, a") ?: return@mapNotNull null
-            val titleStr = element.selectFirst("h2, .tt")?.text()?.trim() ?: link.attr("title").ifBlank { link.text() }
+        val animeList = doc.select("article.box, article.bs, div.bsx, div.animposx").mapNotNull { element ->
+            val link = element.selectFirst("a.tip, a[itemprop=url], a") ?: return@mapNotNull null
+            val titleStr = element.selectFirst("h2.entry-title, h2, .tt")?.text()?.trim()
+                ?: link.attr("title").ifBlank { link.text().trim() }
             if (titleStr.isBlank()) return@mapNotNull null
+
+            val href = link.attr("abs:href").ifBlank { link.attr("href") }
+            val thumb = element.selectFirst("img")?.let { img ->
+                img.attr("data-src").ifBlank { img.attr("abs:src") }.ifBlank { img.attr("src") }
+            }
 
             SAnime.create().apply {
                 title = titleStr
-                setUrlWithoutDomain(link.attr("href"))
-                thumbnail_url = element.selectFirst("img")?.attr("abs:src")
-                    ?: element.selectFirst("img")?.attr("src")
+                setUrlWithoutDomain(href)
+                thumbnail_url = thumb
             }
         }.distinctBy { it.url }
 
-        val hasNext = doc.selectFirst("div.hpage a.r, div.hpage a:contains(Next), a.next") != null
+        val hasNext = doc.selectFirst(
+            "div.pagination a.next, div.hpage a.next, div.hpage a.r, a.next.page-numbers",
+        ) != null
         return AnimesPage(animeList, hasNext)
     }
 
     // ============================== Details & Episodes ==============================
+
+    private fun normalizeSiteUrl(rawUrl: String): String {
+        if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) {
+            val parsed = rawUrl.toHttpUrlOrNull() ?: return rawUrl
+            val query = parsed.encodedQuery?.let { "?$it" }.orEmpty()
+            return "$baseUrl${parsed.encodedPath}$query"
+        }
+        val path = if (rawUrl.startsWith("/")) rawUrl else "/$rawUrl"
+        return "$baseUrl$path"
+    }
 
     override suspend fun fetchAnimeUpdate(
         anime: SAnime,
@@ -199,72 +227,138 @@ abstract class Animotvslash :
         fetchDetails: Boolean,
         fetchEpisodes: Boolean,
     ): SAnimeUpdate = withContext(Dispatchers.IO) {
-        val doc = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().use { it.asJsoup() }
+        val doc = client.newCall(GET(normalizeSiteUrl(anime.url), headers)).execute().use { it.asJsoup() }
+        val animeThumb = doc.selectFirst("div.limage img, div.thumb img, div.poster img")?.let { img ->
+            img.attr("data-src").ifBlank { img.attr("abs:src") }.ifBlank { img.attr("src") }
+        } ?: anime.thumbnail_url
 
         val updatedAnime = if (fetchDetails) {
             val titleVal = doc.selectFirst("h1.entry-title")?.text()?.trim() ?: anime.title
-            val thumbnailVal = doc.selectFirst("div.thumb img, div.poster img")?.attr("abs:src")
-                ?: anime.thumbnail_url
 
-            val genres = doc.select("div.genxed a, div.genres a").joinToString { it.text() }
-            val studios = doc.select("span:contains(Studio) a").joinToString { it.text() }
-            val statusText = doc.selectFirst("span:contains(Status)")?.text() ?: ""
-            val synopsis = doc.selectFirst("div.ts-syn-body, div.entry-content, div.desc")?.text()?.trim()
-            val scoreStr = doc.selectFirst("div.rating strong, span.num")?.text()?.trim()
-            val scoreVal = scoreStr?.substringAfter(" ")?.toDoubleOrNull() ?: scoreStr?.toDoubleOrNull()
+            val genres = doc.select("ul.data li:has(b:contains(Genre)) a, div.genxed a, div.genres a")
+                .joinToString { it.text().trim() }
+            val networksOrDirectors = doc.select("ul.data li:has(b:contains(Network)) a")
+                .joinToString { it.text().trim() }
+                .ifBlank {
+                    doc.select("ul.data li:has(b:contains(Director)) a")
+                        .joinToString { it.text().trim() }
+                }
+                .ifBlank {
+                    doc.select("span:contains(Studio) a").joinToString { it.text().trim() }
+                }
+            val statusText = doc.selectFirst("ul.data li:has(b:contains(Status)) span.colspan, span:contains(Status)")
+                ?.text()?.trim().orEmpty()
+            val releaseText = doc.selectFirst("ul.data li:has(b:contains(Release)) span.colspan")
+                ?.text()?.trim().orEmpty()
+            val durationText = doc.selectFirst("ul.data li:has(b:contains(Duration)) span.colspan")
+                ?.text()?.trim().orEmpty()
+            val countryText = doc.selectFirst("ul.data li:has(b:contains(Country)) span.colspan")
+                ?.text()?.trim().orEmpty()
+
+            val synopsis = doc.select("div.entry-content[itemprop=description] > p:not(.key), div.entry-content > p:not(.key)")
+                .mapNotNull { it.text().trim().takeIf(String::isNotBlank) }
+                .joinToString("\n\n")
+                .ifBlank {
+                    doc.selectFirst("div.ts-syn-body, div.desc")?.text()?.trim().orEmpty()
+                }
+            val scoreStr = doc.selectFirst("span[itemprop=ratingValue], div.rating strong, span.num")?.text()?.trim()
+            val scoreVal = (scoreStr?.substringAfter(" ")?.toDoubleOrNull() ?: scoreStr?.toDoubleOrNull())
+                ?.takeIf { it > 0.0 }
 
             SAnime.create().apply {
                 url = anime.url
                 title = titleVal
-                thumbnail_url = thumbnailVal
+                thumbnail_url = animeThumb
                 genre = genres.ifBlank { null }
-                author = studios.ifBlank { null }
+                author = networksOrDirectors.ifBlank { null }
                 status = when {
                     statusText.contains("Ongoing", ignoreCase = true) -> SAnime.ONGOING
                     statusText.contains("Completed", ignoreCase = true) -> SAnime.COMPLETED
                     else -> SAnime.UNKNOWN
                 }
-                description = buildDescription(synopsis, scoreVal, scorePosition, statusText, studios)
+                description = buildDescription(
+                    synopsis = synopsis,
+                    score = scoreVal,
+                    position = scorePosition,
+                    statusText = statusText,
+                    authorText = networksOrDirectors,
+                    releaseText = releaseText,
+                    durationText = durationText,
+                    countryText = countryText,
+                )
             }
         } else {
             null
         }
 
         val updatedEpisodes = if (fetchEpisodes) {
-            val episodeElements = doc.select("ul#ts-ep-list li, div.eplister ul li")
-            val animeThumb = doc.selectFirst("div.thumb img, div.poster img")?.attr("abs:src") ?: anime.thumbnail_url
+            val episodeElements = doc.select("div.epsdlist ul li, ul#ts-ep-list li, div.eplister ul li")
+            if (episodeElements.isNotEmpty()) {
+                episodeElements.mapNotNull { li ->
+                    val link = li.selectFirst("a") ?: return@mapNotNull null
+                    val epUrl = link.attr("abs:href").ifBlank { link.attr("href") }
+                    if (epUrl.isBlank()) return@mapNotNull null
 
-            episodeElements.mapNotNull { li ->
-                val link = li.selectFirst("a") ?: return@mapNotNull null
-                val epUrl = link.attr("href")
-                val epNumStr = li.selectFirst(".epl-num, .numep")?.text()?.trim()
-                    ?: link.text().substringAfter("Episode ").substringBefore(" ")
-                val epNum = epNumStr.toFloatOrNull() ?: 0.0f
-                val epTitle = li.selectFirst(".epl-title, .title")?.text()?.trim()
-                    ?: link.text().trim()
+                    val eplNumRaw = li.selectFirst(".epl-num, .numep")?.text()?.trim().orEmpty()
+                    val epTitle = li.selectFirst(".epl-title, .title")?.text()?.trim().orEmpty()
+                    val dateStr = li.selectFirst(".epl-date, .date")?.text()?.trim()
+                    val dateUpload = parseDate(dateStr)
 
-                val nameFormatted = if (epTitle.isNotBlank() && !epTitle.equals("Episode $epNumStr", ignoreCase = true)) {
-                    if (epTitle.startsWith("Episode ", ignoreCase = true)) epTitle else "Episode $epNumStr - $epTitle"
-                } else {
-                    "Episode $epNumStr"
-                }
-
-                val dateStr = li.selectFirst(".epl-date, .date")?.text()?.trim()
-                val dateUpload = parseDate(dateStr)
-
-                val subBadge = li.selectFirst(".sb, .sub, .typez")?.text()?.trim() ?: "Sub"
-
-                SEpisode.create().apply {
-                    setUrlWithoutDomain(epUrl)
-                    name = nameFormatted
-                    episode_number = epNum
-                    date_upload = dateUpload
-                    scanlator = subBadge
-                    if (showThumbnails) {
-                        preview_url = animeThumb
+                    val seasonMatch = SEASON_EP_REGEX.find(eplNumRaw)
+                    val (season, epNum, nameFormatted, scanlatorText) = if (seasonMatch != null) {
+                        val sNum = seasonMatch.groupValues[1].toIntOrNull() ?: 1
+                        val eStr = seasonMatch.groupValues[2]
+                        val eNum = eStr.toFloatOrNull() ?: 0f
+                        val label = if (epTitle.isNotBlank() && !epTitle.equals("Episode $eStr", ignoreCase = true)) {
+                            "S$sNum E$eStr - $epTitle"
+                        } else {
+                            "S$sNum E$eStr"
+                        }
+                        Quadruple(sNum, eNum, label, "Season $sNum")
+                    } else {
+                        val epNumStr = eplNumRaw.ifBlank {
+                            link.text().substringAfter("Episode ").substringBefore(" ")
+                        }
+                        val eNum = epNumStr.toFloatOrNull() ?: 0.0f
+                        val label = if (epTitle.isNotBlank() && !epTitle.equals("Episode $epNumStr", ignoreCase = true)) {
+                            if (epTitle.startsWith("Episode ", ignoreCase = true)) epTitle else "Episode $epNumStr - $epTitle"
+                        } else {
+                            "Episode $epNumStr"
+                        }
+                        val subBadge = li.selectFirst(".sb, .sub, .typez")?.text()?.trim() ?: "Sub"
+                        Quadruple(1, eNum, label, subBadge)
                     }
+
+                    val ep = SEpisode.create().apply {
+                        setUrlWithoutDomain(epUrl)
+                        name = nameFormatted
+                        episode_number = epNum
+                        date_upload = dateUpload
+                        scanlator = scanlatorText
+                        if (showThumbnails) {
+                            preview_url = animeThumb
+                        }
+                    }
+                    ParsedEpisode(season, epNum, ep)
                 }
-            }.sortedByDescending { it.episode_number }
+                    .sortedWith(compareByDescending<ParsedEpisode> { it.season }.thenByDescending { it.epNum })
+                    .map { it.episode }
+            } else if (doc.selectFirst("div.player-embed iframe, div#pembed iframe, ul.mirror li a[data-em], select.mirror option[value]") != null) {
+                val releaseDate = parseIsoDate(doc.selectFirst("ul.data time[itemprop=dateCreated]")?.text()?.trim())
+                listOf(
+                    SEpisode.create().apply {
+                        url = anime.url
+                        name = "Movie"
+                        episode_number = 1.0f
+                        date_upload = releaseDate
+                        if (showThumbnails) {
+                            preview_url = animeThumb
+                        }
+                    },
+                )
+            } else {
+                emptyList()
+            }
         } else {
             null
         }
@@ -272,17 +366,30 @@ abstract class Animotvslash :
         SAnimeUpdate(updatedAnime ?: anime, updatedEpisodes ?: episodes)
     }
 
+    private data class ParsedEpisode(
+        val season: Int,
+        val epNum: Float,
+        val episode: SEpisode,
+    )
+
+    private data class Quadruple<A, B, C, D>(
+        val first: A,
+        val second: B,
+        val third: C,
+        val fourth: D,
+    )
+
     // ============================== Related ==============================
 
     override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> = withContext(Dispatchers.IO) {
-        val related = client.newCall(GET("$baseUrl${anime.url}", headers)).execute().use { response ->
+        val related = client.newCall(GET(normalizeSiteUrl(anime.url), headers)).execute().use { response ->
             val doc = response.asJsoup()
             val currentPath = response.request.url.encodedPath.trimEnd('/')
-            doc.select("div.ts-related-sidebar ul.ts-related-list li, div#ts-rec-side ul.ts-related-list li")
+            doc.select("div.latest.relat article.box, div.ts-related-sidebar ul.ts-related-list li, div#ts-rec-side ul.ts-related-list li")
                 .mapNotNull { element ->
-                    val link = element.selectFirst("a") ?: return@mapNotNull null
-                    val href = link.attr("href").ifBlank { return@mapNotNull null }
-                    val titleStr = element.selectFirst("span.ts-rel-title")?.text()?.trim()
+                    val link = element.selectFirst("a.tip, a") ?: return@mapNotNull null
+                    val href = link.attr("abs:href").ifBlank { link.attr("href") }.ifBlank { return@mapNotNull null }
+                    val titleStr = element.selectFirst("h2.entry-title, span.ts-rel-title")?.text()?.trim()
                         ?: link.attr("title").ifBlank { link.text().trim() }
                     if (titleStr.isBlank()) return@mapNotNull null
 
@@ -290,7 +397,7 @@ abstract class Animotvslash :
                         title = titleStr
                         setUrlWithoutDomain(href)
                         thumbnail_url = element.selectFirst("img")?.let {
-                            it.attr("abs:src").ifBlank { it.attr("src") }
+                            it.attr("data-src").ifBlank { it.attr("abs:src") }.ifBlank { it.attr("src") }
                         }
                     }
                 }
@@ -305,7 +412,10 @@ abstract class Animotvslash :
         score: Double?,
         position: String,
         statusText: String,
-        studios: String,
+        authorText: String,
+        releaseText: String,
+        durationText: String,
+        countryText: String,
     ): String = buildString {
         val scoreStars = score?.let {
             val full = (it / 2).toInt().coerceIn(0, 5)
@@ -320,8 +430,11 @@ abstract class Animotvslash :
             append(synopsis).append("\n\n")
         }
 
-        if (statusText.isNotBlank()) append(statusText).append("\n")
-        if (studios.isNotBlank()) append("Studio: ").append(studios).append("\n")
+        if (statusText.isNotBlank()) append("Status: ").append(statusText).append("\n")
+        if (releaseText.isNotBlank()) append("Release: ").append(releaseText).append("\n")
+        if (durationText.isNotBlank()) append("Duration: ").append(durationText).append("\n")
+        if (countryText.isNotBlank()) append("Country: ").append(countryText).append("\n")
+        if (authorText.isNotBlank()) append("Network/Director: ").append(authorText).append("\n")
 
         if (position == "bottom" && scoreStars != null) {
             append("\n").append(scoreStars)
@@ -335,12 +448,19 @@ abstract class Animotvslash :
         }.getOrDefault(0L)
     }
 
+    private fun parseIsoDate(dateStr: String?): Long {
+        if (dateStr.isNullOrBlank()) return 0L
+        return runCatching {
+            ISO_DATE_FORMATTER.parse(dateStr)?.time ?: 0L
+        }.getOrDefault(0L)
+    }
+
     // ============================== Hoster & Videos ==============================
 
     @Serializable
     private data class HosterEmbed(
-        val url: String,
-        val audioType: String,
+        val url: String = "",
+        val audioType: String = "SUB",
     )
 
     @Serializable
@@ -359,19 +479,87 @@ abstract class Animotvslash :
 
     @Serializable
     private data class AnimoPlayerSource(
-        val src: String,
+        val src: String = "",
         val label: String? = null,
     )
 
+    @Serializable
+    private data class AnimoRuSourcesResponse(
+        val sources: List<AnimoRuSource> = emptyList(),
+    )
+
+    @Serializable
+    private data class AnimoRuSource(
+        val id: String? = null,
+        val name: String? = null,
+        val kind: String? = null,
+        val url: String? = null,
+        val subtitles: List<AnimoRuSubtitle> = emptyList(),
+    )
+
+    @Serializable
+    private data class AnimoRuSubtitle(
+        val label: String? = null,
+        val lang: String? = null,
+        val url: String? = null,
+    )
+
+    @Serializable
+    private data class VidoboxResponse(
+        val stream: VidoboxStream? = null,
+        val subtitles: List<VidoboxSubtitle> = emptyList(),
+    )
+
+    @Serializable
+    private data class VidoboxStream(
+        val url: String? = null,
+        val type: String? = null,
+        val sources: List<VidoboxSource> = emptyList(),
+    )
+
+    @Serializable
+    private data class VidoboxSource(
+        val url: String? = null,
+        val type: String? = null,
+        val quality: String? = null,
+        val label: String? = null,
+        val resolution: Int? = null,
+        val alts: List<String> = emptyList(),
+    )
+
+    @Serializable
+    private data class VidoboxSubtitle(
+        val label: String? = null,
+        val lang: String? = null,
+        val src: String? = null,
+        val default: Boolean = false,
+    )
+
+    @Serializable
+    private data class P2PResolveResponse(
+        val url: String? = null,
+    )
+
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = withContext(Dispatchers.IO) {
-        val doc = client.newCall(GET("$baseUrl${episode.url}", headers)).execute().use { it.asJsoup() }
+        val doc = client.newCall(GET(normalizeSiteUrl(episode.url), headers)).execute().use { it.asJsoup() }
 
         val excludedServers = preferences.getStringSet(PREF_EXCLUDE_SERVERS_KEY, emptySet()) ?: emptySet()
         val excludedAudios = preferences.getStringSet(PREF_EXCLUDE_AUDIO_KEY, emptySet()) ?: emptySet()
 
         val serverEmbedsMap = linkedMapOf<String, MutableList<HosterEmbed>>()
 
-        fun addEmbed(serverName: String, iframeSrc: String, audioType: String) {
+        fun addEmbed(serverName: String, rawSrc: String, audioType: String) {
+            val iframeSrc = when {
+                rawSrc.startsWith("//") -> "https:$rawSrc"
+                else -> rawSrc
+            }.trim()
+            if (iframeSrc.isBlank()) return
+            if (serverName.equals("Trailer", ignoreCase = true) ||
+                iframeSrc.contains("youtube.com", ignoreCase = true) ||
+                iframeSrc.contains("youtu.be", ignoreCase = true)
+            ) {
+                return
+            }
             if (serverName in excludedServers || audioType in excludedAudios) return
             val embeds = serverEmbedsMap.getOrPut(serverName) { mutableListOf() }
             if (embeds.none { it.url == iframeSrc && it.audioType == audioType }) {
@@ -379,18 +567,38 @@ abstract class Animotvslash :
             }
         }
 
-        // 1. Check default iframe player (ANIMO-P / Rumble)
-        val mainIframeSrc = doc.selectFirst("div.player-embed iframe, div#pembed iframe")?.attr("src")
-        if (!mainIframeSrc.isNullOrBlank()) {
-            val defaultName = when {
-                mainIframeSrc.contains("player.animotv.ru", ignoreCase = true) -> "ANIMO-P"
-                mainIframeSrc.contains("rumble", ignoreCase = true) -> "Rumble"
-                else -> "ANIMO-P"
-            }
-            addEmbed(defaultName, mainIframeSrc, "SUB")
+        // 1. Parse ul.mirror li a[data-em] (live .net markup)
+        doc.select("ul.mirror li a[data-em]").forEach { anchor ->
+            val label = anchor.text().trim()
+            val base64Value = anchor.attr("data-em").trim()
+            if (base64Value.isBlank()) return@forEach
+
+            val decodedHtml = runCatching {
+                String(Base64.decode(base64Value, Base64.DEFAULT))
+            }.getOrNull() ?: return@forEach
+
+            val iframeSrc = jsoupParseSrc(decodedHtml) ?: return@forEach
+            val (serverName, audioType) = parseMirrorLabel(label)
+            addEmbed(serverName, iframeSrc, audioType)
         }
 
-        // 2. Parse select.mirror option values (Base64 encoded HTML)
+        // 2. Check default iframe player (if not already present from ul.mirror)
+        val mainIframeSrc = doc.selectFirst("div.player-embed iframe, div#pembed iframe")?.attr("src")
+        if (!mainIframeSrc.isNullOrBlank()) {
+            val normalizedMain = if (mainIframeSrc.startsWith("//")) "https:$mainIframeSrc" else mainIframeSrc
+            val alreadyPresent = serverEmbedsMap.values.any { embeds -> embeds.any { it.url == normalizedMain } }
+            if (!alreadyPresent) {
+                val defaultName = when {
+                    normalizedMain.contains("animotvslash.ru", ignoreCase = true) -> "AnimoTVSlash"
+                    normalizedMain.contains("player.animotv.ru", ignoreCase = true) -> "ANIMO-P"
+                    normalizedMain.contains("rumble", ignoreCase = true) -> "Rumble"
+                    else -> "AnimoTVSlash"
+                }
+                addEmbed(defaultName, normalizedMain, "SUB")
+            }
+        }
+
+        // 3. Parse legacy select.mirror option values (Base64 encoded HTML)
         doc.select("select.mirror option[value]").forEach { option ->
             val label = option.text().trim()
             val base64Value = option.attr("value").trim()
@@ -401,14 +609,7 @@ abstract class Animotvslash :
             }.getOrNull() ?: return@forEach
 
             val iframeSrc = jsoupParseSrc(decodedHtml) ?: return@forEach
-
-            val audioType = when {
-                label.contains("SoftSub", ignoreCase = true) -> "SOFTSUB"
-                label.contains("Dub", ignoreCase = true) -> "DUB"
-                else -> "SUB"
-            }
-
-            val serverName = label.substringAfter("- ").trim().ifBlank { label }
+            val (serverName, audioType) = parseMirrorLabel(label)
             addEmbed(serverName, iframeSrc, audioType)
         }
 
@@ -432,9 +633,23 @@ abstract class Animotvslash :
         }
     }
 
+    private fun parseMirrorLabel(label: String): Pair<String, String> {
+        val audioType = when {
+            label.contains("SoftSub", ignoreCase = true) -> "SOFTSUB"
+            label.contains("Dub", ignoreCase = true) -> "DUB"
+            else -> "SUB"
+        }
+        val serverName = if (label.contains(" - ")) {
+            label.substringAfter(" - ").trim().ifBlank { label }
+        } else {
+            label.ifBlank { "Server" }
+        }
+        return serverName to audioType
+    }
+
     override suspend fun fetchVideoList(hoster: Hoster): List<Video> = withContext(Dispatchers.IO) {
         val embeds = runCatching {
-            json.decodeFromString<List<HosterEmbed>>(hoster.hosterUrl)
+            animoJson.decodeFromString<List<HosterEmbed>>(hoster.hosterUrl)
         }.getOrElse {
             val parts = hoster.hosterUrl.split("|")
             val url = parts.getOrNull(0)
@@ -452,12 +667,65 @@ abstract class Animotvslash :
 
             runCatching {
                 when {
+                    // AnimoTVSlash SPA player (https://animotvslash.ru/watch/movie/<id> or /watch/tv/<id>/<season>/<ep>)
+                    embedUrl.contains("animotvslash.ru/watch/", ignoreCase = true) -> {
+                        videoList.addAll(
+                            extractAnimoTvSlashRu(
+                                embedUrl = embedUrl,
+                                audioType = audioType,
+                                serverLabel = serverLabel,
+                            ),
+                        )
+                    }
+
+                    // Vidobox direct JSON API (https://vidobox.us.cc/movie/<id> or /tv/<id>/<season>/<ep>)
+                    embedUrl.contains("vidobox.us.cc", ignoreCase = true) -> {
+                        videoList.addAll(
+                            extractVidoboxVideos(
+                                embedUrl = embedUrl,
+                                audioType = audioType,
+                                serverLabel = serverLabel,
+                            ),
+                        )
+                    }
+
+                    // VidFast (vidfast.pro -> vidfast.vc)
+                    embedUrl.contains("vidfast", ignoreCase = true) -> {
+                        val normalized = embedUrl.replace("vidfast.pro", "vidfast.vc", ignoreCase = true)
+                        videoList.addAll(
+                            extractWithUniversal(
+                                embedUrl = normalized,
+                                audioType = audioType,
+                                serverLabel = serverLabel,
+                            ),
+                        )
+                    }
+
+                    // Modern JS embed servers (Vidnest, CineSrc, EmbedMaster, MultiEmbed, 2embed, Vidking)
+                    embedUrl.contains("vidnest", ignoreCase = true) ||
+                        embedUrl.contains("cinesrc", ignoreCase = true) ||
+                        embedUrl.contains("embedmaster", ignoreCase = true) ||
+                        embedUrl.contains("embdmstrplayer", ignoreCase = true) ||
+                        embedUrl.contains("multiembed", ignoreCase = true) ||
+                        embedUrl.contains("streamingnow.mov", ignoreCase = true) ||
+                        embedUrl.contains("2embed", ignoreCase = true) ||
+                        embedUrl.contains("vidking", ignoreCase = true) -> {
+                        videoList.addAll(
+                            extractWithUniversal(
+                                embedUrl = embedUrl,
+                                audioType = audioType,
+                                serverLabel = serverLabel,
+                            ),
+                        )
+                    }
+
                     // ANIMO-P (https://player.animotv.ru/e/<id> -> /v/<id>.json)
                     embedUrl.contains("player.animotv.ru/e/") -> {
                         val id = embedUrl.substringAfter("/e/").substringBefore("?").substringBefore("#").trimEnd('/')
                         val apiHeaders = headers.newBuilder().set("Referer", ANIMO_PLAYER).build()
-                        val body = client.newCall(GET("${ANIMO_PLAYER}v/$id.json", apiHeaders)).execute().use { it.body.string() }
-                        val data = animoJson.decodeFromString<AnimoPResponse>(body)
+                        val data = client.newCall(GET("${ANIMO_PLAYER}v/$id.json", apiHeaders))
+                            .execute()
+                            .use { it.parseAs<AnimoPResponse>(animoJson) }
                         val subtitles = data.subs.mapNotNull { sub ->
                             val subUrl = sub.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                             Track(subUrl, sub.label ?: sub.lang ?: "Subtitles")
@@ -591,31 +859,66 @@ abstract class Animotvslash :
                     }
 
                     embedUrl.contains("p2pplay") -> {
-                        val html = client.newCall(GET(embedUrl, headers)).execute().use { it.body.string() }
-                            .replace("\\/", "/")
+                        val file1 = embedUrl.substringAfter("#", "").trim()
+                        val parsedEmbed = embedUrl.toHttpUrlOrNull()
+                        val resolvedTarget = if (file1.isNotBlank() && parsedEmbed != null) {
+                            val origin = "${parsedEmbed.scheme}://${parsedEmbed.host}"
+                            val resolveUrl = "$origin/api/public/resolve".toHttpUrl().newBuilder()
+                                .addQueryParameter("file1", file1)
+                                .addQueryParameter("host", parsedEmbed.host)
+                                .build()
+                            val resolveHeaders = headers.newBuilder()
+                                .set("Referer", "$origin/")
+                                .set("X-Forwarded-Host", parsedEmbed.host)
+                                .build()
+                            runCatching {
+                                network.client.newCall(GET(resolveUrl, resolveHeaders)).execute().use { resp ->
+                                    if (!resp.isSuccessful) return@use null
+                                    resp.parseAs<P2PResolveResponse>(animoJson).url?.takeIf { it.isNotBlank() }
+                                }
+                            }.getOrNull()
+                        } else {
+                            null
+                        }
+
+                        val targetUrl = resolvedTarget ?: embedUrl
+                        val html = network.client.newCall(GET(targetUrl, headers)).execute().use { resp ->
+                            if (!resp.isSuccessful) return@use ""
+                            resp.body.string().replace("\\/", "/")
+                        }
                         val m3u8Url = MEDIA_M3U8_REGEX.find(html)?.groupValues?.get(1)
                         if (!m3u8Url.isNullOrBlank()) {
                             videoList.addAll(
                                 playlistUtils.extractFromHls(
                                     playlistUrl = m3u8Url,
-                                    referer = embedUrl,
-                                    videoNameGen = { quality -> "$audioType - P2PPlay:$quality" },
+                                    referer = targetUrl,
+                                    videoNameGen = { quality -> "$audioType - $serverLabel: $quality" },
                                 ),
+                            )
+                        } else {
+                            videoList.addAll(
+                                extractWithUniversal(targetUrl, audioType, serverLabel),
                             )
                         }
                     }
 
                     else -> {
-                        val html = client.newCall(GET(embedUrl, headers)).execute().use { it.body.string() }
-                            .replace("\\/", "/")
+                        val html = network.client.newCall(GET(embedUrl, headers)).execute().use { resp ->
+                            if (!resp.isSuccessful) return@use ""
+                            resp.body.string().replace("\\/", "/")
+                        }
                         val m3u8Url = MEDIA_M3U8_REGEX.find(html)?.groupValues?.get(1)
                         if (!m3u8Url.isNullOrBlank()) {
                             videoList.addAll(
                                 playlistUtils.extractFromHls(
                                     playlistUrl = m3u8Url,
                                     referer = embedUrl,
-                                    videoNameGen = { quality -> "$audioType - $quality" },
+                                    videoNameGen = { quality -> "$audioType - $serverLabel: $quality" },
                                 ),
+                            )
+                        } else {
+                            videoList.addAll(
+                                extractWithUniversal(embedUrl, audioType, serverLabel),
                             )
                         }
                     }
@@ -624,6 +927,256 @@ abstract class Animotvslash :
         }
 
         videoList.sortVideos()
+    }
+
+    private fun extractAnimoTvSlashRu(
+        embedUrl: String,
+        audioType: String,
+        serverLabel: String,
+    ): List<Video> {
+        val parsed = embedUrl.toHttpUrlOrNull() ?: return emptyList()
+        val segments = parsed.pathSegments.filter { it.isNotBlank() }
+        // /watch/movie/<id> or /watch/tv/<id>/<season>/<episode>
+        val watchIdx = segments.indexOf("watch")
+        if (watchIdx < 0 || watchIdx + 2 >= segments.size) return emptyList()
+        val kind = segments[watchIdx + 1]
+        val id = segments[watchIdx + 2]
+
+        val apiUrl = when (kind) {
+            "movie" -> "$ANIMO_RU_ORIGIN/api/titles/movie/$id/sources"
+
+            "tv" -> {
+                val season = segments.getOrNull(watchIdx + 3) ?: "1"
+                val ep = segments.getOrNull(watchIdx + 4) ?: "1"
+                "$ANIMO_RU_ORIGIN/api/titles/tv/$id/sources?season=$season&episode=$ep"
+            }
+
+            else -> return emptyList()
+        }
+
+        val apiHeaders = headers.newBuilder()
+            .set("Referer", "$ANIMO_RU_ORIGIN/")
+            .set("Origin", ANIMO_RU_ORIGIN)
+            .set("Accept", "application/json")
+            .build()
+
+        val sourcesResp = network.client.newCall(GET(apiUrl, apiHeaders)).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            resp.parseAs<AnimoRuSourcesResponse>(animoJson)
+        }
+
+        val validSources = sourcesResp.sources.filter { src ->
+            val u = src.url.orEmpty()
+            u.isNotBlank() && !u.contains("YOUR-CDN.example", ignoreCase = true)
+        }
+        if (validSources.isEmpty()) return emptyList()
+
+        // Prefer direct HTTP sources (hls/mp4/vidobox) before WebView-based embeds.
+        val ordered = validSources.sortedBy { src ->
+            val u = src.url.orEmpty()
+            when {
+                src.kind == "hls" || src.kind == "mp4" -> 0
+                u.contains("vidobox.us.cc", ignoreCase = true) -> 1
+                u.contains("vidfast", ignoreCase = true) -> 2
+                u.contains("vidnest", ignoreCase = true) -> 3
+                u.contains("embedmaster", ignoreCase = true) -> 4
+                else -> 5
+            }
+        }
+
+        for (src in ordered) {
+            val rawUrl = src.url?.replace("&amp;", "&").orEmpty()
+            val subtitles = src.subtitles.mapNotNull { sub ->
+                val subUrl = sub.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                Track(subUrl, sub.label ?: sub.lang ?: "Subtitles")
+            }
+
+            val videos = when {
+                src.kind == "hls" || rawUrl.contains(".m3u8", ignoreCase = true) -> {
+                    extractVideosFromSource(
+                        mediaUrl = rawUrl,
+                        referer = "$ANIMO_RU_ORIGIN/",
+                        audioType = audioType,
+                        serverLabel = serverLabel,
+                        subtitles = subtitles,
+                    )
+                }
+
+                src.kind == "mp4" || rawUrl.contains(".mp4", ignoreCase = true) -> {
+                    extractVideosFromSource(
+                        mediaUrl = rawUrl,
+                        referer = "$ANIMO_RU_ORIGIN/",
+                        audioType = audioType,
+                        serverLabel = serverLabel,
+                        subtitles = subtitles,
+                    )
+                }
+
+                rawUrl.contains("vidobox.us.cc", ignoreCase = true) -> {
+                    extractVidoboxVideos(
+                        embedUrl = rawUrl,
+                        audioType = audioType,
+                        serverLabel = serverLabel,
+                        extraSubtitles = subtitles,
+                    )
+                }
+
+                else -> {
+                    val normalized = if (rawUrl.contains("vidfast.pro", ignoreCase = true)) {
+                        rawUrl.replace("vidfast.pro", "vidfast.vc", ignoreCase = true)
+                    } else {
+                        rawUrl
+                    }
+                    extractWithUniversal(
+                        embedUrl = normalized,
+                        audioType = audioType,
+                        serverLabel = serverLabel,
+                        extraSubtitles = subtitles,
+                    )
+                }
+            }
+
+            if (videos.isNotEmpty()) return videos
+        }
+
+        return emptyList()
+    }
+
+    private fun extractVidoboxVideos(
+        embedUrl: String,
+        audioType: String,
+        serverLabel: String,
+        extraSubtitles: List<Track> = emptyList(),
+    ): List<Video> {
+        val parsed = embedUrl.toHttpUrlOrNull() ?: return emptyList()
+        val path = parsed.encodedPath.trimStart('/')
+        if (path.isBlank()) return emptyList()
+
+        val vidoboxHeaders = headers.newBuilder()
+            .set("Referer", "$VIDOBOX_ORIGIN/")
+            .set("Origin", VIDOBOX_ORIGIN)
+            .set("Accept", "application/json")
+            .build()
+
+        for (serverParam in listOf(null, "kekka", "baka", "beta")) {
+            val apiUrl = if (serverParam == null) {
+                "$VIDOBOX_ORIGIN/api/$path"
+            } else {
+                "$VIDOBOX_ORIGIN/api/$path?server=$serverParam"
+            }
+
+            val data = runCatching {
+                network.client.newCall(GET(apiUrl, vidoboxHeaders)).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    resp.parseAs<VidoboxResponse>(animoJson)
+                }
+            }.getOrNull() ?: continue
+
+            val subtitles = (
+                data.subtitles
+                    .sortedByDescending { it.default }
+                    .mapNotNull { sub ->
+                        val src = sub.src?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                        val fullUrl = if (src.startsWith("/")) "$VIDOBOX_ORIGIN$src" else src
+                        Track(fullUrl, sub.label ?: sub.lang ?: "Subtitles")
+                    } + extraSubtitles
+                ).distinctBy { it.url }
+
+            val stream = data.stream ?: continue
+            val streamHeaders = headers.newBuilder()
+                .set("Referer", "$VIDOBOX_ORIGIN/")
+                .set("Accept", "*/*")
+                .build()
+
+            val videos = mutableListOf<Video>()
+            val sourceItems = stream.sources.ifEmpty {
+                listOfNotNull(
+                    stream.url?.takeIf { it.isNotBlank() }?.let {
+                        VidoboxSource(url = it, type = stream.type, label = "Auto")
+                    },
+                )
+            }
+
+            for (source in sourceItems) {
+                val sourceUrl = source.url?.takeIf { it.isNotBlank() } ?: continue
+                val isHls = source.type.equals("hls", ignoreCase = true) ||
+                    stream.type.equals("hls", ignoreCase = true) ||
+                    sourceUrl.contains(".m3u8", ignoreCase = true)
+                val qLabel = source.label?.takeIf { it.isNotBlank() }
+                    ?: source.quality?.takeIf { it.isNotBlank() }
+                    ?: source.resolution?.let { "${it}p" }
+                    ?: "Auto"
+
+                if (isHls) {
+                    val extracted = runCatching {
+                        playlistUtils.extractFromHls(
+                            playlistUrl = sourceUrl,
+                            referer = "$VIDOBOX_ORIGIN/",
+                            masterHeaders = streamHeaders,
+                            videoHeaders = streamHeaders,
+                            subtitleList = subtitles,
+                            videoNameGen = { quality -> "$audioType - $serverLabel: $quality" },
+                        )
+                    }.getOrDefault(emptyList())
+                    if (extracted.isNotEmpty()) {
+                        videos.addAll(extracted)
+                    }
+                } else {
+                    val res = source.resolution
+                        ?: Regex("""(\d{3,4})p""").find(qLabel)?.groupValues?.get(1)?.toIntOrNull()
+                    videos.add(
+                        Video(
+                            videoUrl = sourceUrl,
+                            videoTitle = "$audioType - $serverLabel: $qLabel",
+                            resolution = res,
+                            headers = streamHeaders,
+                            subtitleTracks = subtitles,
+                        ),
+                    )
+                }
+            }
+
+            if (videos.isNotEmpty()) return videos
+        }
+
+        return emptyList()
+    }
+
+    private fun extractWithUniversal(
+        embedUrl: String,
+        audioType: String,
+        serverLabel: String,
+        extraSubtitles: List<Track> = emptyList(),
+    ): List<Video> {
+        val embedHost = embedUrl.toHttpUrlOrNull()?.host
+        val embedHeaders = headers.newBuilder()
+            .set("Referer", "$baseUrl/")
+            .set("Origin", baseUrl)
+            .build()
+        val videoHeaders = if (!embedHost.isNullOrBlank()) {
+            headers.newBuilder()
+                .set("Referer", "https://$embedHost/")
+                .set("Origin", "https://$embedHost")
+                .build()
+        } else {
+            embedHeaders
+        }
+
+        val extracted = runCatching {
+            universalExtractor.videosFromUrl(embedUrl, embedHeaders, prefix = "$audioType - $serverLabel")
+        }.getOrDefault(emptyList())
+
+        return extracted.map { video ->
+            val mergedSubs = (video.subtitleTracks + extraSubtitles).distinctBy { it.url }
+            Video(
+                videoUrl = video.videoUrl,
+                videoTitle = video.videoTitle,
+                resolution = video.resolution,
+                headers = videoHeaders,
+                audioTracks = video.audioTracks,
+                subtitleTracks = mergedSubs,
+            )
+        }
     }
 
     private fun buildStreamHeaders(mediaUrl: String, referer: String) = headers.newBuilder().apply {
@@ -650,7 +1203,7 @@ abstract class Animotvslash :
     ): List<Video> {
         val streamHeaders = buildStreamHeaders(playlistUrl, referer)
         val isPlayableM3u8 = runCatching {
-            client.newCall(GET(playlistUrl, streamHeaders)).execute().use { response ->
+            network.client.newCall(GET(playlistUrl, streamHeaders)).execute().use { response ->
                 response.isSuccessful && response.body.string().contains("#EXTM3U")
             }
         }.getOrDefault(false)
@@ -672,7 +1225,7 @@ abstract class Animotvslash :
         var isFmp4 = false
         val firstPlayable = videos.indexOfFirst { video ->
             runCatching {
-                client.newCall(GET(video.videoUrl, streamHeaders)).execute().use { response ->
+                network.client.newCall(GET(video.videoUrl, streamHeaders)).execute().use { response ->
                     if (!response.isSuccessful) return@use false
                     val playlist = response.body.string()
                     val playable = playlist.contains("#EXTM3U")
@@ -760,7 +1313,7 @@ abstract class Animotvslash :
         return sortedWith(
             compareByDescending<Video> { it.videoTitle.contains(audio, ignoreCase = true) }
                 .thenByDescending { it.videoTitle.contains(quality, ignoreCase = true) }
-                .thenByDescending { it.resolution },
+                .thenByDescending { it.resolution ?: 0 },
         )
     }
 
@@ -790,8 +1343,8 @@ abstract class Animotvslash :
             default = PREF_QUALITY_DEFAULT,
             title = "Preferred Quality",
             summary = "%s",
-            entries = listOf("1080p", "720p", "480p", "360p"),
-            entryValues = listOf("1080p", "720p", "480p", "360p"),
+            entries = listOf("2160p", "1080p", "720p", "480p", "360p"),
+            entryValues = listOf("2160p", "1080p", "720p", "480p", "360p"),
         )
 
         screen.addListPreference(
@@ -857,19 +1410,24 @@ abstract class Animotvslash :
         private const val PREF_EXCLUDE_AUDIO_KEY = "pref_exclude_audio"
 
         private val SERVER_ENTRIES = listOf(
-            "Auto", "ANIMO-P", "ANIMO-T", "ANIMO-M", "ANIMO-Mv2", "ANIMO-H", "ANIMO-D", "ANIMO-O",
+            "Auto", "AnimoTVSlash", "Vidnest", "VidFast", "EmbedMaster", "MultiEmbed", "2embed", "Vidking", "HD",
+            "ANIMO-P", "ANIMO-T", "ANIMO-M", "ANIMO-Mv2", "ANIMO-H", "ANIMO-D", "ANIMO-O",
             "Moon (Byse/Filemoon)", "Wish (StreamWish)", "VIDH (VidHide)", "VIDA (Vidara)",
             "Moly (VidMoly)", "MP4 (Mp4upload)", "Hydrax (Abyss)", "HD0", "Rumble", "P2PPlay",
         )
         private val SERVER_VALUES = listOf(
-            "auto", "ANIMO-P", "ANIMO-T", "ANIMO-M", "ANIMO-Mv2", "ANIMO-H", "ANIMO-D", "ANIMO-O",
+            "auto", "AnimoTVSlash", "Vidnest", "VidFast", "EmbedMaster", "MultiEmbed", "2embed", "Vidking", "HD",
+            "ANIMO-P", "ANIMO-T", "ANIMO-M", "ANIMO-Mv2", "ANIMO-H", "ANIMO-D", "ANIMO-O",
             "Moon", "Wish", "VIDH", "VIDA",
             "Moly", "MP4", "Hydrax", "HD0", "Rumble", "P2PPlay",
         )
 
         private const val ANIMO_PLAYER = "https://player.animotv.ru/"
+        private const val ANIMO_RU_ORIGIN = "https://animotvslash.ru"
+        private const val VIDOBOX_ORIGIN = "https://vidobox.us.cc"
         private const val EAGER_HOSTERS = 4
 
+        private val SEASON_EP_REGEX = Regex("""S(\d+)\s*EP\s*(\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
         private val MEDIA_M3U8_REGEX = Regex("""["']?(https?://[^"'\s]+\.m3u8[^"'\s]*)["']?""")
         private val MEDIA_MP4_REGEX = Regex("""["']?(https?://[^"'\s]+\.mp4[^"'\s]*)["']?""")
         private val PLAYER_SOURCES_REGEX = Regex("""\bsources\s*:\s*(\[\{"src".*?\}\])""")
@@ -878,5 +1436,6 @@ abstract class Animotvslash :
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 
         private val DATE_FORMATTER = SimpleDateFormat("MMMM d, yyyy", Locale.ENGLISH)
+        private val ISO_DATE_FORMATTER = SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH)
     }
 }

@@ -168,14 +168,15 @@ abstract class Anitusk :
             return AnimesPage(emptyList(), false)
         }
 
-        val animeList = pageInfo.media.map { media ->
+        val animeList = pageInfo.media.mapNotNull { media ->
+            val mediaId = media.id ?: return@mapNotNull null
             SAnime.create().apply {
-                url = "/anime/${media.id}"
+                url = "/anime/$mediaId"
                 val titleLang = preferences.getString(PREF_TITLE_LANG_KEY, "english") ?: "english"
                 title = when (titleLang) {
-                    "romaji" -> media.title.romaji ?: media.title.english ?: media.title.native ?: "Unknown Title"
-                    "native" -> media.title.native ?: media.title.english ?: media.title.romaji ?: "Unknown Title"
-                    else -> media.title.english ?: media.title.romaji ?: media.title.native ?: "Unknown Title"
+                    "romaji" -> media.title?.romaji ?: media.title?.english ?: media.title?.native ?: "Unknown Title"
+                    "native" -> media.title?.native ?: media.title?.english ?: media.title?.romaji ?: "Unknown Title"
+                    else -> media.title?.english ?: media.title?.romaji ?: media.title?.native ?: "Unknown Title"
                 }
                 thumbnail_url = media.coverImage?.extraLarge ?: media.coverImage?.large
                 description = media.description
@@ -275,18 +276,21 @@ abstract class Anitusk :
         )
         val body = json.encodeToString(queryBody).toRequestBody("application/json; charset=utf-8".toMediaType())
         val responseBody = client.newCall(POST("https://graphql.anilist.co", headers, body)).execute().use {
+            if (!it.isSuccessful) return@withContext emptyList()
             it.body.string()
         }
         val anilistRes = json.decodeFromString<AnilistGraphQLResponse>(responseBody)
         val media = anilistRes.data?.Media ?: return@withContext emptyList()
         val titleLang = preferences.getString(PREF_TITLE_LANG_KEY, "english") ?: "english"
-        val seen = mutableSetOf(media.id)
+        val seen = mutableSetOf<Int>()
+        seen.add(media.id ?: anilistId)
 
         val related = media.relations?.edges.orEmpty().mapNotNull { edge ->
             val node = edge.node ?: return@mapNotNull null
-            if (node.type != "ANIME" || !seen.add(node.id)) return@mapNotNull null
+            val nodeId = node.id ?: return@mapNotNull null
+            if (node.type != "ANIME" || !seen.add(nodeId)) return@mapNotNull null
             SAnime.create().apply {
-                url = "/anime/${node.id}"
+                url = "/anime/$nodeId"
                 title = when (titleLang) {
                     "romaji" -> node.title?.romaji ?: node.title?.english ?: node.title?.native ?: "Unknown Title"
                     "native" -> node.title?.native ?: node.title?.english ?: node.title?.romaji ?: "Unknown Title"
@@ -978,21 +982,21 @@ data class AnilistPageInfo(
 
 @Serializable
 data class AnilistMedia(
-    val id: Int,
+    val id: Int? = null,
     val idMal: Int? = null,
-    val title: AnilistTitle,
+    val title: AnilistTitle? = null,
     val coverImage: AnilistCoverImage? = null,
     val bannerImage: String? = null,
     val description: String? = null,
     val status: String? = null,
-    val genres: List<String> = emptyList(),
+    val genres: List<String>? = emptyList(),
     val averageScore: Int? = null,
     val episodes: Int? = null,
     val format: String? = null,
     val source: String? = null,
     val studios: AnilistStudios? = null,
     val nextAiringEpisode: AnilistNextAiringEpisode? = null,
-    val streamingEpisodes: List<AnilistStreamingEpisode> = emptyList(),
+    val streamingEpisodes: List<AnilistStreamingEpisode>? = emptyList(),
     val relations: AnilistRelations? = null,
 )
 
@@ -1008,7 +1012,7 @@ data class AnilistRelationEdge(
 
 @Serializable
 data class AnilistRelatedNode(
-    val id: Int,
+    val id: Int? = null,
     val type: String? = null,
     val title: AnilistTitle? = null,
     val coverImage: AnilistCoverImage? = null,

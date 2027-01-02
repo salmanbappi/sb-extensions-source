@@ -32,6 +32,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.CacheControl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
@@ -172,8 +173,17 @@ abstract class FourAnimo :
         return SAnimeUpdate(updatedAnime, updatedEpisodes)
     }
 
+    private fun resolveSiteUrl(raw: String): String {
+        val trimmed = raw.trim()
+        return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            trimmed
+        } else {
+            "$baseUrl/${trimmed.trimStart('/')}"
+        }
+    }
+
     private suspend fun parseAnimeDetails(anime: SAnime): SAnime {
-        val url = if (anime.url.startsWith("http")) anime.url else "$baseUrl${anime.url}"
+        val url = resolveSiteUrl(anime.url)
         val document = withContext(Dispatchers.IO) {
             client.newCall(GET(url, headers)).execute().use { it.asJsoup() }
         }
@@ -207,8 +217,24 @@ abstract class FourAnimo :
     }
 
     // ============================== Episodes ==============================
+    override fun getAnimeUrl(anime: SAnime): String = resolveSiteUrl(anime.url)
+
+    override fun getEpisodeUrl(episode: SEpisode): String {
+        val clean = episode.url.trim().trimStart('/')
+        if (clean.contains("|")) {
+            val parts = clean.split("|")
+            val numericId = parts.getOrNull(2)?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+            if (numericId != null) {
+                val epNum = parts.getOrNull(3)?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+                return if (epNum != null) "$baseUrl/watch/$numericId?ep=$epNum" else "$baseUrl/watch/$numericId"
+            }
+            return "$baseUrl/"
+        }
+        return resolveSiteUrl(clean)
+    }
+
     private suspend fun parseEpisodeList(anime: SAnime): List<SEpisode> {
-        val cleanUrl = anime.url.removePrefix("/")
+        val cleanUrl = (anime.url.trim().toHttpUrlOrNull()?.encodedPath ?: anime.url.trim()).trimStart('/')
         val animeId = cleanUrl.substringAfterLast("-").takeWhile { it.isDigit() }
         val watchUrl = "$baseUrl/watch/$cleanUrl?ep=1"
         val (cookieHeader, watchHtml) = withContext(Dispatchers.IO) {
@@ -318,7 +344,7 @@ abstract class FourAnimo :
 
     // ============================ Video Links =============================
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val cleanUrl = episode.url.removePrefix("/")
+        val cleanUrl = episode.url.trim().trimStart('/')
         val parts = cleanUrl.split("|")
 
         val epId = parts.getOrNull(0) ?: return emptyList()
@@ -416,6 +442,7 @@ abstract class FourAnimo :
             val embedReq = Request.Builder()
                 .url(embedUrl)
                 .headers(headers.newBuilder().set("Referer", "$baseUrl/").build())
+                .cacheControl(CacheControl.FORCE_NETWORK)
                 .build()
 
             val (finalEmbedUrl, embedHtml) = client.newCall(embedReq).execute().use { resp ->
@@ -432,6 +459,7 @@ abstract class FourAnimo :
             val sourcesReq = Request.Builder()
                 .url(fullSourcesUrl)
                 .headers(headers.newBuilder().set("Referer", finalEmbedUrl).build())
+                .cacheControl(CacheControl.FORCE_NETWORK)
                 .build()
 
             val (sourcesBaseUrl, sourcesJsonStr) = client.newCall(sourcesReq).execute().use { resp ->
@@ -470,8 +498,9 @@ abstract class FourAnimo :
             val m3u8Req = Request.Builder()
                 .url(m3u8Url)
                 .headers(headers.newBuilder().set("Referer", finalEmbedUrl).build())
+                .cacheControl(CacheControl.FORCE_NETWORK)
                 .build()
-            val m3u8Content = client.newCall(m3u8Req).execute().body.string()
+            val m3u8Content = client.newCall(m3u8Req).execute().use { it.body.string() }
 
             val videos = mutableListOf<Video>()
             if (m3u8Content.contains("#EXT-X-STREAM-INF")) {
@@ -545,7 +574,7 @@ abstract class FourAnimo :
     override val hasRelatedAnime: Boolean = true
 
     override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
-        val url = if (anime.url.startsWith("http")) anime.url else "$baseUrl${anime.url}"
+        val url = resolveSiteUrl(anime.url)
         val doc = withContext(Dispatchers.IO) {
             client.newCall(GET(url, headers)).execute().use { it.asJsoup() }
         }
