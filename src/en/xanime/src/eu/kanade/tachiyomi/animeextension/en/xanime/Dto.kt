@@ -6,6 +6,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import org.jsoup.parser.Parser
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @Serializable
@@ -64,7 +65,7 @@ class AnimeData(
     @SerialName("info_meta_year") private val year: String? = null,
     @SerialName("info_meta_duration") private val duration: String? = null,
     @SerialName("info_meta_rating") private val rating: String? = null,
-    @SerialName("info_meta_scores") private val score: Int? = null,
+    @SerialName("info_meta_scores") private val score: Double? = null,
     @SerialName("info_meta_type") private val type: List<String> = emptyList(),
     @SerialName("info_meta_dateAiredBegin") private val dateAiredBegin: String? = null,
     @SerialName("info_meta_dateAiredEnd") private val dateAiredEnd: String? = null,
@@ -133,10 +134,16 @@ class AnimeData(
         else -> SAnime.UNKNOWN
     }
 
-    private fun fancyScore(score: Int): String {
-        if (score <= 0) return ""
-        val stars = (score / 20.0).roundToInt().coerceIn(1, 5)
-        return "${"★".repeat(stars)}${"☆".repeat(5 - stars)} $score"
+    private fun fancyScore(score: Double): String {
+        if (score <= 0.0) return ""
+        val normalized = if (score <= 10.0) score * 10.0 else score
+        val stars = (normalized / 20.0).roundToInt().coerceIn(1, 5)
+        val formattedScore = if (score % 1.0 == 0.0) {
+            score.toInt().toString()
+        } else {
+            String.format(Locale.US, "%.2f", score).trimEnd('0').trimEnd('.')
+        }
+        return "${"★".repeat(stars)}${"☆".repeat(5 - stars)} $formattedScore"
     }
 }
 

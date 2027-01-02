@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Re:ANIME"
-    versionCode = 64
+    versionCode = 65
     contentWarning = ContentWarning.MIXED
     libVersion = "16"
 

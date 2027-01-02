@@ -82,6 +82,10 @@ class EpisodeMetadataFetcher(
         if (e != null) Log.e(TAG, msg, e) else Log.e(TAG, msg)
     }
 
+    private fun JSONObject.optNonNullString(key: String): String = if (isNull(key)) "" else optString(key).takeIf { it != "null" }.orEmpty()
+
+    private fun JSONArray.optNonNullString(index: Int): String = if (isNull(index)) "" else optString(index).takeIf { it != "null" }.orEmpty()
+
     suspend fun fetch(malId: String, fallbackThumbnailUrl: String?): Map<Int, EpisodeMetadata> = fetch(malId, null, fallbackThumbnailUrl)
 
     suspend fun fetchAnimeSynopsis(title: String): String? = fetchAnimeMetadata(title)?.synopsis
@@ -417,19 +421,19 @@ class EpisodeMetadataFetcher(
                 val res = JSONObject(body).optJSONArray("results")
                 if (res != null && res.length() > 0) {
                     val m = res.getJSONObject(0)
-                    val candName = m.optString("title").ifBlank { m.optString("original_title") }
-                    val relDate = m.optString("release_date")
+                    val candName = m.optNonNullString("title").ifBlank { m.optNonNullString("original_title") }
+                    val relDate = m.optNonNullString("release_date")
                     val candYear = relDate.take(4).toIntOrNull()
                     val score = calculateSimilarityScore(cleanTitle, candName, targetYear, candYear)
                     if (score >= 50) {
-                        val backdrop = m.optString("backdrop_path").takeIf { it.isNotBlank() }?.let { "https://image.tmdb.org/t/p/w500$it" }
-                        val poster = m.optString("poster_path").takeIf { it.isNotBlank() }?.let { "https://image.tmdb.org/t/p/w500$it" }
-                        val overview = m.optString("overview").takeIf { it.isNotBlank() }
+                        val backdrop = m.optNonNullString("backdrop_path").takeIf { it.isNotBlank() }?.let { "https://image.tmdb.org/t/p/w500$it" }
+                        val poster = m.optNonNullString("poster_path").takeIf { it.isNotBlank() }?.let { "https://image.tmdb.org/t/p/w500$it" }
+                        val overview = m.optNonNullString("overview").takeIf { it.isNotBlank() }
                         return EpisodeMetadata(
                             title = candName,
                             description = overview,
                             thumbnailUrl = backdrop ?: poster,
-                            airdate = relDate,
+                            airdate = relDate.takeIf { it.isNotBlank() },
                         )
                     }
                 }
@@ -445,18 +449,18 @@ class EpisodeMetadataFetcher(
                 val metas = JSONObject(body).optJSONArray("metas")
                 if (metas != null && metas.length() > 0) {
                     val m = metas.getJSONObject(0)
-                    val candName = m.optString("name")
-                    val candYear = m.optString("year").take(4).toIntOrNull()
+                    val candName = m.optNonNullString("name")
+                    val candYear = m.optNonNullString("year").take(4).toIntOrNull()
                     val score = calculateSimilarityScore(cleanTitle, candName, targetYear, candYear)
                     if (score >= 50) {
-                        val desc = m.optString("description").takeIf { it.isNotBlank() }
-                        val poster = m.optString("poster").takeIf { it.isNotBlank() }
-                        val bg = m.optString("background").takeIf { it.isNotBlank() }
+                        val desc = m.optNonNullString("description").takeIf { it.isNotBlank() }
+                        val poster = m.optNonNullString("poster").takeIf { it.isNotBlank() }
+                        val bg = m.optNonNullString("background").takeIf { it.isNotBlank() }
                         return EpisodeMetadata(
                             title = candName,
                             description = desc,
                             thumbnailUrl = bg ?: poster,
-                            airdate = m.optString("year"),
+                            airdate = m.optNonNullString("year").takeIf { it.isNotBlank() },
                         )
                     }
                 }
@@ -558,19 +562,19 @@ class EpisodeMetadataFetcher(
             val media = json.optJSONObject("data")?.optJSONObject("Media") ?: return null
             val id = media.optInt("id").takeIf { it > 0 }?.toString()
             val malId = media.optInt("idMal").takeIf { it > 0 }?.toString()
-            val banner = media.optString("bannerImage").takeIf { it.isNotBlank() }
-            val desc = media.optString("description")?.takeIf { it.isNotBlank() }?.let { stripHtml(it) }
+            val banner = media.optNonNullString("bannerImage").takeIf { it.isNotBlank() }
+            val desc = media.optNonNullString("description").takeIf { it.isNotBlank() }?.let { stripHtml(it) }
 
             val titleObj = media.optJSONObject("title")
             val altTitles = mutableListOf<String>()
-            titleObj?.optString("english")?.takeIf { it.isNotBlank() }?.let { altTitles.add(it) }
-            titleObj?.optString("romaji")?.takeIf { it.isNotBlank() }?.let { altTitles.add(it) }
-            titleObj?.optString("native")?.takeIf { it.isNotBlank() }?.let { altTitles.add(it) }
+            titleObj?.optNonNullString("english")?.takeIf { it.isNotBlank() }?.let { altTitles.add(it) }
+            titleObj?.optNonNullString("romaji")?.takeIf { it.isNotBlank() }?.let { altTitles.add(it) }
+            titleObj?.optNonNullString("native")?.takeIf { it.isNotBlank() }?.let { altTitles.add(it) }
 
             val synArray = media.optJSONArray("synonyms")
             if (synArray != null) {
                 for (i in 0 until synArray.length()) {
-                    val syn = synArray.optString(i)
+                    val syn = synArray.optNonNullString(i)
                     if (syn.isNotBlank()) altTitles.add(syn)
                 }
             }
@@ -655,17 +659,17 @@ class EpisodeMetadataFetcher(
             val dataArr = obj.optJSONArray("data") ?: return null
             val first = dataArr.optJSONObject(0) ?: return null
             val malId = first.optInt("mal_id").takeIf { it > 0 }?.toString()
-            val syn = first.optString("synopsis")?.takeIf { it.isNotBlank() }?.let { stripHtml(it) }
+            val syn = first.optNonNullString("synopsis").takeIf { it.isNotBlank() }?.let { stripHtml(it) }
             val images = first.optJSONObject("images")
-            val banner = images?.optJSONObject("jpg")?.optString("large_image_url")?.takeIf { it.isNotBlank() }
+            val banner = images?.optJSONObject("jpg")?.optNonNullString("large_image_url")?.takeIf { it.isNotBlank() }
 
             val altTitles = mutableListOf<String>()
-            first.optString("title_english")?.takeIf { it.isNotBlank() }?.let { altTitles.add(it) }
-            first.optString("title_japanese")?.takeIf { it.isNotBlank() }?.let { altTitles.add(it) }
+            first.optNonNullString("title_english").takeIf { it.isNotBlank() }?.let { altTitles.add(it) }
+            first.optNonNullString("title_japanese").takeIf { it.isNotBlank() }?.let { altTitles.add(it) }
             val synArr = first.optJSONArray("title_synonyms")
             if (synArr != null) {
                 for (i in 0 until synArr.length()) {
-                    synArr.optString(i)?.takeIf { it.isNotBlank() }?.let { altTitles.add(it) }
+                    synArr.optNonNullString(i).takeIf { it.isNotBlank() }?.let { altTitles.add(it) }
                 }
             }
 
@@ -863,12 +867,12 @@ class EpisodeMetadataFetcher(
 
             for (i in 0 until minOf(results.length(), 10)) {
                 val res = results.getJSONObject(i)
-                val mType = res.optString("media_type")
+                val mType = res.optNonNullString("media_type")
                 if (mType != "movie" && mType != "tv") continue
 
-                val resultTitle = res.optString("name").ifBlank { res.optString("title") }
-                val resultOriginalTitle = res.optString("original_name").ifBlank { res.optString("original_title") }
-                val relDate = res.optString("release_date").ifBlank { res.optString("first_air_date") }
+                val resultTitle = res.optNonNullString("name").ifBlank { res.optNonNullString("title") }
+                val resultOriginalTitle = res.optNonNullString("original_name").ifBlank { res.optNonNullString("original_title") }
+                val relDate = res.optNonNullString("release_date").ifBlank { res.optNonNullString("first_air_date") }
                 val candYear = relDate.take(4).toIntOrNull()
 
                 val score = maxOf(
@@ -886,7 +890,7 @@ class EpisodeMetadataFetcher(
                             val altArray = JSONObject(altRes).optJSONArray("results") ?: JSONObject(altRes).optJSONArray("titles")
                             if (altArray != null) {
                                 for (j in 0 until altArray.length()) {
-                                    val alt = altArray.getJSONObject(j).optString("title")
+                                    val alt = altArray.getJSONObject(j).optNonNullString("title")
                                     altScore = maxOf(altScore, calculateSimilarityScore(query, alt, year, candYear))
                                 }
                             }
@@ -939,11 +943,11 @@ class EpisodeMetadataFetcher(
         return try {
             val detailJson = JSONObject(detailResponse)
             if (mediaType == "movie") {
-                val movieTitle = detailJson.optString("title").ifBlank { detailJson.optString("name") }
-                val backdrop = detailJson.optString("backdrop_path").takeIf { it.isNotBlank() }?.let { "https://image.tmdb.org/t/p/w500$it" }
-                val mainSummary = detailJson.optString("overview").takeIf { it.isNotBlank() }
-                val mainPoster = detailJson.optString("poster_path").takeIf { it.isNotBlank() }?.let { "https://image.tmdb.org/t/p/w500$it" }
-                val releaseDate = detailJson.optString("release_date").takeIf { it.isNotBlank() }
+                val movieTitle = detailJson.optNonNullString("title").ifBlank { detailJson.optNonNullString("name") }
+                val backdrop = detailJson.optNonNullString("backdrop_path").takeIf { it.isNotBlank() }?.let { "https://image.tmdb.org/t/p/w500$it" }
+                val mainSummary = detailJson.optNonNullString("overview").takeIf { it.isNotBlank() }
+                val mainPoster = detailJson.optNonNullString("poster_path").takeIf { it.isNotBlank() }?.let { "https://image.tmdb.org/t/p/w500$it" }
+                val releaseDate = detailJson.optNonNullString("release_date").takeIf { it.isNotBlank() }
                 val epMeta = EpisodeMetadata(
                     title = movieTitle,
                     description = mainSummary,
@@ -963,10 +967,10 @@ class EpisodeMetadataFetcher(
                 for (i in 0 until episodes.length()) {
                     val ep = episodes.getJSONObject(i)
                     val num = ep.getInt("episode_number")
-                    val name = ep.optString("name").trim().takeIf { it.isNotBlank() && !it.matches(genericRegex) }
-                    val summary = ep.optString("overview").trim().takeIf { it.isNotBlank() }
-                    val thumb = ep.optString("still_path").takeIf { it.isNotBlank() }?.let { "https://image.tmdb.org/t/p/w500$it" }
-                    val airdate = ep.optString("air_date").takeIf { it.isNotBlank() }
+                    val name = ep.optNonNullString("name").trim().takeIf { it.isNotBlank() && !it.matches(genericRegex) }
+                    val summary = ep.optNonNullString("overview").trim().takeIf { it.isNotBlank() }
+                    val thumb = ep.optNonNullString("still_path").takeIf { it.isNotBlank() }?.let { "https://image.tmdb.org/t/p/w500$it" }
+                    val airdate = ep.optNonNullString("air_date").takeIf { it.isNotBlank() }
 
                     epMap[num] = EpisodeMetadata(
                         title = name,
@@ -1001,10 +1005,10 @@ class EpisodeMetadataFetcher(
                                         if (absNum > offset) {
                                             val relNum = absNum - offset
                                             if (epMap[relNum]?.title == null) {
-                                                val name = ep.optString("name").trim().takeIf { it.isNotBlank() && !it.matches(genericRegex) }
-                                                val summary = ep.optString("overview").trim().takeIf { it.isNotBlank() }
-                                                val thumb = ep.optString("still_path").takeIf { it.isNotBlank() }?.let { "https://image.tmdb.org/t/p/w500$it" }
-                                                val airdate = ep.optString("air_date").takeIf { it.isNotBlank() }
+                                                val name = ep.optNonNullString("name").trim().takeIf { it.isNotBlank() && !it.matches(genericRegex) }
+                                                val summary = ep.optNonNullString("overview").trim().takeIf { it.isNotBlank() }
+                                                val thumb = ep.optNonNullString("still_path").takeIf { it.isNotBlank() }?.let { "https://image.tmdb.org/t/p/w500$it" }
+                                                val airdate = ep.optNonNullString("air_date").takeIf { it.isNotBlank() }
                                                 epMap[relNum] = EpisodeMetadata(
                                                     title = name,
                                                     description = summary,
@@ -1050,12 +1054,12 @@ class EpisodeMetadataFetcher(
 
             for (i in 0 until minOf(metas.length(), 10)) {
                 val meta = metas.getJSONObject(i)
-                val candName = meta.optString("name")
-                val candYear = meta.optString("year").take(4).toIntOrNull()
+                val candName = meta.optNonNullString("name")
+                val candYear = meta.optNonNullString("year").take(4).toIntOrNull()
                 val score = calculateSimilarityScore(cleanTitle, candName, targetYear, candYear)
                 if (score > bestScore) {
                     bestScore = score
-                    bestId = meta.optString("imdb_id").takeIf { it.isNotBlank() } ?: meta.optString("id")
+                    bestId = meta.optNonNullString("imdb_id").takeIf { it.isNotBlank() } ?: meta.optNonNullString("id")
                 }
             }
 
@@ -1078,11 +1082,11 @@ class EpisodeMetadataFetcher(
                         } else {
                             1
                         }
-                        val name = v.optString("name").trim().takeIf { it.isNotBlank() }
-                        val overview = v.optString("overview").trim().takeIf { it.isNotBlank() }
-                            ?: v.optString("description").trim().takeIf { it.isNotBlank() }
-                        val thumb = v.optString("thumbnail").trim().takeIf { it.isNotBlank() }
-                        val released = v.optString("released").trim().takeIf { it.isNotBlank() }
+                        val name = v.optNonNullString("name").trim().takeIf { it.isNotBlank() }
+                        val overview = v.optNonNullString("overview").trim().takeIf { it.isNotBlank() }
+                            ?: v.optNonNullString("description").trim().takeIf { it.isNotBlank() }
+                        val thumb = v.optNonNullString("thumbnail").trim().takeIf { it.isNotBlank() }
+                        val released = v.optNonNullString("released").trim().takeIf { it.isNotBlank() }
                         result[epNum] = EpisodeMetadata(
                             title = name,
                             description = overview?.let { stripHtml(it) },
@@ -1116,8 +1120,8 @@ class EpisodeMetadataFetcher(
 
         return try {
             val show = JSONObject(body)
-            val showName = show.optString("name")
-            val premiered = show.optString("premiered")
+            val showName = show.optNonNullString("name")
+            val premiered = show.optNonNullString("premiered")
             val candYear = premiered.take(4).toIntOrNull()
             val score = calculateSimilarityScore(cleanTitle, showName, targetYear, candYear)
             if (score < 50) return emptyMap()
@@ -1131,12 +1135,12 @@ class EpisodeMetadataFetcher(
                 val sNum = ep.optInt("season", 1)
                 if (sNum == season) {
                     val epNum = ep.optInt("number", 1)
-                    val name = ep.optString("name").trim().takeIf { it.isNotBlank() }
-                    val summary = ep.optString("summary").trim().takeIf { it.isNotBlank() }
+                    val name = ep.optNonNullString("name").trim().takeIf { it.isNotBlank() }
+                    val summary = ep.optNonNullString("summary").trim().takeIf { it.isNotBlank() }
                     val imgObj = ep.optJSONObject("image")
-                    val thumb = imgObj?.optString("original")?.takeIf { it.isNotBlank() }
-                        ?: imgObj?.optString("medium")?.takeIf { it.isNotBlank() }
-                    val airdate = ep.optString("airdate").trim().takeIf { it.isNotBlank() }
+                    val thumb = imgObj?.optNonNullString("original")?.takeIf { it.isNotBlank() }
+                        ?: imgObj?.optNonNullString("medium")?.takeIf { it.isNotBlank() }
+                    val airdate = ep.optNonNullString("airdate").trim().takeIf { it.isNotBlank() }
                     result[epNum] = EpisodeMetadata(
                         title = name,
                         description = summary?.let { stripHtml(it) },
@@ -1189,17 +1193,17 @@ class EpisodeMetadataFetcher(
                 val epNum = key.toIntOrNull() ?: continue
                 val ep = epsObj.getJSONObject(key)
                 val titleObj = ep.optJSONObject("title")
-                val epTitle = titleObj?.optString("en")?.takeIf { it.isNotBlank() }
-                    ?: titleObj?.optString("x-jat")?.takeIf { it.isNotBlank() }
-                    ?: titleObj?.optString("ja")?.takeIf { it.isNotBlank() }
-                    ?: ep.optString("name").takeIf { it.isNotBlank() }
+                val epTitle = titleObj?.optNonNullString("en")?.takeIf { it.isNotBlank() }
+                    ?: titleObj?.optNonNullString("x-jat")?.takeIf { it.isNotBlank() }
+                    ?: titleObj?.optNonNullString("ja")?.takeIf { it.isNotBlank() }
+                    ?: ep.optNonNullString("name").takeIf { it.isNotBlank() }
 
-                val summary = ep.optString("overview").takeIf { it.isNotBlank() }
-                    ?: ep.optString("summary").takeIf { it.isNotBlank() }
+                val summary = ep.optNonNullString("overview").takeIf { it.isNotBlank() }
+                    ?: ep.optNonNullString("summary").takeIf { it.isNotBlank() }
 
-                val image = ep.optString("image").takeIf { it.isNotBlank() }
-                val airDate = ep.optString("airDate").takeIf { it.isNotBlank() }
-                    ?: ep.optString("airdate").takeIf { it.isNotBlank() }
+                val image = ep.optNonNullString("image").takeIf { it.isNotBlank() }
+                val airDate = ep.optNonNullString("airDate").takeIf { it.isNotBlank() }
+                    ?: ep.optNonNullString("airdate").takeIf { it.isNotBlank() }
 
                 result[epNum] = EpisodeMetadata(
                     title = epTitle,
@@ -1214,20 +1218,20 @@ class EpisodeMetadataFetcher(
             if (images != null) {
                 for (i in 0 until images.length()) {
                     val img = images.getJSONObject(i)
-                    if (img.optString("coverType") == "Banner") {
-                        bannerUrl = img.optString("url").takeIf { it.isNotBlank() }
+                    if (img.optNonNullString("coverType") == "Banner") {
+                        bannerUrl = img.optNonNullString("url").takeIf { it.isNotBlank() }
                         if (bannerUrl != null) break
                     }
                 }
             }
 
             val mappings = root.optJSONObject("mappings")
-            val mappedMalId = mappings?.optString("mal_id")?.takeIf { it.isNotBlank() && it != "0" }
-            val mappedAniListId = mappings?.optString("anilist_id")?.takeIf { it.isNotBlank() && it != "0" }
-            val mappedAnidbId = mappings?.optString("anidb_id")?.takeIf { it.isNotBlank() && it != "0" }
-            val mappedImdbId = mappings?.optString("imdb_id")?.takeIf { it.isNotBlank() }
-            val mappedTmdbId = mappings?.optString("themoviedb_id")?.takeIf { it.isNotBlank() }
-            val mappedTvdbId = mappings?.optString("thetvdb_id")?.takeIf { it.isNotBlank() }
+            val mappedMalId = mappings?.optNonNullString("mal_id")?.takeIf { it.isNotBlank() && it != "0" }
+            val mappedAniListId = mappings?.optNonNullString("anilist_id")?.takeIf { it.isNotBlank() && it != "0" }
+            val mappedAnidbId = mappings?.optNonNullString("anidb_id")?.takeIf { it.isNotBlank() && it != "0" }
+            val mappedImdbId = mappings?.optNonNullString("imdb_id")?.takeIf { it.isNotBlank() }
+            val mappedTmdbId = mappings?.optNonNullString("themoviedb_id")?.takeIf { it.isNotBlank() }
+            val mappedTvdbId = mappings?.optNonNullString("thetvdb_id")?.takeIf { it.isNotBlank() }
 
             val aniZipTitles = mutableListOf<String>()
             val titlesObj = root.optJSONObject("titles")
@@ -1235,7 +1239,7 @@ class EpisodeMetadataFetcher(
                 val tKeys = titlesObj.keys()
                 while (tKeys.hasNext()) {
                     val k = tKeys.next()
-                    titlesObj.optString(k)?.takeIf { it.isNotBlank() }?.let { aniZipTitles.add(it) }
+                    titlesObj.optNonNullString(k).takeIf { it.isNotBlank() }?.let { aniZipTitles.add(it) }
                 }
             }
 

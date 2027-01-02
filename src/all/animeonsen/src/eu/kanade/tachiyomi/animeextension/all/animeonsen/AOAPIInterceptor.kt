@@ -2,7 +2,6 @@ package eu.kanade.tachiyomi.animeextension.all.animeonsen
 
 import eu.kanade.tachiyomi.animeextension.all.animeonsen.AnimeOnsen.Companion.AO_USER_AGENT
 import eu.kanade.tachiyomi.network.POST
-import keiyoushi.utils.bodyString
 import keiyoushi.utils.parseAs
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -15,6 +14,7 @@ import okhttp3.Response
 
 class AOAPIInterceptor(private val client: OkHttpClient, apiUrl: String, private val siteUrl: String) : Interceptor {
 
+    @Volatile
     private var token: String? = null
 
     private val host: String = apiUrl.toHttpUrlOrNull()?.host ?: apiUrl
@@ -46,23 +46,27 @@ class AOAPIInterceptor(private val client: OkHttpClient, apiUrl: String, private
                 "$siteUrl/",
             )
 
-            val response = tokenClient.newCall(
+            val responseBody = tokenClient.newCall(
                 POST(
                     "https://auth.animeonsen.xyz/oauth/token",
                     headers,
                     formBody,
                 ),
-            ).execute()
-
-            val responseBody = response.bodyString()
+            ).execute().use { response ->
+                if (!response.isSuccessful) {
+                    null
+                } else {
+                    response.body.string()
+                }
+            }
 
             // If we still get an HTML page (Cloudflare block or wrong endpoint), fail gracefully
-            if (responseBody.isBlank() || responseBody.trimStart().startsWith("<")) {
+            if (responseBody.isNullOrBlank() || responseBody.trimStart().startsWith("<")) {
                 return null
             }
 
             val tokenObject = responseBody.parseAs<JsonObject>()
-            tokenObject["access_token"]?.jsonPrimitive?.content
+            tokenObject["access_token"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
         } catch (_: Throwable) {
             // Silently fail so we don't break endpoints that don't require auth (like Search)
             null
@@ -89,7 +93,7 @@ class AOAPIInterceptor(private val client: OkHttpClient, apiUrl: String, private
 
         val request = if (currentToken != null) {
             originalRequest.newBuilder()
-                .addHeader("Authorization", "Bearer $currentToken")
+                .header("Authorization", "Bearer $currentToken")
                 .build()
         } else {
             originalRequest
@@ -98,12 +102,12 @@ class AOAPIInterceptor(private val client: OkHttpClient, apiUrl: String, private
         val response = chain.proceed(request)
 
         if (response.code == 401) {
-            response.close()
             val newToken = getOrRefreshToken(currentToken)
 
             if (newToken != null) {
+                response.close()
                 val newRequest = originalRequest.newBuilder()
-                    .addHeader("Authorization", "Bearer $newToken")
+                    .header("Authorization", "Bearer $newToken")
                     .build()
                 return chain.proceed(newRequest)
             }

@@ -22,7 +22,7 @@ class TitleDto(
     private val image: String? = null,
 ) {
     fun toSAnime() = SAnime.create().apply {
-        url = id
+        url = cleanTitleId(id)
         title = this@TitleDto.title.trim()
         thumbnail_url = image
     }
@@ -49,7 +49,7 @@ class DetailDto(
     private val episodes: List<EpisodeDto>? = null,
 ) {
     fun toSAnime() = SAnime.create().apply {
-        url = id
+        url = cleanTitleId(id)
         title = this@DetailDto.title.trim()
         thumbnail_url = image ?: poster
         background_url = poster
@@ -74,9 +74,12 @@ class DetailDto(
         }.trim()
     }
 
-    fun toSEpisodes(): List<SEpisode> = episodes.orEmpty()
-        .map { it.toSEpisode(id, isMovie = type == "movie" && episodes?.size == 1) }
-        .sortedByDescending { it.episode_number }
+    fun toSEpisodes(): List<SEpisode> {
+        val cleanId = cleanTitleId(id)
+        return episodes.orEmpty()
+            .map { it.toSEpisode(cleanId, isMovie = type == "movie" && episodes?.size == 1) }
+            .sortedByDescending { it.episode_number }
+    }
 
     private fun StringBuilder.appendField(name: String, value: String?) {
         if (!value.isNullOrBlank()) append(name, ": ", value, "\n")
@@ -134,6 +137,13 @@ class HosterData(
 )
 
 private const val MAX_CAST = 10
+
+internal fun cleanTitleId(rawId: String): String = rawId
+    .trim()
+    .trimStart('/')
+    .removePrefix("vod/")
+    .trimStart('/')
+    .trimEnd('/')
 
 private val dateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT).apply {
     timeZone = TimeZone.getTimeZone("UTC")

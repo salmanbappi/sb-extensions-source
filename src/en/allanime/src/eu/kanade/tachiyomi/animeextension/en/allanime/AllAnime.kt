@@ -306,6 +306,7 @@ abstract class AllAnime :
         } ?: emptyList()
 
         val showId = medias.data?.show?.id ?: ""
+        if (showId.isBlank() || episodesDetail.isEmpty()) return emptyList()
         val fillerEpisodes = medias.data?.episodeInfos
             ?.mapNotNull { info ->
                 val epNum = info.episodeIdNum ?: return@mapNotNull null
@@ -366,7 +367,11 @@ abstract class AllAnime :
     private val streamwishExtractor by lazy { StreamWishExtractor(client, headers) }
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> = withContext(Dispatchers.IO) {
-        val responseBody = client.newCall(buildStreamRequest(episode)).execute().use { it.bodyString() }
+        val responseBody = client.newCall(buildStreamRequest(episode)).execute().use { response ->
+            if (!response.isSuccessful) return@withContext emptyList()
+            response.bodyString()
+        }
+        if (responseBody.isBlank()) return@withContext emptyList()
 
         // 1. Check for encrypted response (tobeparsed present)
         val tobeparsed = runCatching {
@@ -375,9 +380,16 @@ abstract class AllAnime :
 
         // 2. If encrypted, decrypt directly (errors surface to user); otherwise parse as plain text
         val sourceUrls = if (!tobeparsed.isNullOrBlank()) {
-            decryptTobeparsed(tobeparsed).parseAs<DecryptedEpisodeResult>().episode?.sourceUrls
+            val decrypted = decryptTobeparsed(tobeparsed)
+            if (decrypted.isBlank()) {
+                null
+            } else {
+                decrypted.parseAs<DecryptedEpisodeResult>().episode?.sourceUrls
+            }
         } else {
-            responseBody.parseAs<EpisodeResult>().data?.episode?.sourceUrls
+            runCatching {
+                responseBody.parseAs<EpisodeResult>().data?.episode?.sourceUrls
+            }.getOrNull()
         } ?: emptyList()
 
         val hosterSelection = preferences.getHosters

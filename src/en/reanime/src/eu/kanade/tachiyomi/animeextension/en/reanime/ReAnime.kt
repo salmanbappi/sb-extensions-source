@@ -2,12 +2,12 @@ package eu.kanade.tachiyomi.animeextension.en.reanime
 
 import android.content.SharedPreferences
 import android.os.Build
+import android.util.Base64
 import android.util.LruCache
 import androidx.annotation.RequiresApi
 import androidx.preference.MultiSelectListPreference
 import androidx.preference.PreferenceScreen
 import androidx.preference.SwitchPreferenceCompat
-import eu.kanade.tachiyomi.animeextension.en.reanime.FlixStreamInterceptor.Companion.decApi
 import eu.kanade.tachiyomi.animeextension.en.reanime.FlixStreamInterceptor.Companion.flixCloudUrl
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
@@ -33,7 +33,6 @@ import keiyoushi.utils.addListPreference
 import keiyoushi.utils.get
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
-import keiyoushi.utils.toJsonBody
 import keiyoushi.utils.tryParse
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -44,19 +43,23 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.putJsonObject
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone.getTimeZone
+import javax.crypto.Cipher
+import javax.crypto.Mac
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import kotlin.math.roundToInt
 
 @Source
@@ -894,13 +897,9 @@ abstract class ReAnime :
             .set("Referer", "$flixCloudUrl/")
             .build()
 
-        val decHeaders = headers.newBuilder()
-            .set("Accept", "*/*")
-            .build()
-
         return try {
-            // Step 1: Fetch embed page; has XOR key in HEX format
-            val html = client.get(dataLink, flixHeaders).body.string()
+            // Step 1: Fetch embed page; has XOR key in HEX format and obfuscated WASM payload
+            val html = client.get(dataLink, flixHeaders).use { it.body.string() }
 
             // --- XOR Mask Extraction ---
             val hardcodedFallback = listOf(
@@ -914,7 +913,7 @@ abstract class ReAnime :
             if (scriptPath != null) {
                 val scriptUrl = if (scriptPath.startsWith("http")) scriptPath else "$flixCloudUrl$scriptPath"
                 try {
-                    val jsContent = client.get(scriptUrl, flixHeaders).body.string()
+                    val jsContent = client.get(scriptUrl, flixHeaders).use { it.body.string() }
                     xorMask = XOR_MASK_REGEX.find(jsContent)?.groupValues?.get(1)
                         ?.split(",")
                         ?.map { it.trim().toInt().toByte() }
@@ -934,9 +933,9 @@ abstract class ReAnime :
 
             val dataMatch = EMBED_DATA_REGEX.find(html) ?: return emptyList()
 
-            val rawJson = json5ToJson(dataMatch.groupValues[1])
+            val rawJson = jsObjectToJson(dataMatch.groupValues[1])
 
-            // Parse the embed data for subtitles + chapters (before stripping them for enc-dec)
+            // Parse the embed data for subtitles + chapters
             val embedDataDto = try {
                 rawJson.parseAs<FlixcloudEmbedDataDto>()
             } catch (_: Exception) {
@@ -953,70 +952,67 @@ abstract class ReAnime :
 
             // HLS serves the same .ass files without the MKV's embedded fonts,
             // which breaks positioned karaoke. Seed mpv's fonts dir in the background
-            // before playback starts.
+            // using untracked network.client so optional font 404s don't log/crash.
             CoroutineScope(Dispatchers.IO).launch {
                 try {
-                    FlixFontCache.ensureFonts(client, flixHeaders, html, rawJson, subtitleTracks.map { it.url })
+                    FlixFontCache.ensureFonts(network.client, flixHeaders, html, rawJson, subtitleTracks.map { it.url })
                 } catch (_: Exception) {
                 }
             }
 
-            // Strip subtitles/chapters from the payload (enc-dec.app doesn't need them)
-            val embedData = try {
-                val obj = rawJson.parseAs<JsonObject>().toMutableMap()
-                obj.remove("subtitles")
-                obj.remove("intro_chapter")
-                obj.remove("outro_chapter")
-                JsonObject(obj).toString()
-            } catch (_: Exception) {
-                rawJson
+            // Step 2: Extract obfuscated crypto fields locally (matches Zr() in FlixCloud player JS)
+            val rootObj = rawJson.parseAs<JsonObject>()
+            val seed = rootObj["obfuscation_seed"]?.jsonPrimitive?.content ?: return emptyList()
+            val wPayloadB64 = rootObj["w_payload"]?.jsonPrimitive?.content ?: return emptyList()
+            val obfData = rootObj["obfuscated_crypto_data"]?.jsonObject ?: return emptyList()
+
+            var e = seed
+            repeat(3) { a -> e = sha256Hex("$e$a") }
+            var r = e
+            repeat(3) { a -> r = sha256Hex("$r$a") }
+
+            val container = obfData["cd_${e.substring(24, 32)}"]?.jsonObject ?: return emptyList()
+            val array = container["ad_${e.substring(32, 40)}"]?.jsonArray ?: return emptyList()
+            val obj = array.firstOrNull()?.jsonObject?.get("od_${e.substring(40, 48)}")?.jsonObject ?: return emptyList()
+
+            val frag1B64 = obj["kf_${e.substring(8, 16)}"]?.jsonPrimitive?.content ?: return emptyList()
+            val ivB64 = obj["ivf_${e.substring(16, 24)}"]?.jsonPrimitive?.content ?: return emptyList()
+            val frag2B64 = rootObj["${r.substring(0, 16)}_${r.substring(16, 24)}"]?.jsonPrimitive?.content ?: return emptyList()
+            val token = rootObj["${e.substring(48, 64)}_${e.substring(56, 64)}"]?.jsonPrimitive?.content ?: return emptyList()
+
+            // Step 3: Fetch encrypted stream payload from flixcloud.cc
+            val m3u8Json = client.get("$flixCloudUrl/api/m3u8/$token", flixHeaders).use { res ->
+                if (!res.isSuccessful) return emptyList()
+                res.body.string().parseAs<JsonObject>()
             }
 
-            // Step 2: Get Token
-            val tokenPayload = """{"data":$embedData}"""
-            val tokenDto = client.newCall(
-                Request.Builder()
-                    .url("$decApi/dec-flixcloud?type=token")
-                    .post(tokenPayload.toJsonBody())
-                    .headers(decHeaders)
-                    .build(),
-            ).awaitSuccess().use { it.parseAs<DecFlixCloudTokenResponseDto>() }
+            val vidB64 = m3u8Json[sha256Hex("${token}vid").substring(0, 10)]?.jsonPrimitive?.content ?: return emptyList()
+            val keyB64 = m3u8Json[sha256Hex("${token}key").substring(0, 10)]?.jsonPrimitive?.content ?: return emptyList()
 
-            if (tokenDto.status != 200 || tokenDto.result == null) return emptyList()
+            val frag1 = Base64.decode(frag1B64, Base64.DEFAULT)
+            val frag2 = Base64.decode(frag2B64, Base64.DEFAULT)
+            val frag3 = Base64.decode(keyB64, Base64.DEFAULT)
+            val iv = Base64.decode(ivB64, Base64.DEFAULT)
+            val cipherText = Base64.decode(vidB64, Base64.DEFAULT)
 
-            // Step 3: Fetch encrypted stream
-            val m3u8Body = client.get("$flixCloudUrl/api/m3u8/${tokenDto.result.token}", flixHeaders).body.string()
+            // Step 4: Execute FlixCloud's w_payload WASM locally + PBKDF2-HMAC-SHA256 + AES-256-CBC
+            val wasm = FlixWasm.Instance(Base64.decode(wPayloadB64, Base64.DEFAULT))
+            val rawKey = wasm.runR(frag1, frag2, frag3, seed.substring(0, 8).toUInt(16).toInt())
 
-            val m3u8JsonElement = try {
-                m3u8Body.parseAs<JsonObject>()
-            } catch (_: Exception) {
-                return emptyList()
+            val seedBytes = seed.toByteArray(Charsets.UTF_8)
+            val pbkdf = pbkdf2HmacSha256(rawKey, seedBytes, 1000)
+            for (i in 0 until 32) {
+                pbkdf[i] = (pbkdf[i].toInt() xor seedBytes[i % seedBytes.size].toInt()).toByte()
             }
+            val aesKey = MessageDigest.getInstance("SHA-256").digest(pbkdf)
 
-            // Step 4: Decrypt Stream
-            val streamPayload = buildJsonObject {
-                putJsonObject("data") {
-                    put("context", tokenDto.result.context)
-                    put("stream_response", m3u8JsonElement.jsonObject)
-                }
-            }.toString()
-
-            val streamDto = client.newCall(
-                Request.Builder()
-                    .url("$decApi/dec-flixcloud?type=stream")
-                    .post(streamPayload.toJsonBody())
-                    .headers(decHeaders)
-                    .build(),
-            ).awaitSuccess().use { it.parseAs<DecFlixCloudStreamResponseDto>() }
-
-            if (streamDto.status != 200 || streamDto.result == null) return emptyList()
-
-            val streamUrl = streamDto.result.stream
-            val wPayload = streamDto.result.context["w_payload"]?.jsonPrimitive?.content
-                ?: return emptyList()
+            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(aesKey, "AES"), IvParameterSpec(iv))
+            val streamUrl = String(cipher.doFinal(cipherText), Charsets.UTF_8).trim()
+            if (streamUrl.isBlank()) return emptyList()
 
             // Step 5: Real playlist url; AniSource plays it through the stream proxy
-            val playlistUrl = flixStream.streamUrl(streamUrl, wPayload, xorMask)
+            val playlistUrl = flixStream.streamUrl(streamUrl, wasm.playlistKey, xorMask)
 
             // Cache skip times for this episode
             skipTimesCache.put(playlistUrl, skipTimes)
@@ -1116,19 +1112,131 @@ abstract class ReAnime :
         return video
     }
 
-    /**
-     * Converts SvelteKit JSON5-like data to valid JSON.
-     * Handles unquoted keys, trailing commas, and undefined values.
-     */
-    private fun json5ToJson(json5: String): String = json5
-        // Quote unquoted keys: identifier followed by colon, preceded by { or ,
-        .replace(JSON5_KEY_REGEX) {
-            "${it.groupValues[1]}\"${it.groupValues[2]}\"${it.groupValues[3]}"
+    private fun pbkdf2HmacSha256(password: ByteArray, salt: ByteArray, iterations: Int): ByteArray {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(password, "HmacSHA256"))
+        val saltBlock = ByteArray(salt.size + 4)
+        System.arraycopy(salt, 0, saltBlock, 0, salt.size)
+        saltBlock[salt.size + 3] = 1
+        var u = mac.doFinal(saltBlock)
+        val result = u.copyOf()
+        for (i in 1 until iterations) {
+            u = mac.doFinal(u)
+            for (j in result.indices) {
+                result[j] = (result[j].toInt() xor u[j].toInt()).toByte()
+            }
         }
-        // Remove trailing commas before } or ]
-        .replace(JSON5_TRAILING_COMMA_REGEX, "$1")
-        // Replace undefined with null
-        .replace(JSON5_UNDEFINED_REGEX, ": null")
+        return result
+    }
+
+    private fun sha256Hex(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * Converts a SvelteKit JS object literal (unquoted keys, single-quoted strings,
+     * `void 0` / `undefined` values) into valid JSON.
+     */
+    private fun jsObjectToJson(input: String): String {
+        val out = StringBuilder(input.length + 64)
+        var i = 0
+        val n = input.length
+        var expectKeyOrClose = false
+
+        while (i < n) {
+            val c = input[i]
+            when {
+                c == '"' -> {
+                    out.append(c)
+                    i++
+                    while (i < n) {
+                        val sc = input[i]
+                        out.append(sc)
+                        i++
+                        if (sc == '\\' && i < n) {
+                            out.append(input[i])
+                            i++
+                        } else if (sc == '"') {
+                            break
+                        }
+                    }
+                    expectKeyOrClose = false
+                }
+
+                c == '\'' -> {
+                    out.append('"')
+                    i++
+                    while (i < n) {
+                        val sc = input[i]
+                        if (sc == '\\' && i + 1 < n) {
+                            val next = input[i + 1]
+                            if (next == '\'') out.append('\'') else out.append(sc).append(next)
+                            i += 2
+                        } else if (sc == '\'') {
+                            i++
+                            break
+                        } else if (sc == '"') {
+                            out.append("\\\"")
+                            i++
+                        } else {
+                            out.append(sc)
+                            i++
+                        }
+                    }
+                    out.append('"')
+                    expectKeyOrClose = false
+                }
+
+                c == '{' || c == ',' -> {
+                    out.append(c)
+                    i++
+                    expectKeyOrClose = true
+                }
+
+                c.isWhitespace() -> {
+                    out.append(c)
+                    i++
+                }
+
+                input.startsWith("void 0", i) &&
+                    (i == 0 || !input[i - 1].isLetterOrDigit()) &&
+                    (i + 6 >= n || !input[i + 6].isLetterOrDigit()) -> {
+                    out.append("null")
+                    i += 6
+                    expectKeyOrClose = false
+                }
+
+                expectKeyOrClose && (c.isLetter() || c == '_' || c == '$') -> {
+                    val start = i
+                    while (i < n && (input[i].isLetterOrDigit() || input[i] == '_' || input[i] == '$')) i++
+                    val ident = input.substring(start, i)
+                    var j = i
+                    while (j < n && input[j].isWhitespace()) j++
+                    when {
+                        j < n && input[j] == ':' -> out.append('"').append(ident).append('"')
+                        ident == "undefined" -> out.append("null")
+                        else -> out.append(ident)
+                    }
+                    expectKeyOrClose = false
+                }
+
+                !expectKeyOrClose && input.startsWith("undefined", i) &&
+                    (i == 0 || !input[i - 1].isLetterOrDigit()) &&
+                    (i + 9 >= n || !input[i + 9].isLetterOrDigit()) -> {
+                    out.append("null")
+                    i += 9
+                }
+
+                else -> {
+                    out.append(c)
+                    i++
+                    expectKeyOrClose = false
+                }
+            }
+        }
+        return out.toString()
+    }
 
     private fun EpisodeDto.getPreferredTitle(language: String): String {
         val preferred = when (language) {
@@ -1287,10 +1395,7 @@ abstract class ReAnime :
         private val SUBBED_REGEX = Regex(""",\s*subbed:\s*(\d+)""")
         private val DUBBED_REGEX = Regex(""",\s*dubbed:\s*(\d+)""")
         private const val THUMBNAILS_PREFIX = "thumbnails_vtt::"
-        private val EMBED_DATA_REGEX = Regex("""type:\s*"data",\s*data:\s*(\{.*?\})\s*,\s*uses:""", RegexOption.DOT_MATCHES_ALL)
-        private val JSON5_KEY_REGEX = Regex("""([{,]\s*)([\w_]+)(\s*:)""")
-        private val JSON5_TRAILING_COMMA_REGEX = Regex(""",\s*([}\]])""")
-        private val JSON5_UNDEFINED_REGEX = Regex(""":\s*undefined\b""")
+        private val EMBED_DATA_REGEX = Regex("""type:\s*"data",\s*data:\s*(\{.*?\}),?\s*uses:""", RegexOption.DOT_MATCHES_ALL)
 
         /**
          * FlixCloud segment XOR mask (16 bytes, repeating).

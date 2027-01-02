@@ -89,6 +89,7 @@ abstract class OneTouchTV :
     private suspend fun searchByUrl(url: HttpUrl): AnimesPage {
         val id = url.pathSegments.getOrNull(1)
             ?.takeIf { it.isNotEmpty() && url.pathSegments.first() == "detail" }
+            ?.let(::cleanTitleId)
             ?: throw Exception("Unsupported url")
         return AnimesPage(listOf(getDetail(id).toSAnime()), false)
     }
@@ -104,7 +105,7 @@ abstract class OneTouchTV :
     // ============================== Details ===============================
 
     // On Android the site sends visitors without this parameter to its app
-    override fun getAnimeUrl(anime: SAnime): String = "$baseUrl/detail/${anime.url}?web=true"
+    override fun getAnimeUrl(anime: SAnime): String = "$baseUrl/detail/${cleanTitleId(anime.url)}?web=true"
 
     override suspend fun fetchAnimeUpdate(
         anime: SAnime,
@@ -121,20 +122,33 @@ abstract class OneTouchTV :
         )
     }
 
-    private suspend fun getDetail(id: String): DetailDto = getResult(apiUrl("$id/detail"))
+    private suspend fun getDetail(id: String): DetailDto = getResult(apiUrl("${cleanTitleId(id)}/detail"))
 
     // ============================== Episodes ==============================
 
+    private fun parseEpisodePath(rawUrl: String): Pair<String, String> {
+        val clean = rawUrl.trim().trimStart('/').removePrefix("vod/").trimStart('/')
+        val parts = clean.split("/").filter { it.isNotEmpty() }
+        val id = parts.getOrNull(0).orEmpty()
+        val playId = parts.getOrNull(1).orEmpty()
+        return id to playId
+    }
+
     // The site's page wants the episode number, which its play id writes with a dash: 16.2 -> 16-2
     override fun getEpisodeUrl(episode: SEpisode): String {
-        val (id, playId) = episode.url.split("/")
-        return "$baseUrl/detail/$id/${playId.replace('-', '.')}?web=true"
+        val (id, playId) = parseEpisodePath(episode.url)
+        return if (playId.isNotEmpty()) {
+            "$baseUrl/detail/$id/${playId.replace('-', '.')}?web=true"
+        } else {
+            "$baseUrl/detail/$id?web=true"
+        }
     }
 
     // ============================ Hosters & Videos ========================
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val (id, playId) = episode.url.split("/")
+        val (id, playId) = parseEpisodePath(episode.url)
+        if (id.isEmpty() || playId.isEmpty()) return emptyList()
         // Stream urls are signed and expire
         val stream = getResultOrNull<StreamDto>(apiUrl("$id/episode/$playId"), CacheControl.FORCE_NETWORK)
             // Not an exception: Anikku's player would then replay the previous episode as this one

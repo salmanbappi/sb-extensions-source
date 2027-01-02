@@ -6,24 +6,35 @@ import fi.iki.elonen.NanoHTTPD.Response
 import fi.iki.elonen.NanoHTTPD.Response.Status
 import okhttp3.ConnectionPool
 import okhttp3.Headers
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okio.Buffer
-import okio.ForwardingSource
-import okio.Source
-import okio.buffer
 import java.net.URLEncoder
+import java.util.Collections
 import java.util.concurrent.TimeUnit
 
 class FlixProxyServer(
     private val headers: Headers,
-    private var segmentMask: ByteArray,
+    @Volatile private var playlistKey: ByteArray,
 ) : NanoHTTPD("127.0.0.1", 0) {
 
-    fun updateSegmentMask(newMask: ByteArray) {
-        if (!newMask.contentEquals(segmentMask)) {
-            segmentMask = newMask
+    private val streamKeys: MutableMap<String, ByteArray> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, ByteArray>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>) = size > MAX_STREAMS
+        },
+    )
+
+    fun updatePlaylistKey(newKey: ByteArray) {
+        if (!newKey.contentEquals(playlistKey)) {
+            playlistKey = newKey
+        }
+    }
+
+    fun registerStream(streamUrl: String, key: ByteArray) {
+        playlistKey = key
+        runCatching {
+            streamKeys[keyOf(streamUrl.toHttpUrl())] = key
         }
     }
 
@@ -38,8 +49,8 @@ class FlixProxyServer(
             .build()
     }
 
-    fun createProxyUrl(originalUrl: String, wPayload: String): String {
-        val params = "url=${URLEncoder.encode(originalUrl, "UTF-8")}&w_payload=${URLEncoder.encode(wPayload, "UTF-8")}"
+    fun createProxyUrl(originalUrl: String): String {
+        val params = "url=${URLEncoder.encode(originalUrl, "UTF-8")}"
         return "http://127.0.0.1:$listeningPort/proxy?$params"
     }
 
@@ -52,13 +63,6 @@ class FlixProxyServer(
         }
         val encodedUrl = URLEncoder.encode(originalUrl, "UTF-8")
         return "http://127.0.0.1:$listeningPort/sub$ext?url=$encodedUrl"
-    }
-
-    fun wrapInDecApi(originalUrl: String, wPayload: String): String {
-        if (originalUrl.contains(ENC_DEC_URL)) return originalUrl
-        val encodedUrl = URLEncoder.encode(originalUrl, "UTF-8").replace("+", "%20")
-        val encodedWPayload = URLEncoder.encode(wPayload, "UTF-8").replace("+", "%20")
-        return "$DEC_API/parse-flixcloud?url=$encodedUrl&w_payload=$encodedWPayload"
     }
 
     fun ensureToken(segmentUrl: String, parentUrl: String): String = try {
@@ -89,7 +93,6 @@ class FlixProxyServer(
         val uri = session.uri
         val params = session.parameters
         val url = params["url"]?.firstOrNull() ?: return newFixedLengthResponse(Status.BAD_REQUEST, "text/plain", "Missing url")
-        val wPayload = params["w_payload"]?.firstOrNull() ?: ""
 
         return try {
             val isSubtitle = uri.startsWith("/sub") || url.contains(".ass", ignoreCase = true) || url.contains(".srt", ignoreCase = true) || url.contains(".vtt", ignoreCase = true)
@@ -98,30 +101,23 @@ class FlixProxyServer(
             }
 
             val isManifest = url.contains(".m3u8")
-            val finalUrl = if (isManifest) wrapInDecApi(url, wPayload) else url
 
             val proxyHeaders = headers.newBuilder()
                 .set("Accept", "*/*")
                 .removeAll("Origin").removeAll("Referer")
                 .removeAll("Sec-Fetch-Dest").removeAll("Sec-Fetch-Mode")
                 .removeAll("Sec-Fetch-Site").removeAll("Accept-Encoding")
-                .apply {
-                    if (url.contains(ENC_DEC_URL)) {
-                        add("Origin", ENC_DEC_URL)
-                        add("Referer", "$ENC_DEC_URL/")
-                    } else {
-                        add("Origin", FLIX_CLOUD_URL)
-                        add("Referer", "$FLIX_CLOUD_URL/")
-                        add("Sec-Fetch-Dest", "empty")
-                        add("Sec-Fetch-Mode", "cors")
-                        add("Sec-Fetch-Site", "same-site")
-                    }
-                }.build()
+                .add("Origin", FLIX_CLOUD_URL)
+                .add("Referer", "$FLIX_CLOUD_URL/")
+                .add("Sec-Fetch-Dest", "empty")
+                .add("Sec-Fetch-Mode", "cors")
+                .add("Sec-Fetch-Site", "same-site")
+                .build()
 
             if (!isManifest) {
-                serveSegment(finalUrl, proxyHeaders)
+                serveSegment(url, proxyHeaders)
             } else {
-                serveManifest(url, finalUrl, wPayload, proxyHeaders)
+                serveManifest(url, proxyHeaders)
             }
         } catch (e: Exception) {
             val status = if (e is java.net.SocketTimeoutException) {
@@ -191,44 +187,26 @@ class FlixProxyServer(
         }
 
         val body = response.body
-        val source = body.source()
-
-        val headerBytes = try {
-            val peek = source.peek()
-            val buf = ByteArray(12)
-            val read = peek.read(buf)
-            if (read > 0) buf.copyOf(read) else ByteArray(0)
-        } catch (_: Exception) {
-            ByteArray(0)
-        }
-
-        val headerSize = detectHeader(headerBytes)
-        val shouldXor = headerSize > 0
-
-        val originalLength = body.contentLength()
-        val outputLength = if (originalLength > 0 && headerSize > 0) {
-            originalLength - headerSize
+        val contentType = if (finalUrl.contains("key.bin")) {
+            response.header("Content-Type") ?: "application/octet-stream"
         } else {
-            originalLength
+            "video/mp2t"
         }
+        val length = body.contentLength()
+        val inputStream = body.byteStream()
 
-        val xorSource = FlixcloudSegmentSource(source, segmentMask, headerSize, shouldXor)
-        val inputStream = xorSource.buffer().inputStream()
-
-        return if (outputLength > 0) {
-            newFixedLengthResponse(Status.OK, "video/mp2t", inputStream, outputLength)
+        return if (length > 0) {
+            newFixedLengthResponse(Status.OK, contentType, inputStream, length)
         } else {
-            newChunkedResponse(Status.OK, "video/mp2t", inputStream)
+            newChunkedResponse(Status.OK, contentType, inputStream)
         }
     }
 
     private fun serveManifest(
         url: String,
-        finalUrl: String,
-        wPayload: String,
         proxyHeaders: Headers,
     ): Response {
-        val request = Request.Builder().url(finalUrl).headers(proxyHeaders).build()
+        val request = Request.Builder().url(url).headers(proxyHeaders).build()
 
         var response: okhttp3.Response? = null
         var attempt = 0
@@ -242,23 +220,22 @@ class FlixProxyServer(
         }
 
         if (!response.isSuccessful) {
+            val code = response.code
             val errorBody = response.body.string()
             response.close()
             return newFixedLengthResponse(
-                Status.lookup(response.code) ?: Status.INTERNAL_ERROR,
+                Status.lookup(code) ?: Status.INTERNAL_ERROR,
                 "text/plain",
                 "Manifest Error: $errorBody",
             )
         }
 
-        val bodyText = response.body.string()
+        val rawBody = response.body.string()
         response.close()
 
-        val parentHttpUrl = if (url.contains(ENC_DEC_URL)) {
-            url.toHttpUrl().queryParameter("url")?.toHttpUrl() ?: url.toHttpUrl()
-        } else {
-            url.toHttpUrl()
-        }
+        val parentHttpUrl = url.toHttpUrl()
+        val activeKey = streamKeys[keyOf(parentHttpUrl)] ?: playlistKey
+        val bodyText = runCatching { FlixWasm.decryptPlaylist(rawBody, activeKey) }.getOrDefault(rawBody)
 
         val modifiedText = bodyText.split("\n").joinToString("\n") { line ->
             val trimmed = line.trim()
@@ -288,7 +265,8 @@ class FlixProxyServer(
                     if (uri.isNotEmpty()) {
                         var resolvedUri = parentHttpUrl.resolve(uri).toString()
                         resolvedUri = ensureToken(resolvedUri, url)
-                        val newUri = createProxyUrl(resolvedUri, wPayload)
+                        runCatching { streamKeys[keyOf(resolvedUri.toHttpUrl())] = activeKey }
+                        val newUri = createProxyUrl(resolvedUri)
                         cleanedLine.replace(URI_REGEX, "URI=\"$newUri\"")
                     } else {
                         cleanedLine
@@ -299,71 +277,21 @@ class FlixProxyServer(
             } else {
                 var resolvedUrl = parentHttpUrl.resolve(trimmed).toString()
                 resolvedUrl = ensureToken(resolvedUrl, url)
-                createProxyUrl(resolvedUrl, wPayload)
+                runCatching { streamKeys[keyOf(resolvedUrl.toHttpUrl())] = activeKey }
+                createProxyUrl(resolvedUrl)
             }
         }
 
         return newFixedLengthResponse(Status.OK, "application/vnd.apple.mpegurl", modifiedText)
     }
 
+    private fun keyOf(url: HttpUrl): String = url.host + url.encodedPath.substringBeforeLast('/') + "/"
+
     companion object {
         const val FLIX_CLOUD_URL = "https://flixcloud.cc"
-        const val ENC_DEC_URL = "https://enc-dec.app"
-        val DEC_API = "$ENC_DEC_URL/api"
+        private const val MAX_STREAMS = 256
         private val URI_REGEX = Regex("URI=\"(.*?)\"")
         private val BANDWIDTH_REGEX = Regex("""BANDWIDTH=(\d+)""")
         private val AVERAGE_BANDWIDTH_REGEX = Regex("""AVERAGE-BANDWIDTH=(\d+)""")
-
-        private fun detectHeader(data: ByteArray): Int = when {
-            data.size >= 12 &&
-                data[0] == 0x52.toByte() && data[1] == 0x49.toByte() &&
-                data[2] == 0x46.toByte() && data[3] == 0x46.toByte() &&
-                data[8] == 0x57.toByte() && data[9] == 0x45.toByte() &&
-                data[10] == 0x42.toByte() && data[11] == 0x50.toByte() -> 12
-
-            data.size >= 4 &&
-                data[0] == 0x89.toByte() && data[1] == 0x50.toByte() &&
-                data[2] == 0x4E.toByte() && data[3] == 0x47.toByte() -> 8
-
-            else -> 0
-        }
-    }
-}
-
-private class FlixcloudSegmentSource(
-    upstream: Source,
-    private val mask: ByteArray,
-    private val skipBytes: Int,
-    private val shouldXor: Boolean,
-) : ForwardingSource(upstream) {
-
-    private var bytesSkipped = 0
-    private var xorIndex = 0
-
-    override fun read(sink: Buffer, byteCount: Long): Long {
-        while (bytesSkipped < skipBytes) {
-            val toSkip = (skipBytes - bytesSkipped).toLong()
-            val temp = Buffer()
-            val skipped = super.read(temp, toSkip)
-            if (skipped == -1L) return -1L
-            bytesSkipped += skipped.toInt()
-        }
-
-        val temp = Buffer()
-        val n = super.read(temp, byteCount)
-        if (n == -1L) return -1L
-
-        if (shouldXor) {
-            val bytes = temp.readByteArray()
-            for (i in bytes.indices) {
-                bytes[i] = (bytes[i].toInt() xor mask[xorIndex and 15].toInt()).toByte()
-                xorIndex++
-            }
-            sink.write(bytes)
-        } else {
-            sink.write(temp, n)
-        }
-
-        return n
     }
 }

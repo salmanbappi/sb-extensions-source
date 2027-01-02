@@ -9,6 +9,7 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
+import eu.kanade.tachiyomi.network.HttpException
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.network.rateLimit
@@ -81,12 +82,17 @@ abstract class Sevenmovies :
         query: String,
         filters: AnimeFilterList,
     ): AnimesPage {
-        if (query.isNotBlank()) {
+        val trimmedQuery = query.trim().take(MAX_SEARCH_QUERY_LENGTH).trim()
+        if (trimmedQuery.isNotEmpty()) {
             val url = "$baseUrl/api/search".toHttpUrl().newBuilder()
                 .addQueryParameter("v", "5")
-                .addQueryParameter("q", query.trim())
+                .addQueryParameter("q", trimmedQuery)
                 .build()
-            val dto = client.get(url.toString(), headers).parseAs<SearchResponseDto>()
+            val dto = client.get(url.toString(), headers, ensureSuccess = false).use { response ->
+                if (response.code == 400) return AnimesPage(emptyList(), hasNextPage = false)
+                if (!response.isSuccessful) throw HttpException(response.code)
+                response.parseAs<SearchResponseDto>()
+            }
             val items = dto.results
                 .filter { it.id > 0 && it.title.isNotBlank() && (it.mediaType == "movie" || it.mediaType == "tv") }
                 .map { it.toSAnime() }
@@ -380,6 +386,7 @@ abstract class Sevenmovies :
         private const val PLAYER_BASE_URL = "https://vidly.pro"
         private const val TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p/w500"
         private const val DEFAULT_PROVIDER_ID = "orbit"
+        private const val MAX_SEARCH_QUERY_LENGTH = 100
 
         private val TOKEN_REGEX = Regex(""""token":"([^"]+)"""")
         private val QUALITY_REGEX = Regex("""(\d{3,4})p""")

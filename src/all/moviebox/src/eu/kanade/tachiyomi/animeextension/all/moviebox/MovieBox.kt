@@ -28,7 +28,6 @@ import keiyoushi.source.AniSource
 import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.utils.getPreferencesLazy
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -216,19 +215,20 @@ abstract class MovieBox :
         "https://api7.aoneroom.com",
         "https://api5.aoneroom.com",
         "https://api4.aoneroom.com",
-        "https://netfilm.world",
         "https://apig.inmoviebox.com",
-        "https://api.inmoviebox.com",
     )
 
     @Volatile
     private var lastWorkingHost: String? = null
 
+    @Volatile
+    private var lastTokenFetchFailureAt: Long = 0L
+
     private fun getOrderedCandidateHosts(): List<String> {
         val preferredHost = getPreferredHost()
-        val sticky = lastWorkingHost
+        val sticky = lastWorkingHost?.takeIf { it in apiHosts }
         return buildList {
-            add(preferredHost)
+            if (isH5Mode() || preferredHost in apiHosts) add(preferredHost)
             if (!sticky.isNullOrBlank() && sticky != preferredHost) add(sticky)
             apiHosts.forEach { if (it != preferredHost && it != sticky) add(it) }
         }
@@ -272,8 +272,16 @@ abstract class MovieBox :
     private fun saveToken(token: String?) {
         if (!token.isNullOrBlank() && isTokenValid(token)) {
             bearerToken = token
+            lastTokenFetchFailureAt = 0L
             preferences.edit().putString("moviebox_bearer_token", token).apply()
         }
+    }
+
+    private fun saveTokenFromHeader(xUser: String?) {
+        if (xUser.isNullOrBlank()) return
+        val tokenRegex = """"token"\s*:\s*"([^"]+)"""".toRegex()
+        val token = tokenRegex.find(xUser)?.groupValues?.get(1)
+        saveToken(token)
     }
 
     private fun getCachedToken(): String {
@@ -284,8 +292,11 @@ abstract class MovieBox :
                 bearerToken = saved
                 return saved!!
             }
+            if (System.currentTimeMillis() - lastTokenFetchFailureAt < 30_000L) {
+                return ""
+            }
 
-            val candidateHosts = getOrderedCandidateHosts()
+            val candidateHosts = getOrderedCandidateHosts().filter { isMobileApi(it) }
             for (host in candidateHosts) {
                 val url = "$host/wefeed-mobile-bff/tab/ranking-list?tabId=0&categoryType=4516404531735022304&page=1&perPage=1"
                 val request = GET(url, getApiHeaders(url, forceNoToken = true))
@@ -296,16 +307,16 @@ abstract class MovieBox :
                             val tokenRegex = """"token"\s*:\s*"([^"]+)"""".toRegex()
                             val token = tokenRegex.find(xUser)?.groupValues?.get(1)
                             if (!token.isNullOrBlank() && isTokenValid(token)) {
-                                bearerToken = token
-                                preferences.edit().putString("moviebox_bearer_token", token).apply()
+                                saveToken(token)
                                 return token
                             }
                         }
                     }
-                } catch (e: Exception) {
+                } catch (_: Exception) {
                     // ignore
                 }
             }
+            lastTokenFetchFailureAt = System.currentTimeMillis()
             return ""
         }
     }
@@ -467,7 +478,8 @@ abstract class MovieBox :
     private fun getPreferredHost(): String = if (isH5Mode()) {
         "https://movieboxhd.net"
     } else {
-        preferences.getString(PREF_HOST_KEY, PREF_HOST_DEFAULT) ?: PREF_HOST_DEFAULT
+        val saved = preferences.getString(PREF_HOST_KEY, PREF_HOST_DEFAULT)
+        if (saved != null && saved in apiHosts) saved else PREF_HOST_DEFAULT
     }
 
     private fun isH5Mode(): Boolean = (preferences.getString(PREF_API_MODE_KEY, PREF_API_MODE_DEFAULT) ?: PREF_API_MODE_DEFAULT) == "h5"
@@ -691,6 +703,7 @@ abstract class MovieBox :
                 }
                 try {
                     client.newCall(request).execute().use { response ->
+                        saveTokenFromHeader(response.header("x-user"))
                         val code = response.code
                         // Parameter error (e.g. invalid resource id): trying other hosts won't help.
                         if (code == 400) return null
@@ -1562,12 +1575,16 @@ abstract class MovieBox :
         val videos = mutableListOf<Video>()
         val captionCache = HashMap<String, List<Track>>()
 
-        // 1. Mobile play-info/v2 (DASH when enabled) and TV BFF (MP4). TV BFF is
-        // the default MP4 source; the mobile stream is included when the DASH
-        // preference is enabled. Both use the legacy playback version_code
-        // (50020132) and the certificate-salted X-Client-Build header.
-        val mobileVideos = fetchMobilePlayInfoVideos(sid, lang, se, ep, captionCache)
+        // 1. TV BFF (MP4 default) first; only query Mobile play-info/v2 when
+        // DASH streams are enabled or TV BFF returned no playable videos.
+        // Both use the legacy playback version_code (50020132) and the
+        // certificate-salted X-Client-Build header.
         val nativeVideos = fetchTvBffPlayback(sid, se, ep, lang, captionCache)
+        val mobileVideos = if (enableDash || nativeVideos.isEmpty()) {
+            fetchMobilePlayInfoVideos(sid, lang, se, ep, captionCache)
+        } else {
+            emptyList()
+        }
         val combinedVideos = (nativeVideos + mobileVideos).distinctBy { it.videoUrl to it.videoTitle }
         if (combinedVideos.isNotEmpty()) return combinedVideos
 
@@ -1707,37 +1724,28 @@ abstract class MovieBox :
         return emptyList()
     }
 
-    private suspend fun fetchExternalCaptions(sid: String, streamId: String, se: String, ep: String, resourceId: String?): List<Track> = coroutineScope {
-        val streamCapPath = "/wefeed-mobile-bff/subject-api/get-stream-captions?subjectId=$sid&streamId=$streamId"
-        if (resourceId.isNullOrBlank()) {
-            return@coroutineScope runCatching {
+    private fun fetchExternalCaptions(sid: String, streamId: String, se: String, ep: String, resourceId: String?): List<Track> {
+        if (streamId.isNotBlank()) {
+            val streamCapPath = "/wefeed-mobile-bff/subject-api/get-stream-captions?subjectId=$sid&streamId=$streamId"
+            val tracks = runCatching {
                 safeGetJsonWithHeaders(streamCapPath, isPlayback = true)?.first?.obj?.get("data")?.obj
             }.getOrNull()?.let { parseCaptionTracks(it) } ?: emptyList()
+            if (tracks.isNotEmpty()) return tracks
         }
 
-        val paths = listOf(
-            streamCapPath,
+        if (resourceId.isNullOrBlank()) return emptyList()
+
+        val extPaths = listOf(
             "/wefeed-mobile-bff/subject-api/get-ext-captions?subjectId=$sid&resourceId=$resourceId&episode=$ep",
             "/wefeed-mobile-bff/subject-api/get-ext-captions?subjectId=$sid&resourceId=$resourceId&se=$se&ep=$ep",
         )
-        val winner = CompletableDeferred<List<Track>>()
-        val jobs = paths.map { path ->
-            launch(Dispatchers.IO) {
-                val tracks = runCatching {
-                    safeGetJsonWithHeaders(path, isPlayback = true)?.first?.obj?.get("data")?.obj
-                }.getOrNull()?.let { parseCaptionTracks(it) } ?: emptyList()
-                if (tracks.isNotEmpty()) {
-                    winner.complete(tracks)
-                }
-            }
+        for (path in extPaths) {
+            val tracks = runCatching {
+                safeGetJsonWithHeaders(path, isPlayback = true)?.first?.obj?.get("data")?.obj
+            }.getOrNull()?.let { parseCaptionTracks(it) } ?: emptyList()
+            if (tracks.isNotEmpty()) return tracks
         }
-        launch {
-            jobs.forEach { it.join() }
-            winner.complete(emptyList())
-        }
-        val result = winner.await()
-        jobs.forEach { it.cancel() }
-        result
+        return emptyList()
     }
 
     private val blockedKeywords = listOf(
@@ -1878,6 +1886,11 @@ abstract class MovieBox :
         }.also { screen.addPreference(it) }
 
         screen.addPreference(dubSourcePref)
+
+        val savedHost = preferences.getString(PREF_HOST_KEY, PREF_HOST_DEFAULT)
+        if (savedHost == null || savedHost !in PREF_HOST_VALUES) {
+            preferences.edit().putString(PREF_HOST_KEY, PREF_HOST_DEFAULT).apply()
+        }
 
         ListPreference(screen.context).apply {
             key = PREF_HOST_KEY
@@ -2084,18 +2097,14 @@ abstract class MovieBox :
             "api4sg.aoneroom.com",
             "api6.aoneroom.com",
             "api4.aoneroom.com",
-            "netfilm.world",
             "apig.inmoviebox.com (slow CDN)",
-            "api.inmoviebox.com (slow CDN)",
         )
         private val PREF_HOST_VALUES = arrayOf(
             "https://api3.aoneroom.com",
             "https://api4sg.aoneroom.com",
             "https://api6.aoneroom.com",
             "https://api4.aoneroom.com",
-            "https://netfilm.world",
             "https://apig.inmoviebox.com",
-            "https://api.inmoviebox.com",
         )
 
         private const val PREF_QUALITY_KEY = "preferred_quality"

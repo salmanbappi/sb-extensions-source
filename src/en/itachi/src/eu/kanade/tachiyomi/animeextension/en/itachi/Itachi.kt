@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.animeextension.en.itachi
 
+import android.util.Base64
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.m3u8server.M3u8Integration
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
@@ -12,7 +13,6 @@ import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
-import eu.kanade.tachiyomi.lib.vidhideextractor.VidHideExtractor
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.POST
 import keiyoushi.annotation.Source
@@ -32,12 +32,25 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import uy.kohesive.injekt.injectLazy
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 @Source
 abstract class Itachi :
@@ -57,8 +70,29 @@ abstract class Itachi :
 
     private val playlistUtils by lazy { PlaylistUtils(client, headers) }
 
+    private val secureRandom by lazy { SecureRandom() }
+
+    @Volatile
+    private var megaPlayKey: ByteArray = DEFAULT_MEGAPLAY_KEY
+
+    @Volatile
+    private var megaPlayIv: ByteArray = DEFAULT_MEGAPLAY_IV
+
     override fun headersBuilder() = super.headersBuilder()
         .add("Referer", "$domainUrl/")
+
+    override fun getAnimeUrl(anime: SAnime): String = resolveDomainUrl(anime.url)
+
+    override fun getEpisodeUrl(episode: SEpisode): String = resolveDomainUrl(episode.url)
+
+    private fun resolveDomainUrl(url: String): String {
+        val base = domainUrl.trimEnd('/')
+        return when {
+            url.startsWith("http://") || url.startsWith("https://") -> url
+            url.startsWith("/") -> "$base$url"
+            else -> "$base/$url"
+        }
+    }
 
     private fun graphQLRequest(query: String, variables: GraphQLVariables): Request {
         val body = json.encodeToString(GraphQLRequest(query = query, variables = variables))
@@ -328,9 +362,9 @@ abstract class Itachi :
     // ============================== Video / Hoster List ==============================
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val parts = episode.url.split("/")
-        val anilistId = parts[2]
-        val episodeNumber = parts[3]
+        val parts = episode.url.trim('/').split("/")
+        val anilistId = parts.getOrNull(1) ?: return emptyList()
+        val episodeNumber = parts.getOrNull(2) ?: "1"
         return listOf(
             Hoster(hosterName = "Fast (MegaPlay)", hosterUrl = "fast|$anilistId|$episodeNumber"),
             Hoster(hosterName = "VidNest", hosterUrl = "vidnest|$anilistId|$episodeNumber"),
@@ -346,84 +380,17 @@ abstract class Itachi :
 
         if (urlPath.startsWith("fast|") || urlPath.startsWith("vidnest|")) {
             val parts = urlPath.split("|")
-            val hosterType = parts[0]
-            val anilistId = parts[1]
-            val episodeNumber = parts[2]
+            val hosterType = parts.getOrNull(0) ?: return@withContext emptyList()
+            val anilistId = parts.getOrNull(1) ?: return@withContext emptyList()
+            val episodeNumber = parts.getOrNull(2) ?: "1"
 
             val videos = audioTypes.parallelCatchingFlatMapBlocking { type ->
                 val videoList = mutableListOf<Video>()
                 try {
                     if (hosterType == "fast") {
-                        val resolvedUrl = "https://megaplay.buzz/stream/ani/$anilistId/$episodeNumber/$type"
-                        val reqHeaders = headersBuilder()
-                            .set("Referer", "$domainUrl/")
-                            .build()
-                        val pageHtml = client.newCall(GET(resolvedUrl, reqHeaders)).execute().use { response ->
-                            if (response.isSuccessful) response.body.string() else null
-                        }
-                        if (pageHtml != null) {
-                            val streamId = Regex("""<title>File (\d+)""").find(pageHtml)?.groupValues?.get(1)
-                                ?: Regex("""data-id="(\d+)""").find(pageHtml)?.groupValues?.get(1)
-                            if (streamId != null) {
-                                val sourcesUrl = "https://megaplay.buzz/stream/getSources?id=$streamId&id=$streamId"
-                                val sourcesHeaders = headersBuilder()
-                                    .set("Referer", resolvedUrl)
-                                    .add("X-Requested-With", "XMLHttpRequest")
-                                    .build()
-                                val sourcesJson = client.newCall(GET(sourcesUrl, sourcesHeaders)).execute().use { sourcesResponse ->
-                                    if (sourcesResponse.isSuccessful) sourcesResponse.parseAs<FastSourcesResponse>() else null
-                                }
-                                val masterUrl = sourcesJson?.sources?.file
-                                if (masterUrl != null) {
-                                    val refHeaders = headersBuilder()
-                                        .set("Referer", "https://megaplay.buzz/")
-                                        .build()
-                                    val tracks = sourcesJson.tracks
-                                        ?.filter { it.kind == "captions" && !it.file.isNullOrBlank() && !it.label.isNullOrBlank() }
-                                        ?.map { Track(it.file!!, it.label!!) }
-                                        ?: emptyList()
-                                    val thumbnailUrl = sourcesJson.tracks
-                                        ?.firstOrNull { it.kind.equals("thumbnails", ignoreCase = true) && !it.file.isNullOrBlank() }
-                                        ?.file
-                                    val rawVideos = playlistUtils.extractFromHls(
-                                        masterUrl,
-                                        referer = "https://megaplay.buzz/",
-                                        videoNameGen = { quality -> "Fast (MegaPlay) - $quality (${type.uppercase()})" },
-                                        subtitleList = tracks,
-                                    ).map { v ->
-                                        Video(
-                                            videoUrl = v.videoUrl,
-                                            videoTitle = v.videoTitle,
-                                            headers = refHeaders,
-                                            subtitleTracks = v.subtitleTracks,
-                                            audioTracks = v.audioTracks,
-                                        )
-                                    }
-                                    val processedVideos = m3u8Integration.processVideoList(rawVideos)
-                                    val finalVideos = if (!thumbnailUrl.isNullOrBlank()) {
-                                        val internal = "$THUMBNAILS_PREFIX$thumbnailUrl\nhttps://megaplay.buzz/"
-                                        processedVideos.map { it.copy(internalData = internal) }
-                                    } else {
-                                        processedVideos
-                                    }
-                                    videoList.addAll(finalVideos)
-                                }
-                            }
-                        }
+                        videoList.addAll(extractMegaPlayVideos(anilistId, episodeNumber, type))
                     } else if (hosterType == "vidnest") {
-                        val embedUrl = "https://vidnest.fun/anime/$anilistId/$episodeNumber/$type"
-                        val extractor = VidHideExtractor(client, headers)
-                        extractor.videosFromUrl(embedUrl) { quality -> "VidNest - $quality (${type.uppercase()})" }.forEach { v ->
-                            videoList.add(
-                                Video(
-                                    videoUrl = v.videoUrl,
-                                    videoTitle = v.videoTitle,
-                                    headers = v.headers,
-                                    subtitleTracks = v.subtitleTracks,
-                                    audioTracks = v.audioTracks,
-                                ),
-                            )
-                        }
+                        videoList.addAll(extractVidNestVideos(anilistId, episodeNumber, type))
                     }
                 } catch (_: Exception) {
                     // Ignore
@@ -435,6 +402,288 @@ abstract class Itachi :
             }
         }
         emptyList()
+    }
+
+    private fun extractMegaPlayVideos(anilistId: String, episodeNumber: String, type: String): List<Video> {
+        val resolvedUrl = "$MEGAPLAY_ORIGIN/stream/ani/$anilistId/$episodeNumber/$type"
+        val reqHeaders = headersBuilder()
+            .set("Referer", "$domainUrl/")
+            .build()
+        val pageHtml = client.newCall(GET(resolvedUrl, reqHeaders)).execute().use { response ->
+            if (response.isSuccessful) response.body.string() else null
+        } ?: return emptyList()
+
+        val streamId = FILE_ID_REGEX.find(pageHtml)?.groupValues?.get(1)
+            ?: DATA_ID_REGEX.find(pageHtml)?.groupValues?.get(1)
+            ?: CID_REGEX.find(pageHtml)?.groupValues?.get(1)
+            ?: return emptyList()
+
+        val sourcesHeaders = headersBuilder()
+            .set("Referer", resolvedUrl)
+            .add("X-Requested-With", "XMLHttpRequest")
+            .build()
+
+        var sourcesJson: FastSourcesResponse? = null
+        for (sourcesUrl in listOf(
+            "$MEGAPLAY_ORIGIN/stream/getSources?id=$streamId&id=$streamId",
+            "$MEGAPLAY_ORIGIN/stream/getSources?id=$streamId",
+        )) {
+            val candidate = runCatching {
+                client.newCall(GET(sourcesUrl, sourcesHeaders)).execute().use { sourcesResponse ->
+                    if (sourcesResponse.isSuccessful) sourcesResponse.parseAs<FastSourcesResponse>() else null
+                }
+            }.getOrNull()
+            if (candidate != null && (!candidate.sources?.file.isNullOrBlank() || !candidate.enc.isNullOrBlank())) {
+                sourcesJson = candidate
+                break
+            }
+        }
+        if (sourcesJson == null) return emptyList()
+
+        val masterUrl = sourcesJson.sources?.file?.takeIf { it.startsWith("http") }
+            ?: sourcesJson.enc?.let(::decryptMegaPlayWithFallback)?.let { decrypted ->
+                runCatching {
+                    json.parseToJsonElement(decrypted).jsonObject["file"]?.jsonPrimitive?.contentOrNull
+                }.getOrNull()
+            }?.takeIf { it.startsWith("http") }
+            ?: return emptyList()
+
+        val refHeaders = headersBuilder()
+            .set("Referer", "$MEGAPLAY_ORIGIN/")
+            .build()
+        val tracks = sourcesJson.tracks
+            ?.filter { it.kind == "captions" && !it.file.isNullOrBlank() && !it.label.isNullOrBlank() }
+            ?.map { Track(it.file!!, it.label!!) }
+            ?: emptyList()
+        val thumbnailUrl = sourcesJson.tracks
+            ?.firstOrNull { it.kind.equals("thumbnails", ignoreCase = true) && !it.file.isNullOrBlank() }
+            ?.file
+
+        val rawVideos = runCatching {
+            playlistUtils.extractFromHls(
+                masterUrl,
+                referer = "$MEGAPLAY_ORIGIN/",
+                videoNameGen = { quality -> "Fast (MegaPlay) - $quality (${type.uppercase()})" },
+                subtitleList = tracks,
+            )
+        }.getOrElse {
+            listOf(
+                Video(
+                    videoUrl = masterUrl,
+                    videoTitle = "Fast (MegaPlay) - Auto (${type.uppercase()})",
+                    headers = refHeaders,
+                    subtitleTracks = tracks,
+                ),
+            )
+        }.map { v ->
+            Video(
+                videoUrl = v.videoUrl,
+                videoTitle = v.videoTitle,
+                resolution = v.resolution,
+                headers = refHeaders,
+                subtitleTracks = v.subtitleTracks,
+                audioTracks = v.audioTracks,
+            )
+        }
+
+        val processedVideos = m3u8Integration.processVideoList(rawVideos)
+        return if (!thumbnailUrl.isNullOrBlank()) {
+            val internal = "$THUMBNAILS_PREFIX$thumbnailUrl\n$MEGAPLAY_ORIGIN/"
+            processedVideos.map { it.copy(internalData = internal) }
+        } else {
+            processedVideos
+        }
+    }
+
+    private fun extractVidNestVideos(anilistId: String, episodeNumber: String, type: String): List<Video> {
+        val apiHeaders = headersBuilder()
+            .set("Referer", "$VIDNEST_ORIGIN/")
+            .set("Origin", VIDNEST_ORIGIN)
+            .build()
+
+        val candidateEndpoints = listOf(
+            "$VIDNEST_API/hianime/anime/$anilistId/$episodeNumber/$type/hd-2" to "$MEGAPLAY_ORIGIN/",
+            "$VIDNEST_API/hianime/anime/$anilistId/$episodeNumber/$type/hd-1" to "$MEGAPLAY_ORIGIN/",
+            "$VIDNEST_API/animetsu/$anilistId/$episodeNumber/$type" to "https://embed.settlar.io/",
+            "$VIDNEST_API/animegg/$anilistId/$episodeNumber/$type" to "https://www.animegg.org/",
+        )
+
+        for ((baseEndpoint, defaultReferer) in candidateEndpoints) {
+            val resolved = runCatching {
+                val nonce = generateNonce()
+                val url = "$baseEndpoint?_n=${URLEncoder.encode(nonce, "UTF-8")}"
+                val rawObj = client.newCall(GET(url, apiHeaders)).execute().use { resp ->
+                    if (!resp.isSuccessful) return@runCatching null
+                    json.parseToJsonElement(resp.body.string()).jsonObject
+                } ?: return@runCatching null
+
+                val dataObj = if (rawObj["v"]?.jsonPrimitive?.intOrNull == 2 &&
+                    rawObj["d"] != null &&
+                    rawObj["n"] != null
+                ) {
+                    val encData = rawObj["d"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null
+                    val encNonce = rawObj["n"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null
+                    json.parseToJsonElement(decryptVidNestPayload(encData, encNonce)).jsonObject
+                } else {
+                    rawObj
+                }
+
+                val sourceObj = dataObj["sources"]?.jsonArray?.firstOrNull()?.jsonObject ?: return@runCatching null
+                val streamUrl = sourceObj["file"]?.jsonPrimitive?.contentOrNull
+                    ?: sourceObj["url"]?.jsonPrimitive?.contentOrNull
+                    ?: return@runCatching null
+                if (!streamUrl.startsWith("http")) return@runCatching null
+
+                val streamReferer = sourceObj["referer"]?.jsonPrimitive?.contentOrNull
+                    ?.takeIf { it.startsWith("http") }
+                    ?: defaultReferer
+
+                val streamHeadersBuilder = headersBuilder().set("Referer", streamReferer)
+                sourceObj["headers"]?.jsonObject?.forEach { (k, v) ->
+                    val value = v.jsonPrimitive.contentOrNull
+                    if (!value.isNullOrBlank()) streamHeadersBuilder.set(k, value)
+                }
+                val streamHeaders = streamHeadersBuilder.build()
+
+                val trackList = parseVidNestTracks(dataObj)
+                val thumbnailUrl = parseVidNestThumbnailUrl(dataObj)
+                val mediaType = sourceObj["media"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val qualityHint = sourceObj["quality"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "Auto"
+
+                val rawVideos = if (mediaType.equals("mp4", ignoreCase = true) ||
+                    streamUrl.substringBefore("?").endsWith(".mp4", ignoreCase = true)
+                ) {
+                    listOf(
+                        Video(
+                            videoUrl = streamUrl,
+                            videoTitle = "VidNest - $qualityHint (${type.uppercase()})",
+                            resolution = RESOLUTION_REGEX.find(qualityHint)?.groupValues?.get(1)?.toIntOrNull(),
+                            headers = streamHeaders,
+                            subtitleTracks = trackList,
+                        ),
+                    )
+                } else {
+                    runCatching {
+                        playlistUtils.extractFromHls(
+                            playlistUrl = streamUrl,
+                            referer = streamReferer,
+                            masterHeaders = streamHeaders,
+                            videoHeaders = streamHeaders,
+                            videoNameGen = { quality -> "VidNest - $quality (${type.uppercase()})" },
+                            subtitleList = trackList,
+                        )
+                    }.getOrElse {
+                        listOf(
+                            Video(
+                                videoUrl = streamUrl,
+                                videoTitle = "VidNest - $qualityHint (${type.uppercase()})",
+                                resolution = RESOLUTION_REGEX.find(qualityHint)?.groupValues?.get(1)?.toIntOrNull(),
+                                headers = streamHeaders,
+                                subtitleTracks = trackList,
+                            ),
+                        )
+                    }.map { v ->
+                        Video(
+                            videoUrl = v.videoUrl,
+                            videoTitle = v.videoTitle,
+                            resolution = v.resolution,
+                            headers = streamHeaders,
+                            subtitleTracks = v.subtitleTracks,
+                            audioTracks = v.audioTracks,
+                        )
+                    }
+                }
+
+                val processedVideos = m3u8Integration.processVideoList(rawVideos)
+                if (!thumbnailUrl.isNullOrBlank()) {
+                    val internal = "$THUMBNAILS_PREFIX$thumbnailUrl\n$streamReferer"
+                    processedVideos.map { it.copy(internalData = internal) }
+                } else {
+                    processedVideos
+                }
+            }.getOrNull()
+
+            if (!resolved.isNullOrEmpty()) return resolved
+        }
+
+        return emptyList()
+    }
+
+    private fun parseVidNestTracks(root: JsonObject): List<Track> {
+        val rawTracks = root["tracks"]?.jsonArray ?: root["subtitles"]?.jsonArray ?: return emptyList()
+        return rawTracks.mapNotNull { elem ->
+            val tObj = elem.jsonObject
+            val kind = tObj["kind"]?.jsonPrimitive?.contentOrNull
+            if (kind.equals("thumbnails", ignoreCase = true)) return@mapNotNull null
+            val trackFile = tObj["file"]?.jsonPrimitive?.contentOrNull
+                ?: tObj["url"]?.jsonPrimitive?.contentOrNull
+                ?: return@mapNotNull null
+            val trackLabel = tObj["label"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
+                ?: tObj["lang"]?.jsonPrimitive?.contentOrNull?.ifBlank { null }
+                ?: "English"
+            Track(trackFile, trackLabel)
+        }
+    }
+
+    private fun parseVidNestThumbnailUrl(root: JsonObject): String? {
+        val rawTracks = root["tracks"]?.jsonArray ?: return null
+        return rawTracks.firstNotNullOfOrNull { elem ->
+            val tObj = elem.jsonObject
+            val kind = tObj["kind"]?.jsonPrimitive?.contentOrNull
+            if (!kind.equals("thumbnails", ignoreCase = true)) return@firstNotNullOfOrNull null
+            tObj["file"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    private fun generateNonce(): String {
+        val bytes = ByteArray(16)
+        secureRandom.nextBytes(bytes)
+        return Base64.encodeToString(bytes, Base64.NO_WRAP or Base64.URL_SAFE).trimEnd('=')
+    }
+
+    private fun decryptVidNestPayload(encData: String, encNonce: String): String {
+        val keyBytes = MessageDigest.getInstance("SHA-256")
+            .digest("$encNonce|$VIDNEST_SECRET".toByteArray(Charsets.UTF_8))
+        val raw = decodeBase64Url(encData)
+        val iv = raw.copyOfRange(0, 12)
+        val cipherBytes = raw.copyOfRange(12, raw.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(128, iv))
+        }
+        return String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
+    }
+
+    private fun decryptMegaPlayWithFallback(enc: String): String? {
+        runCatching { decryptMegaPlayEnc(enc, megaPlayKey, megaPlayIv) }.getOrNull()?.let { return it }
+        refreshMegaPlayKeys()
+        return runCatching { decryptMegaPlayEnc(enc, megaPlayKey, megaPlayIv) }.getOrNull()
+    }
+
+    private fun refreshMegaPlayKeys() = runCatching {
+        val js = client.newCall(GET("$MEGAPLAY_ORIGIN/lib/newclient.min.js", headers)).execute()
+            .use { it.body.string() }
+        MEGAPLAY_KEY_REGEX.find(js)?.let { m ->
+            val literal = m.groupValues[1].ifEmpty { m.groupValues[2] }
+            if (literal.isNotBlank()) megaPlayKey = literal.toByteArray(Charsets.UTF_8).copyOf(32)
+        }
+        MEGAPLAY_IV_REGEX.find(js)?.let { m ->
+            val literal = m.groupValues[1].ifEmpty { m.groupValues[2] }
+            val bytes = literal.toByteArray(Charsets.UTF_8)
+            if (bytes.size == 16) megaPlayIv = bytes
+        }
+    }.let { }
+
+    private fun decryptMegaPlayEnc(enc: String, key: ByteArray, iv: ByteArray): String {
+        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding").apply {
+            init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+        }
+        return String(cipher.doFinal(decodeBase64Url(enc)), Charsets.UTF_8)
+    }
+
+    private fun decodeBase64Url(input: String): ByteArray {
+        val clean = input.replace("-", "+").replace("_", "/")
+        val pad = (4 - (clean.length % 4)) % 4
+        return Base64.decode(clean + "=".repeat(pad), Base64.DEFAULT)
     }
 
     // ============================== Video Thumbnails ==============================
@@ -457,7 +706,9 @@ abstract class Itachi :
         return this.sortedWith(
             compareByDescending<Video> { it.videoTitle.contains("(${audioType.uppercase()})") }
                 .thenByDescending { it.videoTitle.contains(quality, ignoreCase = true) }
-                .thenByDescending { it.resolution ?: 0 },
+                .thenByDescending {
+                    it.resolution ?: RESOLUTION_REGEX.find(it.videoTitle)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                },
         )
     }
 
@@ -565,6 +816,20 @@ abstract class Itachi :
         private const val PREF_EXCLUDE_SERVERS_KEY = "exclude_servers"
         private const val PREF_SHOW_THUMBNAILS_KEY = "pref_show_thumbnails"
         private const val THUMBNAILS_PREFIX = "thumbs:"
+        private const val MEGAPLAY_ORIGIN = "https://megaplay.buzz"
+        private const val VIDNEST_ORIGIN = "https://vidnest.org"
+        private const val VIDNEST_API = "https://promox.vidnest.fun"
+        private const val VIDNEST_SECRET = "K3p8vQ2mX9rL5wZ0fN7bG1sH4tJ6dC9_y8S3wM1nQ5pL2"
+
+        private val DEFAULT_MEGAPLAY_KEY: ByteArray = "i?LMTAx0Q6,:}50U".toByteArray(Charsets.UTF_8).copyOf(32)
+        private val DEFAULT_MEGAPLAY_IV: ByteArray = "W0;27ToaUpl_P%'c".toByteArray(Charsets.UTF_8).copyOf(16)
+
+        private val FILE_ID_REGEX = Regex("""<title>File (\d+)""")
+        private val DATA_ID_REGEX = Regex("""data-id=["'](\d+)["']""")
+        private val CID_REGEX = Regex(""""cid"\s*:\s*"?(\d+)""")
+        private val RESOLUTION_REGEX = Regex("""(\d+)p""")
+        private val MEGAPLAY_KEY_REGEX = Regex("""\[\s*["']trustAesKey["']\s*,\s*["']TRUST_AES_KEY["']\s*]\s*,\s*(?:"([^"]*)"|'([^']*)')""")
+        private val MEGAPLAY_IV_REGEX = Regex("""\[\s*["']trustAesIv["']\s*,\s*["']TRUST_AES_IV["']\s*]\s*,\s*(?:"([^"]*)"|'([^']*)')""")
 
         private val POPULAR_QUERY = """
             query(${"$"}page: Int) {
@@ -847,6 +1112,7 @@ data class AnilistStreamingEpisode(
 data class FastSourcesResponse(
     val sources: FastSourceFile? = null,
     val tracks: List<FastTrack>? = null,
+    val enc: String? = null,
 )
 
 @Serializable

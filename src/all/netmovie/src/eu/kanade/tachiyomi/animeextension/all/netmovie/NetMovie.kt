@@ -9,6 +9,7 @@ import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
+import eu.kanade.tachiyomi.network.HttpException
 import keiyoushi.annotation.Source
 import keiyoushi.network.get
 import keiyoushi.network.post
@@ -41,26 +42,34 @@ abstract class NetMovie :
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 4)
 
-    override fun getAnimeUrl(anime: SAnime) = "$baseUrl/#/detail/${anime.url}"
+    override fun getAnimeUrl(anime: SAnime) = "$baseUrl/#/detail/${cleanMovieId(anime.url)}"
 
-    override fun getEpisodeUrl(episode: SEpisode) = "$baseUrl/#/detail/${episode.url.substringBefore('/')}"
+    override fun getEpisodeUrl(episode: SEpisode) = "$baseUrl/#/detail/${cleanMovieId(episode.url).substringBefore('/')}"
 
     override suspend fun getPopularAnime(page: Int) = catalogPage("bollywood", page)
 
     override suspend fun getLatestUpdates(page: Int) = catalogPage("hollywood", page)
 
     override suspend fun getSearchAnime(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
-        if (query.isBlank()) {
+        val trimmedQuery = query.trim().take(MAX_SEARCH_QUERY_LENGTH).trim()
+        if (trimmedQuery.isEmpty()) {
             val category = filters.firstInstanceOrNull<CategoryFilter>()?.toUriPart() ?: "bollywood"
             return catalogPage(category, page)
         }
+        if (trimmedQuery.length < MIN_SEARCH_QUERY_LENGTH) {
+            return AnimesPage(emptyList(), hasNextPage = false)
+        }
         val url = API_URL.toHttpUrl().newBuilder()
             .addPathSegments("new-search/movies")
-            .addQueryParameter("title", query)
+            .addQueryParameter("title", trimmedQuery)
             .addQueryParameter("page", page.toString())
             .addQueryParameter("limit", PAGE_SIZE.toString())
             .build()
-        return client.get(url).parseAs<CatalogResponse>().toAnimesPage(page)
+        return client.get(url, ensureSuccess = false).use { response ->
+            if (response.code == 422) return AnimesPage(emptyList(), hasNextPage = false)
+            if (!response.isSuccessful) throw HttpException(response.code)
+            response.parseAs<CatalogResponse>().toAnimesPage(page)
+        }
     }
 
     override fun getFilterList() = getFilters()
@@ -77,11 +86,11 @@ abstract class NetMovie :
     ): SAnimeUpdate {
         if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
 
-        val movieId = anime.url
+        val movieId = cleanMovieId(anime.url)
         val item = fetchMovie(movieId)
         val details = if (fetchDetails) {
             (item.toSAnime() ?: throw Exception("Missing title for $movieId")).apply {
-                url = movieId
+                url = anime.url
                 initialized = true
             }
         } else {
@@ -93,7 +102,14 @@ abstract class NetMovie :
         )
     }
 
-    private suspend fun fetchMovie(movieId: String): MovieItem = client.get("${API_URL}movies/$movieId")
+    private fun cleanMovieId(raw: String): String = raw.trim()
+        .substringBefore('?')
+        .substringBefore('#')
+        .trim('/')
+        .removePrefix("movies/")
+        .trim('/')
+
+    private suspend fun fetchMovie(movieId: String): MovieItem = client.get("${API_URL}movies/${cleanMovieId(movieId)}")
         .parseAs<MovieDetailResponse>()
         .result
 
@@ -128,7 +144,7 @@ abstract class NetMovie :
     }
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val parts = episode.url.split('/', limit = 3)
+        val parts = cleanMovieId(episode.url).split('/', limit = 3)
         val item = fetchMovie(parts[0])
 
         if (parts.size < 3) {
@@ -276,6 +292,8 @@ abstract class NetMovie :
     companion object {
         private const val API_URL = "https://mapi.elochkaigolochla.com/api/v1/"
         private const val PAGE_SIZE = 20
+        private const val MIN_SEARCH_QUERY_LENGTH = 2
+        private const val MAX_SEARCH_QUERY_LENGTH = 40
 
         private const val TYPE_HLS = "hls"
         private const val TYPE_IFRAME = "iframe"

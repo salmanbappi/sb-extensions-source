@@ -100,8 +100,8 @@ data class SeriesResult(
         @Serializable
         data class SeriesShows(
             @SerialName("_id")
-            val id: String,
-            val availableEpisodesDetail: AvailableEps,
+            val id: String? = null,
+            val availableEpisodesDetail: AvailableEps? = null,
         ) {
             @Serializable
             data class AvailableEps(

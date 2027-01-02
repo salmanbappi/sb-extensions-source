@@ -315,17 +315,19 @@ class LocalProxyServer(
             val line = readLine(input) ?: return
             touchActivity()
             val parts = line.split(" ")
-            if (parts.size >= 3 && parts[0] == "GET") {
+            if (parts.size >= 3 && (parts[0] == "GET" || parts[0] == "HEAD")) {
+                val method = parts[0]
                 val path = parts[1].substringBefore('?')
                 while (true) {
                     val nextLine = readLine(input)
                     if (nextLine.isNullOrEmpty()) break
                 }
+                val responseOutput = if (method == "HEAD") HeaderOnlyOutputStream(output) else output
                 runCatching {
-                    routeRequest(path, output)
+                    routeRequest(path, responseOutput)
                 }.onFailure { e ->
                     loge("Route error for $path: ${e.message}")
-                    runCatching { sendError(output, 500, "Internal Server Error: ${e.message}") }
+                    runCatching { sendError(responseOutput, 500, "Internal Server Error: ${e.message}") }
                 }
             } else {
                 sendError(output, 405, "Method Not Allowed")
@@ -1225,6 +1227,57 @@ class LocalProxyServer(
         } catch (e: Exception) {
             logw("sendBytes failed: ${e.message}")
         }
+    }
+
+    private class HeaderOnlyOutputStream(private val delegate: OutputStream) : OutputStream() {
+        private var headerEnded = false
+        private var matched = 0
+
+        override fun write(b: Int) {
+            if (headerEnded) return
+            delegate.write(b)
+            advanceState(b and 0xFF)
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (headerEnded || len <= 0) return
+            var end = off
+            val limit = off + len
+            while (end < limit) {
+                val byteVal = b[end].toInt() and 0xFF
+                end++
+                advanceState(byteVal)
+                if (headerEnded) break
+            }
+            delegate.write(b, off, end - off)
+        }
+
+        private fun advanceState(byteVal: Int) {
+            if (matched == 3 && byteVal == 10) {
+                headerEnded = true
+                matched = 4
+                return
+            }
+            matched = when (matched) {
+                0 -> if (byteVal == 13) 1 else 0
+
+                1 -> if (byteVal == 10) {
+                    2
+                } else if (byteVal == 13) {
+                    1
+                } else {
+                    0
+                }
+
+                2 -> if (byteVal == 13) 3 else 0
+
+                3 -> if (byteVal == 13) 1 else 0
+
+                else -> 4
+            }
+        }
+
+        override fun flush() = delegate.flush()
     }
 
     private fun sendError(output: OutputStream, code: Int, message: String, retryAfter: String? = null) {

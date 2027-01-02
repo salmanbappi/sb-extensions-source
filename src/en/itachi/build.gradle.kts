@@ -6,7 +6,7 @@ plugins {
 
 yuzono {
     name = "Itachi"
-    versionCode = 15
+    versionCode = 16
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
@@ -18,6 +18,5 @@ yuzono {
 
 dependencies {
     implementation(project(":lib:playlistutils"))
-    implementation(project(":lib:vidhideextractor"))
     implementation(project(":lib:m3u8server"))
 }

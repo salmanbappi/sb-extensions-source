@@ -1,14 +1,17 @@
 package eu.kanade.tachiyomi.animeextension.en.anikage
 
+import android.util.Base64
 import androidx.preference.PreferenceScreen
 import aniyomi.lib.m3u8server.M3u8ServerManager
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
 import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.model.AnimesPage
+import eu.kanade.tachiyomi.animesource.model.ChapterType
 import eu.kanade.tachiyomi.animesource.model.FetchType
 import eu.kanade.tachiyomi.animesource.model.Hoster
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.TimeStamp
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
@@ -21,6 +24,7 @@ import keiyoushi.source.AniSource
 import keiyoushi.source.model.Related
 import keiyoushi.source.model.SAnimeUpdate
 import keiyoushi.source.model.VideoThumbnails
+import keiyoushi.source.stream.StreamInterceptor
 import keiyoushi.utils.addListPreference
 import keiyoushi.utils.addSetPreference
 import keiyoushi.utils.addSwitchPreference
@@ -28,14 +32,24 @@ import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import uy.kohesive.injekt.injectLazy
+import java.security.MessageDigest
+import javax.crypto.Cipher
+import javax.crypto.Mac
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
+import kotlin.time.Duration.Companion.seconds
 
 @Source
 abstract class Anikage :
@@ -52,7 +66,11 @@ abstract class Anikage :
     private val preferences by getPreferencesLazy()
     private val json: Json by injectLazy()
 
-    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(4)
+    private val flixStreamInterceptor by lazy { FlixStreamInterceptor({ network.client }) { headers } }
+
+    override val streamInterceptors: List<StreamInterceptor> by lazy { listOf(flixStreamInterceptor) }
+
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 2, period = 1.seconds) { it.host == baseUrl.toHttpUrl().host }
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .set("Referer", "$baseUrl/")
@@ -260,21 +278,38 @@ abstract class Anikage :
         val subTypes = hosterData.subTypes.ifEmpty { listOf("sub", "dub") }
 
         val entries = subTypes.flatMap { lang ->
-            val dto = runCatching {
-                client.newCall(
-                    GET(
-                        "$apiUrl/anime/${hosterData.slug}/episodes/${hosterData.epNum}/sources?provider=${hosterData.serverId}&lang=$lang&server=${hosterData.serverId}",
-                        headers,
-                    ),
-                ).execute().use { it.parseAs<SourcesResponseDto>() }
-            }.getOrNull() ?: return@flatMap emptyList()
-
+            val url = "$apiUrl/anime/${hosterData.slug}/episodes/${hosterData.epNum}/sources" +
+                "?provider=${hosterData.serverId}&lang=$lang&server=${hosterData.serverId}"
+            val dto = fetchSourcesWithBackoff(url) ?: return@flatMap emptyList()
             dto.toStreamEntries(lang, proxyBase)
         }
 
         return entries
             .flatMap { entry -> runCatching { resolveEntry(providerLabel, entry) }.getOrDefault(emptyList()) }
             .distinctBy { it.videoUrl }
+    }
+
+    private suspend fun fetchSourcesWithBackoff(url: String): SourcesResponseDto? {
+        val maxRetries = 2
+        for (attempt in 0..maxRetries) {
+            val response = runCatching {
+                client.newCall(GET(url, headers)).execute()
+            }.getOrNull() ?: return null
+
+            if (response.code == 429 && attempt < maxRetries) {
+                val retryAfter = response.header("Retry-After")?.toLongOrNull()
+                response.close()
+                val delaySeconds = (retryAfter ?: ((attempt + 1) * 2L)).coerceIn(1L, 10L)
+                delay(delaySeconds * 1000L)
+                continue
+            }
+
+            return response.use { resp ->
+                if (!resp.isSuccessful) return@use null
+                runCatching { resp.parseAs<SourcesResponseDto>() }.getOrNull()
+            }
+        }
+        return null
     }
 
     private suspend fun resolveEntry(providerLabel: String, entry: StreamEntry): List<Video> {
@@ -324,7 +359,10 @@ abstract class Anikage :
             "megaplay.buzz" in entry.embedUrl || "vidtube.site" in entry.embedUrl ->
                 megaPlayVideos(prefix, entry.embedUrl)
 
-            "flixcloud" in entry.embedUrl || "rabbit" in entry.embedUrl || "megacloud" in entry.embedUrl ->
+            "flixcloud" in entry.embedUrl ->
+                extractFlixCloud(prefix, entry)
+
+            "rabbit" in entry.embedUrl || "megacloud" in entry.embedUrl ->
                 runCatching { universalExtractor.videosFromUrl(entry.embedUrl, headers, prefix = "$prefix - ") }.getOrDefault(emptyList())
 
             else -> vibePlayerVideos(prefix, entry.embedUrl)
@@ -448,6 +486,250 @@ abstract class Anikage :
         return videos.map { it.withThumbnails(thumbnailTrackUrl, "$embedHost/") }
     }
 
+    private fun extractFlixCloud(prefix: String, entry: StreamEntry): List<Video> {
+        val flixHeaders = headers.newBuilder()
+            .set("Accept", "*/*")
+            .set("Origin", FlixStreamInterceptor.FLIX_CLOUD_URL)
+            .set("Referer", "${FlixStreamInterceptor.FLIX_CLOUD_URL}/")
+            .build()
+
+        val html = client.newCall(GET(entry.embedUrl, flixHeaders)).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            resp.body.string()
+        }
+
+        val rawJs = FLIX_EMBED_DATA_REGEX.find(html)?.groupValues?.get(1) ?: return emptyList()
+        val rawJson = jsObjectToJson(rawJs)
+        val rootObj = json.parseToJsonElement(rawJson).jsonObject
+        val embedMeta = runCatching {
+            json.decodeFromString<FlixcloudEmbedMetaDto>(rawJson)
+        }.getOrDefault(FlixcloudEmbedMetaDto())
+
+        val seed = rootObj["obfuscation_seed"]?.jsonPrimitive?.content ?: return emptyList()
+        val wPayloadB64 = rootObj["w_payload"]?.jsonPrimitive?.content ?: return emptyList()
+        val obfData = rootObj["obfuscated_crypto_data"]?.jsonObject ?: return emptyList()
+
+        // Field mapping (matches Zr() in FlixCloud player JS)
+        var e = seed
+        repeat(3) { a -> e = sha256Hex("$e$a") }
+        var r = e
+        repeat(3) { a -> r = sha256Hex("$r$a") }
+
+        val container = obfData["cd_${e.substring(24, 32)}"]?.jsonObject ?: return emptyList()
+        val array = container["ad_${e.substring(32, 40)}"]?.jsonArray ?: return emptyList()
+        val obj = array.firstOrNull()?.jsonObject?.get("od_${e.substring(40, 48)}")?.jsonObject ?: return emptyList()
+
+        val frag1B64 = obj["kf_${e.substring(8, 16)}"]?.jsonPrimitive?.content ?: return emptyList()
+        val ivB64 = obj["ivf_${e.substring(16, 24)}"]?.jsonPrimitive?.content ?: return emptyList()
+        val frag2B64 = rootObj["${r.substring(0, 16)}_${r.substring(16, 24)}"]?.jsonPrimitive?.content ?: return emptyList()
+        val token = rootObj["${e.substring(48, 64)}_${e.substring(56, 64)}"]?.jsonPrimitive?.content ?: return emptyList()
+
+        val m3u8Json = client.newCall(
+            GET("${FlixStreamInterceptor.FLIX_CLOUD_URL}/api/m3u8/$token", flixHeaders),
+        ).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            json.parseToJsonElement(resp.body.string()).jsonObject
+        }
+
+        val vidB64 = m3u8Json[sha256Hex("${token}vid").substring(0, 10)]?.jsonPrimitive?.content ?: return emptyList()
+        val keyB64 = m3u8Json[sha256Hex("${token}key").substring(0, 10)]?.jsonPrimitive?.content ?: return emptyList()
+
+        val frag1 = Base64.decode(frag1B64, Base64.DEFAULT)
+        val frag2 = Base64.decode(frag2B64, Base64.DEFAULT)
+        val frag3 = Base64.decode(keyB64, Base64.DEFAULT)
+        val iv = Base64.decode(ivB64, Base64.DEFAULT)
+        val cipherText = Base64.decode(vidB64, Base64.DEFAULT)
+
+        val wasm = FlixWasm.Instance(Base64.decode(wPayloadB64, Base64.DEFAULT))
+        val rawKey = wasm.runR(frag1, frag2, frag3, seed.substring(0, 8).toUInt(16).toInt())
+
+        val seedBytes = seed.toByteArray(Charsets.UTF_8)
+        val pbkdf = pbkdf2HmacSha256(rawKey, seedBytes, 1000)
+        for (i in 0 until 32) {
+            pbkdf[i] = (pbkdf[i].toInt() xor seedBytes[i % seedBytes.size].toInt()).toByte()
+        }
+        val aesKey = MessageDigest.getInstance("SHA-256").digest(pbkdf)
+
+        val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(aesKey, "AES"), IvParameterSpec(iv))
+        val streamUrl = String(cipher.doFinal(cipherText), Charsets.UTF_8).trim()
+        if (streamUrl.isBlank()) return emptyList()
+
+        flixStreamInterceptor.registerStream(streamUrl, wasm.playlistKey)
+
+        val entryTracks = entry.subtitles.map { Track(it.url, it.label) }
+        val embedTracks = embedMeta.subtitles
+            ?.mapNotNull { sub ->
+                val subUrl = sub.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                Track(subUrl, sub.language ?: "Unknown")
+            }.orEmpty()
+        val subtitleTracks = (embedTracks + entryTracks).distinctBy { it.url }
+
+        val timestamps = buildList {
+            embedMeta.intro_chapter?.let { c ->
+                val s = c.start
+                val end = c.end
+                if (s != null && end != null && end > s) {
+                    add(TimeStamp(s, end, c.title ?: "Opening", ChapterType.Opening))
+                }
+            }
+            embedMeta.outro_chapter?.let { c ->
+                val s = c.start
+                val end = c.end
+                if (s != null && end != null && end > s) {
+                    add(TimeStamp(s, end, c.title ?: "Ending", ChapterType.Ending))
+                }
+            }
+        }
+
+        val referer = entry.referer.ifBlank { "$baseUrl/" }
+        val videos = runCatching {
+            playlistUtils.extractFromHls(
+                playlistUrl = streamUrl,
+                referer = "${FlixStreamInterceptor.FLIX_CLOUD_URL}/",
+                masterHeadersGen = { _, _ -> flixHeaders },
+                videoHeadersGen = { _, _, _ -> flixHeaders },
+                subtitleList = subtitleTracks,
+                videoNameGen = { quality -> "$prefix - $quality" },
+            )
+        }.getOrDefault(emptyList()).ifEmpty {
+            listOf(
+                Video(
+                    videoUrl = streamUrl,
+                    videoTitle = "$prefix - Auto",
+                    headers = flixHeaders,
+                    subtitleTracks = subtitleTracks,
+                ),
+            )
+        }
+
+        return videos.map { video ->
+            video.copy(timestamps = timestamps).withThumbnails(entry.thumbnailTrackUrl, referer)
+        }
+    }
+
+    private fun pbkdf2HmacSha256(password: ByteArray, salt: ByteArray, iterations: Int): ByteArray {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(password, "HmacSHA256"))
+        val saltBlock = ByteArray(salt.size + 4)
+        System.arraycopy(salt, 0, saltBlock, 0, salt.size)
+        saltBlock[salt.size + 3] = 1
+        var u = mac.doFinal(saltBlock)
+        val result = u.copyOf()
+        for (i in 1 until iterations) {
+            u = mac.doFinal(u)
+            for (j in result.indices) {
+                result[j] = (result[j].toInt() xor u[j].toInt()).toByte()
+            }
+        }
+        return result
+    }
+
+    private fun sha256Hex(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun jsObjectToJson(input: String): String {
+        val out = StringBuilder(input.length + 64)
+        var i = 0
+        val n = input.length
+        var expectKeyOrClose = false
+
+        while (i < n) {
+            val c = input[i]
+            when {
+                c == '"' -> {
+                    out.append(c)
+                    i++
+                    while (i < n) {
+                        val sc = input[i]
+                        out.append(sc)
+                        i++
+                        if (sc == '\\' && i < n) {
+                            out.append(input[i])
+                            i++
+                        } else if (sc == '"') {
+                            break
+                        }
+                    }
+                    expectKeyOrClose = false
+                }
+
+                c == '\'' -> {
+                    out.append('"')
+                    i++
+                    while (i < n) {
+                        val sc = input[i]
+                        if (sc == '\\' && i + 1 < n) {
+                            val next = input[i + 1]
+                            if (next == '\'') out.append('\'') else out.append(sc).append(next)
+                            i += 2
+                        } else if (sc == '\'') {
+                            i++
+                            break
+                        } else if (sc == '"') {
+                            out.append("\\\"")
+                            i++
+                        } else {
+                            out.append(sc)
+                            i++
+                        }
+                    }
+                    out.append('"')
+                    expectKeyOrClose = false
+                }
+
+                c == '{' || c == ',' -> {
+                    out.append(c)
+                    i++
+                    expectKeyOrClose = true
+                }
+
+                c.isWhitespace() -> {
+                    out.append(c)
+                    i++
+                }
+
+                input.startsWith("void 0", i) &&
+                    (i == 0 || !input[i - 1].isLetterOrDigit()) &&
+                    (i + 6 >= n || !input[i + 6].isLetterOrDigit()) -> {
+                    out.append("null")
+                    i += 6
+                    expectKeyOrClose = false
+                }
+
+                expectKeyOrClose && (c.isLetter() || c == '_' || c == '$') -> {
+                    val start = i
+                    while (i < n && (input[i].isLetterOrDigit() || input[i] == '_' || input[i] == '$')) i++
+                    val ident = input.substring(start, i)
+                    var j = i
+                    while (j < n && input[j].isWhitespace()) j++
+                    when {
+                        j < n && input[j] == ':' -> out.append('"').append(ident).append('"')
+                        ident == "undefined" -> out.append("null")
+                        else -> out.append(ident)
+                    }
+                    expectKeyOrClose = false
+                }
+
+                !expectKeyOrClose && input.startsWith("undefined", i) &&
+                    (i == 0 || !input[i - 1].isLetterOrDigit()) &&
+                    (i + 9 >= n || !input[i + 9].isLetterOrDigit()) -> {
+                    out.append("null")
+                    i += 9
+                }
+
+                else -> {
+                    out.append(c)
+                    i++
+                    expectKeyOrClose = false
+                }
+            }
+        }
+        return out.toString()
+    }
+
     // ============================ Seek Previews ===========================
 
     override suspend fun fetchVideoThumbnails(video: Video): VideoThumbnails? {
@@ -557,6 +839,9 @@ abstract class Anikage :
         // VibePlayer-style pages embed the master playlist in plain source.
         private val VIBE_SRC_REGEX by lazy { Regex("""const\s+src\s*=\s*"([^"]+\.m3u8[^"]*)"""") }
         private val M3U8_REGEX by lazy { Regex("""(https?://[^"'\s<>]+\.m3u8[^"'\s<>]*)""") }
+        private val FLIX_EMBED_DATA_REGEX by lazy {
+            Regex("""type:\s*"data",\s*data:\s*(\{.*?\}),?\s*uses:""", RegexOption.DOT_MATCHES_ALL)
+        }
 
         private const val PREF_SERVER_KEY = "preferred_server"
         private const val PREF_SERVER_DEFAULT = "Koto"
@@ -815,7 +1100,7 @@ data class SourcesResponseDto(
             SubtitleEntry(url = finalUrl, label = sub.label ?: "English")
         }
 
-        return sources.mapNotNull { src ->
+        val fromSources = sources.mapNotNull { src ->
             val streamUrl = resolveProxyUrl(src.url, isM3U8 = src.isM3U8 ?: true, proxyBase = proxyBase)
             val embedUrl = src.embedUrl?.takeIf { it.startsWith("http") }.orEmpty()
             if (streamUrl.isEmpty() && embedUrl.isEmpty()) return@mapNotNull null
@@ -831,6 +1116,38 @@ data class SourcesResponseDto(
                 thumbnailTrackUrl = thumbnailTrackUrl,
             )
         }
+
+        val seenEmbeds = fromSources.mapNotNull { it.embedUrl.takeIf { u -> u.isNotBlank() } }.toMutableSet()
+        val fromEmbeds = buildList {
+            embedOptions.forEach { option ->
+                val url = option.url?.takeIf { it.startsWith("http") && seenEmbeds.add(it) } ?: return@forEach
+                add(
+                    StreamEntry(
+                        lang = lang.uppercase(),
+                        referer = "https://anikage.cc/",
+                        label = option.label ?: option.key.orEmpty(),
+                        embedUrl = url,
+                        subtitles = tracks,
+                        thumbnailTrackUrl = thumbnailTrackUrl,
+                    ),
+                )
+            }
+            embeds.forEach { embed ->
+                val url = embed.url?.takeIf { it.startsWith("http") && seenEmbeds.add(it) } ?: return@forEach
+                add(
+                    StreamEntry(
+                        lang = lang.uppercase(),
+                        referer = "https://anikage.cc/",
+                        label = labels[url] ?: embed.server.orEmpty(),
+                        embedUrl = url,
+                        subtitles = tracks,
+                        thumbnailTrackUrl = thumbnailTrackUrl,
+                    ),
+                )
+            }
+        }
+
+        return fromSources + fromEmbeds
     }
 }
 
@@ -850,8 +1167,29 @@ data class EmbedDto(
 
 @Serializable
 data class EmbedOptionDto(
+    val key: String? = null,
     val url: String? = null,
     val label: String? = null,
+)
+
+@Serializable
+data class FlixcloudEmbedMetaDto(
+    val subtitles: List<FlixcloudSubtitleDto>? = null,
+    val intro_chapter: FlixcloudChapterDto? = null,
+    val outro_chapter: FlixcloudChapterDto? = null,
+)
+
+@Serializable
+data class FlixcloudSubtitleDto(
+    val url: String? = null,
+    val language: String? = null,
+)
+
+@Serializable
+data class FlixcloudChapterDto(
+    val start: Double? = null,
+    val end: Double? = null,
+    val title: String? = null,
 )
 
 @Serializable

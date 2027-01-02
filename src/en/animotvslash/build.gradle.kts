@@ -6,20 +6,21 @@ plugins {
 
 yuzono {
     name = "ANIMOTVSLASH"
-    versionCode = 16
+    versionCode = 17
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "en"
         baseUrl {
-            custom("https://animotvslash.org")
+            custom("https://animotvslash.net")
         }
     }
 }
 
 dependencies {
     implementation(project(":lib:playlistutils"))
+    implementation(project(":lib:universalextractor"))
     implementation(project(":lib:streamwishextractor"))
     implementation(project(":lib:filemoonextractor"))
     implementation(project(":lib:byseextractor"))
