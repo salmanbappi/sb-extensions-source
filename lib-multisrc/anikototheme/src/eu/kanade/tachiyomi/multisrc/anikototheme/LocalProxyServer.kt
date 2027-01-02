@@ -1260,9 +1260,19 @@ class LocalProxyServer(
             }
             matched = when (matched) {
                 0 -> if (byteVal == 13) 1 else 0
-                1 -> if (byteVal == 10) 2 else if (byteVal == 13) 1 else 0
+
+                1 -> if (byteVal == 10) {
+                    2
+                } else if (byteVal == 13) {
+                    1
+                } else {
+                    0
+                }
+
                 2 -> if (byteVal == 13) 3 else 0
+
                 3 -> if (byteVal == 13) 1 else 0
+
                 else -> 4
             }
         }

@@ -70,8 +70,7 @@ abstract class Anikage :
 
     override val streamInterceptors: List<StreamInterceptor> by lazy { listOf(flixStreamInterceptor) }
 
-    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder =
-        rateLimit(permits = 2, period = 1.seconds) { it.host == baseUrl.toHttpUrl().host }
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 2, period = 1.seconds) { it.host == baseUrl.toHttpUrl().host }
 
     override fun headersBuilder(): Headers.Builder = super.headersBuilder()
         .set("Referer", "$baseUrl/")
