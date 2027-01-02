@@ -82,11 +82,9 @@ class EpisodeMetadataFetcher(
         if (e != null) Log.e(TAG, msg, e) else Log.e(TAG, msg)
     }
 
-    private fun JSONObject.optNonNullString(key: String): String =
-        if (isNull(key)) "" else optString(key).takeIf { it != "null" }.orEmpty()
+    private fun JSONObject.optNonNullString(key: String): String = if (isNull(key)) "" else optString(key).takeIf { it != "null" }.orEmpty()
 
-    private fun JSONArray.optNonNullString(index: Int): String =
-        if (isNull(index)) "" else optString(index).takeIf { it != "null" }.orEmpty()
+    private fun JSONArray.optNonNullString(index: Int): String = if (isNull(index)) "" else optString(index).takeIf { it != "null" }.orEmpty()
 
     suspend fun fetch(malId: String, fallbackThumbnailUrl: String?): Map<Int, EpisodeMetadata> = fetch(malId, null, fallbackThumbnailUrl)
 
