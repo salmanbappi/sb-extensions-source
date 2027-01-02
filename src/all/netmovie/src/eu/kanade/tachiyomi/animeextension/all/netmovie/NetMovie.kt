@@ -42,9 +42,9 @@ abstract class NetMovie :
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 4)
 
-    override fun getAnimeUrl(anime: SAnime) = "$baseUrl/#/detail/${anime.url}"
+    override fun getAnimeUrl(anime: SAnime) = "$baseUrl/#/detail/${cleanMovieId(anime.url)}"
 
-    override fun getEpisodeUrl(episode: SEpisode) = "$baseUrl/#/detail/${episode.url.substringBefore('/')}"
+    override fun getEpisodeUrl(episode: SEpisode) = "$baseUrl/#/detail/${cleanMovieId(episode.url).substringBefore('/')}"
 
     override suspend fun getPopularAnime(page: Int) = catalogPage("bollywood", page)
 
@@ -86,11 +86,11 @@ abstract class NetMovie :
     ): SAnimeUpdate {
         if (!fetchDetails && !fetchEpisodes) return SAnimeUpdate(anime, episodes)
 
-        val movieId = anime.url
+        val movieId = cleanMovieId(anime.url)
         val item = fetchMovie(movieId)
         val details = if (fetchDetails) {
             (item.toSAnime() ?: throw Exception("Missing title for $movieId")).apply {
-                url = movieId
+                url = anime.url
                 initialized = true
             }
         } else {
@@ -102,7 +102,14 @@ abstract class NetMovie :
         )
     }
 
-    private suspend fun fetchMovie(movieId: String): MovieItem = client.get("${API_URL}movies/$movieId")
+    private fun cleanMovieId(raw: String): String = raw.trim()
+        .substringBefore('?')
+        .substringBefore('#')
+        .trim('/')
+        .removePrefix("movies/")
+        .trim('/')
+
+    private suspend fun fetchMovie(movieId: String): MovieItem = client.get("${API_URL}movies/${cleanMovieId(movieId)}")
         .parseAs<MovieDetailResponse>()
         .result
 
@@ -137,7 +144,7 @@ abstract class NetMovie :
     }
 
     override suspend fun fetchHosterList(episode: SEpisode): List<Hoster> {
-        val parts = episode.url.split('/', limit = 3)
+        val parts = cleanMovieId(episode.url).split('/', limit = 3)
         val item = fetchMovie(parts[0])
 
         if (parts.size < 3) {
