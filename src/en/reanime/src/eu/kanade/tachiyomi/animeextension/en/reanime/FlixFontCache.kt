@@ -1,7 +1,6 @@
 package eu.kanade.tachiyomi.animeextension.en.reanime
 
 import android.util.Log
-import eu.kanade.tachiyomi.network.awaitSuccess
 import keiyoushi.utils.applicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -181,7 +180,7 @@ object FlixFontCache {
         }
         try {
             client.newCall(Request.Builder().url(font.url).headers(fontHeaders).build())
-                .awaitSuccess().use { response ->
+                .execute().use { response ->
                     if (!response.isSuccessful) {
                         Log.w(TAG, "Font HTTP ${response.code}: ${font.name}")
                         return

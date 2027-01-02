@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.animeextension.all.animex.hosts
 
+import android.util.Base64
 import eu.kanade.tachiyomi.animeextension.all.animex.AnimexProxy
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
@@ -7,25 +8,22 @@ import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.network.GET
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonObject
 import okhttp3.Headers
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
+import java.security.MessageDigest
+import javax.crypto.Cipher
+import javax.crypto.Mac
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 object ZenResolver : HostResolver {
     override val id = "zen"
     override val displayName = "Zen"
 
     private val EMBED_DATA_REGEX = Regex("""type:\s*"data",\s*data:\s*(\{.*?\}),?\s*uses:""", RegexOption.DOT_MATCHES_ALL)
-    private val HLS_SCRIPT_REGEX = Regex("""<script[^>]+src="([^"]*hls[^"]*\.js[^"]*)"""", RegexOption.IGNORE_CASE)
-    private val XOR_MASK_REGEX = Regex("""new\s+Uint8Array\(\[([\d,\s]+)\]\)""")
     private val PLAYER_URL_REGEX = Regex("""https://flixcloud\.cc/e/[^"\\]+""")
 
     @Volatile
@@ -42,43 +40,19 @@ object ZenResolver : HostResolver {
         val language: String? = null,
     )
 
-    @Serializable
-    private data class DecFlixCloudTokenResponseDto(
-        val status: Int = 0,
-        val result: DecFlixCloudTokenResultDto? = null,
-    )
-
-    @Serializable
-    private data class DecFlixCloudTokenResultDto(
-        val token: String = "",
-        val context: JsonObject,
-    )
-
-    @Serializable
-    private data class DecFlixCloudStreamResponseDto(
-        val status: Int = 0,
-        val result: DecFlixCloudStreamResultDto? = null,
-    )
-
-    @Serializable
-    private data class DecFlixCloudStreamResultDto(
-        val stream: String = "",
-        val context: JsonObject,
-    )
-
-    private fun getOrCreateProxyServer(headers: Headers, mask: ByteArray): FlixProxyServer {
+    private fun getOrCreateProxyServer(headers: Headers, playlistKey: ByteArray): FlixProxyServer {
         val current = proxyServer
         if (current != null && current.isAlive) {
-            current.updateSegmentMask(mask)
+            current.updatePlaylistKey(playlistKey)
             return current
         }
         return synchronized(this) {
             val recheck = proxyServer
             if (recheck != null && recheck.isAlive) {
-                recheck.updateSegmentMask(mask)
+                recheck.updatePlaylistKey(playlistKey)
                 recheck
             } else {
-                FlixProxyServer(headers, mask).apply {
+                FlixProxyServer(headers, playlistKey).apply {
                     start(fi.iki.elonen.NanoHTTPD.SOCKET_READ_TIMEOUT, false)
                     proxyServer = this
                 }
@@ -130,101 +104,80 @@ object ZenResolver : HostResolver {
             .set("Referer", "${FlixProxyServer.FLIX_CLOUD_URL}/")
             .build()
 
-        val decHeaders = baseHeaders.newBuilder()
-            .set("Accept", "*/*")
-            .build()
-
         return try {
             val html = client.newCall(GET(playerUrl, flixHeaders)).execute().use { resp ->
                 if (!resp.isSuccessful) return emptyList()
                 resp.body.string()
             }
 
-            val fallbackMask = listOf(
-                157, 42, 241, 71, 179, 142, 92, 112,
-                166, 25, 228, 59, 216, 98, 15, 197,
-            ).map { it.toByte() }.toByteArray()
-
-            var xorMask: ByteArray? = null
-            val scriptPath = HLS_SCRIPT_REGEX.find(html)?.groupValues?.get(1)
-            if (scriptPath != null) {
-                val scriptUrl = if (scriptPath.startsWith("http")) scriptPath else "${FlixProxyServer.FLIX_CLOUD_URL}$scriptPath"
-                runCatching {
-                    val jsContent = client.newCall(GET(scriptUrl, flixHeaders)).execute().use { it.body.string() }
-                    xorMask = XOR_MASK_REGEX.find(jsContent)?.groupValues?.get(1)
-                        ?.split(",")
-                        ?.map { it.trim().toInt().toByte() }
-                        ?.toByteArray()
-                }
-            }
-
             val rawJs = EMBED_DATA_REGEX.find(html)?.groupValues?.get(1) ?: return emptyList()
             val rawJson = jsObjectToJson(rawJs)
+            val rootObj = json.parseToJsonElement(rawJson).jsonObject
             val embedDataDto = runCatching {
                 json.decodeFromString<FlixcloudEmbedDataDto>(rawJson)
             }.getOrDefault(FlixcloudEmbedDataDto())
 
-            val server = getOrCreateProxyServer(baseHeaders, xorMask ?: fallbackMask)
+            val seed = rootObj["obfuscation_seed"]?.jsonPrimitive?.content ?: return emptyList()
+            val wPayloadB64 = rootObj["w_payload"]?.jsonPrimitive?.content ?: return emptyList()
+            val obfData = rootObj["obfuscated_crypto_data"]?.jsonObject ?: return emptyList()
+
+            // Field mapping (matches Zr() in FlixCloud player JS)
+            var e = seed
+            repeat(3) { a -> e = sha256Hex("$e$a") }
+            var r = e
+            repeat(3) { a -> r = sha256Hex("$r$a") }
+
+            val container = obfData["cd_${e.substring(24, 32)}"]?.jsonObject ?: return emptyList()
+            val array = container["ad_${e.substring(32, 40)}"]?.jsonArray ?: return emptyList()
+            val obj = array.firstOrNull()?.jsonObject?.get("od_${e.substring(40, 48)}")?.jsonObject ?: return emptyList()
+
+            val frag1B64 = obj["kf_${e.substring(8, 16)}"]?.jsonPrimitive?.content ?: return emptyList()
+            val ivB64 = obj["ivf_${e.substring(16, 24)}"]?.jsonPrimitive?.content ?: return emptyList()
+            val frag2B64 = rootObj["${r.substring(0, 16)}_${r.substring(16, 24)}"]?.jsonPrimitive?.content ?: return emptyList()
+            val token = rootObj["${e.substring(48, 64)}_${e.substring(56, 64)}"]?.jsonPrimitive?.content ?: return emptyList()
+
+            val m3u8Json = client.newCall(
+                GET("${FlixProxyServer.FLIX_CLOUD_URL}/api/m3u8/$token", flixHeaders),
+            ).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                json.parseToJsonElement(resp.body.string()).jsonObject
+            }
+
+            val vidB64 = m3u8Json[sha256Hex("${token}vid").substring(0, 10)]?.jsonPrimitive?.content ?: return emptyList()
+            val keyB64 = m3u8Json[sha256Hex("${token}key").substring(0, 10)]?.jsonPrimitive?.content ?: return emptyList()
+
+            val frag1 = Base64.decode(frag1B64, Base64.DEFAULT)
+            val frag2 = Base64.decode(frag2B64, Base64.DEFAULT)
+            val frag3 = Base64.decode(keyB64, Base64.DEFAULT)
+            val iv = Base64.decode(ivB64, Base64.DEFAULT)
+            val cipherText = Base64.decode(vidB64, Base64.DEFAULT)
+
+            // Execute FlixCloud's w_payload WASM locally (<1ms)
+            val wasm = FlixWasm.Instance(Base64.decode(wPayloadB64, Base64.DEFAULT))
+            val rawKey = wasm.runR(frag1, frag2, frag3, seed.substring(0, 8).toUInt(16).toInt())
+
+            // Raw-byte PBKDF2-HMAC-SHA256 (1000 iter, 32 bytes) -> XOR with seed -> SHA-256 -> AES-256-CBC
+            val seedBytes = seed.toByteArray(Charsets.UTF_8)
+            val pbkdf = pbkdf2HmacSha256(rawKey, seedBytes, 1000)
+            for (i in 0 until 32) {
+                pbkdf[i] = (pbkdf[i].toInt() xor seedBytes[i % seedBytes.size].toInt()).toByte()
+            }
+            val aesKey = MessageDigest.getInstance("SHA-256").digest(pbkdf)
+
+            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(aesKey, "AES"), IvParameterSpec(iv))
+            val streamUrl = String(cipher.doFinal(cipherText), Charsets.UTF_8).trim()
+            if (streamUrl.isBlank()) return emptyList()
+
+            val server = getOrCreateProxyServer(baseHeaders, wasm.playlistKey)
 
             val subtitleTracks = embedDataDto.subtitles
                 ?.mapNotNull { sub ->
-                    val subUrl = sub.url ?: return@mapNotNull null
+                    val subUrl = sub.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                     Track(server.createSubtitleUrl(subUrl), sub.language ?: "Unknown")
                 } ?: emptyList()
 
-            val embedData = runCatching {
-                val obj = json.parseToJsonElement(rawJson).jsonObject.toMutableMap()
-                obj.remove("subtitles")
-                obj.remove("intro_chapter")
-                obj.remove("outro_chapter")
-                JsonObject(obj).toString()
-            }.getOrDefault(rawJson)
-
-            val tokenPayload = """{"data":$embedData}"""
-            val tokenDto = client.newCall(
-                Request.Builder()
-                    .url("${FlixProxyServer.DEC_API}/dec-flixcloud?type=token")
-                    .post(tokenPayload.toRequestBody("application/json".toMediaTypeOrNull()))
-                    .headers(decHeaders)
-                    .build(),
-            ).execute().use { resp ->
-                if (!resp.isSuccessful) return emptyList()
-                json.decodeFromString<DecFlixCloudTokenResponseDto>(resp.body.string())
-            }
-
-            if (tokenDto.status != 200 || tokenDto.result == null) return emptyList()
-
-            val m3u8Body = client.newCall(
-                GET("${FlixProxyServer.FLIX_CLOUD_URL}/api/m3u8/${tokenDto.result.token}", flixHeaders),
-            ).execute().use { resp ->
-                if (!resp.isSuccessful) return emptyList()
-                resp.body.string()
-            }
-
-            val m3u8JsonElement = json.parseToJsonElement(m3u8Body)
-            val streamPayload = buildJsonObject {
-                putJsonObject("data") {
-                    put("context", tokenDto.result.context)
-                    put("stream_response", m3u8JsonElement.jsonObject)
-                }
-            }.toString()
-
-            val streamDto = client.newCall(
-                Request.Builder()
-                    .url("${FlixProxyServer.DEC_API}/dec-flixcloud?type=stream")
-                    .post(streamPayload.toRequestBody("application/json".toMediaTypeOrNull()))
-                    .headers(decHeaders)
-                    .build(),
-            ).execute().use { resp ->
-                if (!resp.isSuccessful) return emptyList()
-                json.decodeFromString<DecFlixCloudStreamResponseDto>(resp.body.string())
-            }
-
-            if (streamDto.status != 200 || streamDto.result == null) return emptyList()
-
-            val streamUrl = streamDto.result.stream
-            val wPayload = streamDto.result.context["w_payload"]?.jsonPrimitive?.content ?: return emptyList()
-            val localManifestUrl = server.createProxyUrl(streamUrl, wPayload)
+            val localManifestUrl = server.createProxyUrl(streamUrl, wasm.playlistKey)
 
             val playlistUtils = PlaylistUtils(client, baseHeaders)
             val categoryLabel = type.uppercase()
@@ -232,10 +185,41 @@ object ZenResolver : HostResolver {
                 playlistUrl = localManifestUrl,
                 subtitleList = subtitleTracks,
                 videoNameGen = { q -> "ZEN: $q ($categoryLabel)" },
-            )
+            ).ifEmpty {
+                listOf(
+                    Video(
+                        videoUrl = localManifestUrl,
+                        videoTitle = "ZEN: Auto ($categoryLabel)",
+                        headers = baseHeaders,
+                        subtitleTracks = subtitleTracks,
+                    ),
+                )
+            }
         } catch (_: Exception) {
             emptyList()
         }
+    }
+
+    private fun pbkdf2HmacSha256(password: ByteArray, salt: ByteArray, iterations: Int): ByteArray {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(password, "HmacSHA256"))
+        val saltBlock = ByteArray(salt.size + 4)
+        System.arraycopy(salt, 0, saltBlock, 0, salt.size)
+        saltBlock[salt.size + 3] = 1
+        var u = mac.doFinal(saltBlock)
+        val result = u.copyOf()
+        for (i in 1 until iterations) {
+            u = mac.doFinal(u)
+            for (j in result.indices) {
+                result[j] = (result[j].toInt() xor u[j].toInt()).toByte()
+            }
+        }
+        return result
+    }
+
+    private fun sha256Hex(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
     }
 
     /**
