@@ -6,14 +6,14 @@ plugins {
 
 yuzono {
     name = "Vegamovies"
-    versionCode = 37
+    versionCode = 38
     contentWarning = ContentWarning.SAFE
     libVersion = "16"
 
     source {
         lang = "en"
         baseUrl {
-            custom("https://vegamovies29.co.in")
+            custom("https://vegamovies34.co.in")
         }
     }
 }
