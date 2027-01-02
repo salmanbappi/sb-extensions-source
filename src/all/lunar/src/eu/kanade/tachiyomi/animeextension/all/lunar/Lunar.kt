@@ -202,7 +202,9 @@ abstract class Lunar :
     }
 
     private fun parseAnimeDetailsResponse(response: Response): SAnime {
-        val anime = SAnime.create()
+        val anime = SAnime.create().apply {
+            title = ""
+        }
 
         if (response.request.url.host.contains("anilist.co")) {
             val text = response.body.string()
@@ -263,12 +265,13 @@ abstract class Lunar :
     }
 
     private fun fetchAnimeDetailsInternal(anime: SAnime): SAnime {
+        val originalTitle = runCatching { anime.title }.getOrDefault("")
         val details = client.newCall(buildDetailsRequest(anime)).execute().use(::parseAnimeDetailsResponse)
 
         if (details.description.isNullOrBlank() || details.genre.isNullOrBlank() || details.status == SAnime.UNKNOWN) {
             val anilistId = extractAnilistId(anime.url)
             val cleanTitle = details.title.ifBlank {
-                anime.title.ifBlank { extractCleanSlug(anime.url).replace("-", " ") }
+                originalTitle.ifBlank { extractCleanSlug(anime.url).replace("-", " ") }
             }
             val meta = fetchAniListMetadata(anilistId = anilistId, queryTitle = cleanTitle)
             if (meta != null) {
@@ -278,6 +281,18 @@ abstract class Lunar :
                 if (details.genre.isNullOrBlank() && meta.genres.isNotBlank()) details.genre = meta.genres
                 if (details.status == SAnime.UNKNOWN) details.status = meta.status
             }
+        }
+
+        if (details.title.isBlank()) {
+            details.title = originalTitle.ifBlank {
+                extractCleanSlug(anime.url)
+                    .takeIf { it.isNotBlank() && !it.startsWith("anilist/") }
+                    ?.replace("-", " ")
+                    .orEmpty()
+            }
+        }
+        if (details.thumbnail_url.isNullOrBlank()) {
+            details.thumbnail_url = anime.thumbnail_url
         }
 
         details.description = cleanHtml(details.description)
@@ -442,7 +457,7 @@ abstract class Lunar :
         }
 
         val variables = JSONObject().apply {
-            if (anilistId != null) put("id", anilistId) else put("search", anime.title)
+            if (anilistId != null) put("id", anilistId) else put("search", runCatching { anime.title }.getOrDefault(""))
         }
         val jsonBody = JSONObject().apply {
             put("query", query)
@@ -494,7 +509,7 @@ abstract class Lunar :
     private fun buildEpisodeListRequest(anime: SAnime): Request {
         val anilistId = extractAnilistId(anime.url)
         val slug = extractSlugParam(anime.url) ?: extractSlug(anime.url).takeIf { anilistId == null }
-        val encodedTitle = URLEncoder.encode(anime.title, "UTF-8")
+        val encodedTitle = URLEncoder.encode(runCatching { anime.title }.getOrDefault(""), "UTF-8")
         if (anilistId != null) {
             val slugQuery = slug?.let { "&slug=${URLEncoder.encode(it, "UTF-8")}" }.orEmpty()
             return GET("$API_BASE/api/animes/v2/vermillion/episodes?id=$anilistId$slugQuery&title=$encodedTitle", headers)
@@ -520,7 +535,7 @@ abstract class Lunar :
         return runCatching {
             val metadataMap = metadataFetcher.fetch(
                 malId = "",
-                animeTitle = anime.title,
+                animeTitle = runCatching { anime.title }.getOrDefault(""),
                 fallbackThumbnailUrl = anime.thumbnail_url,
             )
             if (metadataMap.isEmpty()) return episodes
