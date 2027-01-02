@@ -30,6 +30,8 @@ abstract class AnimeSuge :
         hosterNames = listOf("HD-1", "HD-2", "Vidstream-2", "VidPlay"), // seed/fallback only
     ) {
 
+    override val bareSlugPrefix = "/anime"
+
     // ============================== Popular ===============================
 
     override fun popularAnimeSelector() = "div.main-card > div.item, div.items > div.item, div.item"
@@ -37,7 +39,11 @@ abstract class AnimeSuge :
     override fun popularAnimeFromElement(element: Element) = SAnime.create().apply {
         val nameLink = element.selectFirst("div.name a")
         val link = nameLink ?: element.selectFirst("a.poster") ?: error("Anime link not found")
-        setUrlWithoutDomain(EP_URL_SUFFIX_REGEX.replace(link.absUrl("href").substringBefore("?"), ""))
+        val rawPath = EP_URL_SUFFIX_REGEX.replace(
+            link.absUrl("href").ifEmpty { link.attr("href") }.substringBefore("?"),
+            "",
+        )
+        setUrlWithoutDomain(resolveSiteUrl(rawPath))
         title = nameLink?.let(::getTitle)?.takeIf { it.isNotEmpty() }
             ?: element.selectFirst("img")?.attr("alt")?.takeIf { it.isNotEmpty() }
             ?: error("Anime title not found")
@@ -88,8 +94,8 @@ abstract class AnimeSuge :
     // ============================== Related ===============================
 
     override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
-        val animeUrl = anime.url.substringBefore("#")
-        val document = client.get(baseUrl + animeUrl, docHeaders).useAsJsoup()
+        val animeUrl = normalizeAnimePath(anime.url.substringBefore("#"))
+        val document = client.get(resolveSiteUrl(animeUrl), docHeaders).useAsJsoup()
         val seen = mutableSetOf(animeUrl)
 
         val seasons = if (document.selectFirst("#ani-seasons") != null) {
@@ -116,7 +122,7 @@ abstract class AnimeSuge :
             .filter { it.animes.isNotEmpty() }
     }
 
-    private suspend fun fetchSeasons(animeId: String, animeUrl: String, seen: MutableSet<String>): List<SAnime> = client.get("$baseUrl/api/seasons/$animeId", ajaxHeaders(baseUrl + animeUrl))
+    private suspend fun fetchSeasons(animeId: String, animeUrl: String, seen: MutableSet<String>): List<SAnime> = client.get("${baseUrl.trimEnd('/')}/api/seasons/$animeId", ajaxHeaders(resolveSiteUrl(animeUrl)))
         .parseResult()
         ?.select("a.swiper-slide:not(.active)")
         ?.mapNotNull { element ->
@@ -140,11 +146,11 @@ abstract class AnimeSuge :
         fetchDetails: Boolean,
         fetchEpisodes: Boolean,
     ): SAnimeUpdate = coroutineScope {
-        val animeUrl = anime.url.substringBefore("#")
+        val animeUrl = normalizeAnimePath(anime.url.substringBefore("#"))
         val knownId = anime.url.substringAfter("#", "")
 
         val page = if (fetchDetails || (fetchEpisodes && knownId.isEmpty())) {
-            async { client.get(baseUrl + animeUrl, docHeaders).useAsJsoup() }
+            async { client.get(resolveSiteUrl(animeUrl), docHeaders).useAsJsoup() }
         } else {
             null
         }
@@ -164,13 +170,14 @@ abstract class AnimeSuge :
     }
 
     private suspend fun fetchEpisodeList(animeId: String, animeUrl: String): List<SEpisode> {
+        val normalizedPath = normalizeAnimePath(animeUrl)
         val document = client.get(
-            "$baseUrl/ajax/episode/list/$animeId?vrf=${vrfEncrypt(animeId)}",
-            ajaxHeaders(baseUrl + animeUrl),
+            "${baseUrl.trimEnd('/')}/ajax/episode/list/$animeId?vrf=${vrfEncrypt(animeId)}",
+            ajaxHeaders(resolveSiteUrl(normalizedPath)),
         ).parseResult() ?: return emptyList()
 
         return document.select("a[data-ids]")
-            .map { episodeFromElement(it, animeUrl) }
+            .map { episodeFromElement(it, normalizedPath) }
             .reversed()
     }
 
@@ -223,6 +230,7 @@ abstract class AnimeSuge :
     // The seasons fragment has no base uri, so a relative href is used as it is
     private fun animePath(href: String): String? = (href.toHttpUrlOrNull()?.encodedPath ?: href.substringBefore("?"))
         .let { EP_URL_SUFFIX_REGEX.replace(it, "") }
+        .let { if (it.startsWith("/")) it else "/$it" }
         .takeIf { it.startsWith("/anime/") }
 
     // The ajax endpoints answer with a `result` that isn't a string (false or null) when there is nothing to list

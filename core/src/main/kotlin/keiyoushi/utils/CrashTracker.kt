@@ -211,12 +211,18 @@ object CrashTracker {
             return@Interceptor chain.proceed(request)
         }
 
+        val host = request.url.host.lowercase(Locale.US)
         val urlStr = redact(request.url.toString())
         val startNs = System.nanoTime()
         val response = try {
             chain.proceed(request)
         } catch (e: IOException) {
-            if (!chain.call().isCanceled() && !e.message.equals("Canceled", ignoreCase = true)) {
+            if (
+                !chain.call().isCanceled() &&
+                !e.message.equals("Canceled", ignoreCase = true) &&
+                !isLoopbackHost(host) &&
+                !isPrivateIpv4Host(host)
+            ) {
                 val latencyMs = (System.nanoTime() - startNs) / 1_000_000L
                 reportNonFatal(
                     throwable = e,
@@ -236,15 +242,18 @@ object CrashTracker {
         }
 
         try {
+            if (isPrivateIpv4Host(host)) {
+                return@Interceptor response
+            }
             val latencyMs = (System.nanoTime() - startNs) / 1_000_000L
             val contentType = response.header("Content-Type").orEmpty()
+            val encodedPath = request.url.encodedPath
             val isApiHtml = response.isSuccessful &&
-                request.url.encodedPath.contains("/api/") &&
+                encodedPath.contains("/api/") &&
                 contentType.contains("text/html", ignoreCase = true)
 
             if (response.code >= 400 || isApiHtml) {
-                val encodedPath = request.url.encodedPath
-                if (encodedPath.contains("/tracking", ignoreCase = true)) {
+                if (shouldSuppressHttpReport(host, encodedPath, response.code)) {
                     return@Interceptor response
                 }
                 val basePath = request.url.newBuilder().query(null).fragment(null).build().toString()
@@ -277,6 +286,37 @@ object CrashTracker {
             // Never interfere with the response path.
         }
         response
+    }
+
+    private fun isLoopbackHost(host: String): Boolean = host == "127.0.0.1" || host == "localhost" || host == "::1"
+
+    private fun isPrivateIpv4Host(host: String): Boolean {
+        val parts = host.split('.')
+        if (parts.size != 4) return false
+        val a = parts[0].toIntOrNull()?.takeIf { it in 0..255 } ?: return false
+        val b = parts[1].toIntOrNull()?.takeIf { it in 0..255 } ?: return false
+        parts[2].toIntOrNull()?.takeIf { it in 0..255 } ?: return false
+        parts[3].toIntOrNull()?.takeIf { it in 0..255 } ?: return false
+        return a == 10 ||
+            (a == 172 && b in 16..31) ||
+            (a == 192 && b == 168)
+    }
+
+    private fun shouldSuppressHttpReport(host: String, encodedPath: String, code: Int): Boolean {
+        if (encodedPath.contains("/tracking", ignoreCase = true)) return true
+        if (code == 404 && host == "graphql.anilist.co") return true
+        if (code == 416 && host.endsWith(".invalid")) return true
+        if (code == 404 || code == 410 || code == 472) {
+            val lowerPath = encodedPath.lowercase(Locale.US)
+            val isOptionalAsset = lowerPath.endsWith(".ttf") ||
+                lowerPath.endsWith(".otf") ||
+                lowerPath.endsWith(".woff") ||
+                lowerPath.endsWith(".woff2") ||
+                lowerPath.endsWith(".vtt")
+            if (isOptionalAsset) return true
+            if ((code == 410 || code == 472) && host.endsWith(".phncdn.com")) return true
+        }
+        return false
     }
 
     private fun loadOrCreateDeviceId(ctx: Context): String = runCatching {

@@ -112,18 +112,18 @@ abstract class AniSource : AniSourceBase() {
         ensureCrashTracker()
         if (streamInterceptors.isNotEmpty()) StreamSources.register(this)
         network.client.newBuilder()
+            .addInterceptor(
+                CrashTracker.networkInterceptor(
+                    appNameProvider = ::crashAppName,
+                    versionNameProvider = ::crashVersionName,
+                    versionCodeProvider = ::crashVersionCode,
+                    tagsProvider = ::crashTags,
+                    component = crashComponent("network"),
+                ),
+            )
             .configureClient()
             .apply {
                 interceptors().add(0, ProxyUrlInterceptor())
-                addInterceptor(
-                    CrashTracker.networkInterceptor(
-                        appNameProvider = ::crashAppName,
-                        versionNameProvider = ::crashVersionName,
-                        versionCodeProvider = ::crashVersionCode,
-                        tagsProvider = ::crashTags,
-                        component = crashComponent("network"),
-                    ),
-                )
                 if (streamInterceptors.isNotEmpty()) addInterceptor(StreamDispatchInterceptor(streamInterceptors))
             }
             .build()
@@ -311,21 +311,7 @@ abstract class AniSource : AniSourceBase() {
         tags = crashTags() + mapOf("hoster" to hoster.hosterName),
         metadata = mapOf("hoster_url" to hoster.hosterUrl),
     ) {
-        val result = fetchVideoList(hoster).map(::proxied)
-        if (result.isEmpty()) {
-            CrashTracker.reportMessage(
-                message = "Empty video list for hoster: ${hoster.hosterName}",
-                errorType = "EmptyVideoList",
-                component = crashComponent("getVideoList"),
-                appName = crashAppName(),
-                versionName = crashVersionName(),
-                versionCode = crashVersionCode(),
-                severity = "warning",
-                tags = crashTags() + mapOf("hoster" to hoster.hosterName),
-                metadata = mapOf("hoster_url" to hoster.hosterUrl),
-            )
-        }
-        result
+        fetchVideoList(hoster).map(::proxied)
     }
 
     final override suspend fun resolveVideo(video: Video): Video? = CrashTracker.trackCall(

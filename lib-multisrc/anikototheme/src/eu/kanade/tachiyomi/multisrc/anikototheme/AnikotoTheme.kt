@@ -33,6 +33,7 @@ import eu.kanade.tachiyomi.lib.playlistutils.PlaylistUtils
 import eu.kanade.tachiyomi.multisrc.anikototheme.AnikotoThemeFilters.addListQueryParameter
 import eu.kanade.tachiyomi.multisrc.anikototheme.AnikotoThemeFilters.addQueryParameterIfNotEmpty
 import eu.kanade.tachiyomi.multisrc.anikototheme.dto.ResultResponse
+import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.util.asJsoup
 import extensions.utils.WebViewFetcher
 import keiyoushi.network.get
@@ -106,6 +107,45 @@ abstract class AnikotoTheme(
 
     open val hasSourceFilter = false
     open val hasEpisodeFilter = false
+
+    protected open val bareSlugPrefix: String = "/watch"
+
+    protected fun normalizeAnimePath(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return "/"
+
+        val fragmentIndex = trimmed.indexOf('#')
+        val withoutFragment = if (fragmentIndex >= 0) trimmed.substring(0, fragmentIndex) else trimmed
+        val fragment = if (fragmentIndex >= 0) trimmed.substring(fragmentIndex) else ""
+
+        val strippedHost = when {
+            withoutFragment.startsWith("http://", ignoreCase = true) ||
+                withoutFragment.startsWith("https://", ignoreCase = true) ->
+                withoutFragment.replaceFirst(HTTP_ORIGIN_REGEX, "")
+
+            withoutFragment.startsWith("//") ->
+                withoutFragment.replaceFirst(PROTOCOL_RELATIVE_ORIGIN_REGEX, "")
+
+            else -> withoutFragment
+        }
+
+        val queryIndex = strippedHost.indexOf('?')
+        val pathPart = if (queryIndex >= 0) strippedHost.substring(0, queryIndex) else strippedHost
+        val queryPart = if (queryIndex >= 0) strippedHost.substring(queryIndex) else ""
+
+        val leadingSlashed = if (pathPart.startsWith("/")) pathPart else "/$pathPart"
+        val slugCheck = EP_URL_SUFFIX_REGEX.replace(leadingSlashed, "").drop(1)
+        val normalizedPath = if (slugCheck.isNotEmpty() && '/' !in slugCheck) {
+            val prefix = bareSlugPrefix.trimEnd('/').let { if (it.startsWith("/")) it else "/$it" }
+            "$prefix$leadingSlashed"
+        } else {
+            leadingSlashed
+        }
+
+        return normalizedPath + queryPart + fragment
+    }
+
+    protected fun resolveSiteUrl(path: String): String = baseUrl.trimEnd('/') + normalizeAnimePath(path)
 
     // ============================ Headers & Client =========================
 
@@ -292,7 +332,8 @@ abstract class AnikotoTheme(
 
     open fun popularAnimeFromElement(element: Element) = SAnime.create().apply {
         element.selectFirst("a.name")?.let { a ->
-            setUrlWithoutDomain(EP_URL_SUFFIX_REGEX.replace(a.attr("href").substringBefore("?"), ""))
+            val rawPath = EP_URL_SUFFIX_REGEX.replace(a.attr("href").substringBefore("?"), "")
+            setUrlWithoutDomain(resolveSiteUrl(rawPath))
             title = getTitle(a)
         }
         thumbnail_url = element.selectFirst(listingThumbnailSelector)?.let {
@@ -374,7 +415,11 @@ abstract class AnikotoTheme(
     }
 
     private suspend fun searchAnimes(page: Int, query: String, filters: AnimeFilterList): AnimesPage {
-        val document = client.get(searchAnimeUrl(page, query, filters), docHeaders, cacheControl).useAsJsoup()
+        val document = client.get(searchAnimeUrl(page, query, filters), docHeaders, cacheControl, ensureSuccess = false).use { resp ->
+            if (resp.code == 404) return AnimesPage(emptyList(), false)
+            if (!resp.isSuccessful) throw HttpException(resp.code)
+            resp.asJsoup()
+        }
         return document.toAnimesPage(searchAnimeSelector(), searchAnimeNextPageSelector(), ::searchAnimeFromElement)
     }
 
@@ -439,10 +484,10 @@ abstract class AnikotoTheme(
     // ============================== Related ===============================
 
     override suspend fun fetchRelatedAnime(anime: SAnime): List<Related> {
-        val animeUrl = anime.url.substringBefore("#")
+        val animeUrl = normalizeAnimePath(anime.url.substringBefore("#"))
         val animeId = anime.url.substringAfter("#", "")
 
-        val (pageUrl, document) = client.get(baseUrl + animeUrl, docHeaders).let { it.request.url to it.asJsoup() }
+        val (pageUrl, document) = client.get(resolveSiteUrl(animeUrl), docHeaders).use { it.request.url to it.asJsoup() }
         val currentAnimePath = pageUrl.encodedPath
 
         return try {
@@ -522,7 +567,7 @@ abstract class AnikotoTheme(
         fetchDetails: Boolean,
         fetchEpisodes: Boolean,
     ): SAnimeUpdate = coroutineScope {
-        val animeUrl = anime.url.substringBefore("#")
+        val animeUrl = normalizeAnimePath(anime.url.substringBefore("#"))
         val animeId = anime.url.substringAfter("#", "")
 
         val needsPage = fetchDetails || (fetchEpisodes && animeId.isBlank())
@@ -596,19 +641,20 @@ abstract class AnikotoTheme(
         }
     }
 
-    private suspend fun fetchAnimePage(animeUrl: String): Document = resolveSearchAnime(client.get(baseUrl + animeUrl, docHeaders).useAsJsoup())
+    private suspend fun fetchAnimePage(animeUrl: String): Document = resolveSearchAnime(client.get(resolveSiteUrl(animeUrl), docHeaders).useAsJsoup())
 
     private suspend fun fetchEpisodeList(animeId: String, animeUrl: String): List<SEpisode> {
+        val resolvedUrl = resolveSiteUrl(animeUrl)
         val listHeaders = headers.newBuilder().apply {
             add("Accept", "application/json, text/javascript, */*; q=0.01")
-            add("Referer", baseUrl + animeUrl)
+            add("Referer", resolvedUrl)
             add("X-Requested-With", "XMLHttpRequest")
         }.build()
 
-        val response = client.get("$baseUrl/ajax/episode/list/$animeId?vrf=${vrfEncrypt(animeId)}", listHeaders)
+        val response = client.get("${baseUrl.trimEnd('/')}/ajax/episode/list/$animeId?vrf=${vrfEncrypt(animeId)}", listHeaders)
 
         return try {
-            val episodeAnimeUrl = (baseUrl + animeUrl).toHttpUrl().encodedPath
+            val episodeAnimeUrl = resolvedUrl.toHttpUrl().encodedPath
             response.parseAs<ResultResponse>().toDocument().select(episodeListSelector())
                 .map { episodeFromElement(it, episodeAnimeUrl) }
                 .reversed()
@@ -735,16 +781,17 @@ abstract class AnikotoTheme(
         }
 
         val ids = episode.url.substringBefore("&")
-        val epurlPart = episode.url.substringAfter("epurl=").substringBefore("&")
+        val epurlPart = episode.url.substringAfter("epurl=", "").substringBefore("&")
+        val resolvedEpUrl = resolveSiteUrl(epurlPart)
 
         val listHeaders = headers.newBuilder().apply {
             add("Accept", "application/json, text/javascript, */*; q=0.01")
-            add("Referer", "$baseUrl$epurlPart")
+            add("Referer", resolvedEpUrl)
             add("X-Requested-With", "XMLHttpRequest")
         }.build()
 
         val epUrl = try {
-            "$baseUrl$epurlPart".toHttpUrl().encodedPath
+            resolvedEpUrl.toHttpUrl().encodedPath
         } catch (_: Exception) {
             return emptyList()
         }
@@ -882,9 +929,9 @@ abstract class AnikotoTheme(
         return video
     }
 
-    override fun getAnimeUrl(anime: SAnime): String = baseUrl + anime.url.substringBefore("#")
+    override fun getAnimeUrl(anime: SAnime): String = resolveSiteUrl(anime.url.substringBefore("#"))
 
-    override fun getEpisodeUrl(episode: SEpisode): String = baseUrl + episode.url.substringAfter("epurl=").substringBefore("&")
+    override fun getEpisodeUrl(episode: SEpisode): String = resolveSiteUrl(episode.url.substringAfter("epurl=", "").substringBefore("&"))
 
     // The preferred quality of the preferred server and type, so the app picks it
     private fun List<Video>.markPreferred(serverName: String): List<Video> {
@@ -1041,8 +1088,8 @@ abstract class AnikotoTheme(
         if (document.location().startsWith("$baseUrl/filter?keyword=")) {
             val foundAnimePath = document.selectFirst(searchAnimeSelector())?.selectFirst("a[href]")?.attr("href")
                 ?: throw IllegalStateException("Search element not found")
-            val resolveAnimePath = EP_URL_SUFFIX_REGEX.replace(foundAnimePath, "")
-            return client.get(baseUrl + resolveAnimePath, docHeaders).useAsJsoup()
+            val resolveAnimePath = EP_URL_SUFFIX_REGEX.replace(foundAnimePath.substringBefore("?"), "")
+            return client.get(resolveSiteUrl(resolveAnimePath), docHeaders).useAsJsoup()
         }
         return document
     }
@@ -1610,6 +1657,8 @@ abstract class AnikotoTheme(
         private val SOFTSUB_REGEX = Regex("""\bsoftsub\b""", RegexOption.IGNORE_CASE)
         private val RELEASE_REGEX = Regex("""Release: (\d+/\d+/\d+ \d+:\d+)""")
         val EP_URL_SUFFIX_REGEX = Regex("""/ep-\d+$""")
+        private val HTTP_ORIGIN_REGEX = Regex("""^https?://[^/?#]+""", RegexOption.IGNORE_CASE)
+        private val PROTOCOL_RELATIVE_ORIGIN_REGEX = Regex("""^//[^/?#]+""")
         private val DATE_FORMATTER = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.ENGLISH)
 
         private const val INTERNAL_DATA_SEPARATOR = "\u0000"
